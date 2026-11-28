@@ -1,6 +1,14 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  characterImageExportFilename,
+  decodeBareBase64Bytes,
+  decodeBase64PngDataUrl,
+  isPngMagicBytes,
+  sanitizeCharacterExportSlug,
+  sanitizeGalleryFilename,
+} from "../../src/lib/utils/characterImageExportLogic.ts";
+import {
   autoSheetScale,
   chooseNovelAiSheetCanvas,
   clampCharacterReferenceFidelity,
@@ -888,4 +896,84 @@ test("combined sheet canvas selection, item geometry, layout, and override prese
   assert.equal(reconciled.next[0].sheet_x, 0.3);
   assert.equal(reconciled.next[0].sheet_y, 0.4);
   assert.equal(reconciled.next[0].sheet_scale, 0.75);
+});
+
+test("sanitizeCharacterExportSlug and characterImageExportFilename format safe PNG names", () => {
+  assert.equal(sanitizeCharacterExportSlug("Yue (Casual)"), "yue-casual");
+  assert.equal(sanitizeCharacterExportSlug("  雪 / Yukino:Alt?  "), "雪-yukino-alt");
+  assert.equal(sanitizeCharacterExportSlug("../.."), "character");
+  assert.equal(sanitizeCharacterExportSlug("   "), "character");
+
+  assert.equal(
+    characterImageExportFilename({ name: "Yue", kind: "portrait" }),
+    "yue-portrait.png",
+  );
+  assert.equal(
+    characterImageExportFilename({ name: "Yue (Summer)", kind: "sheet" }),
+    "yue-summer-sheet.png",
+  );
+  assert.equal(
+    characterImageExportFilename({ name: "Yue", kind: "reference" }),
+    "yue-reference.png",
+  );
+  assert.equal(
+    characterImageExportFilename({ name: "Yue", kind: "reference", index: 2 }),
+    "yue-reference-2.png",
+  );
+  assert.equal(
+    characterImageExportFilename({
+      name: null,
+      fallbackPrefix: "precise",
+      kind: "reference",
+      index: 1,
+    }),
+    "precise-reference-1.png",
+  );
+});
+
+test("PNG byte decoding and gallery filename sanitization validate inputs safely", () => {
+  const pngBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00]);
+  assert.equal(isPngMagicBytes(pngBytes), true);
+  assert.equal(isPngMagicBytes([0x52, 0x49, 0x46, 0x46, 0x00, 0x00, 0x00, 0x00]), false);
+
+  const b64 = Buffer.from(pngBytes).toString("base64");
+  const decoded = decodeBareBase64Bytes(b64);
+  assert.ok(decoded);
+  assert.equal(isPngMagicBytes(decoded), true);
+  assert.equal(decodeBareBase64Bytes("not!valid!base64"), null);
+  assert.equal(decodeBareBase64Bytes("   "), null);
+
+  const pngDataUrl = `data:image/png;base64,${b64}`;
+  const decodedDataUrl = decodeBase64PngDataUrl(pngDataUrl);
+  assert.ok(decodedDataUrl);
+  assert.deepEqual(Array.from(decodedDataUrl), Array.from(pngBytes));
+  assert.equal(decodeBase64PngDataUrl("data:image/webp;base64,UklGRg=="), null);
+  assert.equal(decodeBase64PngDataUrl("data:image/png;base64,AAAA"), null);
+
+  assert.equal(sanitizeGalleryFilename("mooshie_001.png"), "mooshie_001.png");
+  const longToken = `lf_${"ab".repeat(300)}`;
+  assert.equal(sanitizeGalleryFilename(longToken), longToken);
+  assert.equal(sanitizeGalleryFilename("../secret.png"), undefined);
+  assert.equal(sanitizeGalleryFilename("dir/file.png"), undefined);
+  assert.equal(sanitizeGalleryFilename("dir\\file.png"), undefined);
+  assert.equal(sanitizeGalleryFilename("bad\0.png"), undefined);
+  assert.equal(sanitizeGalleryFilename(""), undefined);
+  assert.equal(sanitizeGalleryFilename(42), undefined);
+});
+
+test("effectiveCharacterPreciseReferences preserves thumbnailGalleryFilename only when set", () => {
+  const withGallery = effectiveCharacterPreciseReferences({
+    thumbnail: "data:image/webp;base64,thumb",
+    reference: "data:image/webp;base64,ref",
+    thumbnailGalleryFilename: "portrait_001.png",
+  });
+  assert.equal(withGallery.length, 1);
+  assert.equal(withGallery[0].galleryFilename, "portrait_001.png");
+
+  const withoutGallery = effectiveCharacterPreciseReferences({
+    thumbnail: "data:image/webp;base64,thumb",
+    reference: "data:image/webp;base64,ref",
+  });
+  assert.equal(withoutGallery.length, 1);
+  assert.equal("galleryFilename" in withoutGallery[0], false);
 });

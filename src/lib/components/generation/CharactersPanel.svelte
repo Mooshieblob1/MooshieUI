@@ -67,6 +67,7 @@
     currentImageToCharacterThumbnail,
     outputImageToCharacterThumbnail,
   } from "../../utils/characterThumbnail.js";
+  import { exportCharacterImage } from "../../utils/characterImageExport.js";
 
   type CapturedImageSource =
     | {
@@ -378,6 +379,7 @@
           ...text,
           thumbnail: character.thumbnail,
           reference: character.reference,
+          thumbnailGalleryFilename: character.thumbnailGalleryFilename,
           memory: savedCharacters.memoryOf(character),
         },
       ],
@@ -1192,16 +1194,31 @@
   }
 
   /** Run one thumbnail source for a card and store what it produced. */
-  async function setThumb(id: string, make: () => Promise<CharacterImages | null>, emptyKey: string) {
+  async function setThumb(
+    id: string,
+    make: () => Promise<(CharacterImages & { galleryFilename?: string | null }) | null>,
+    emptyKey: string,
+  ): Promise<CharacterImages | null> {
     thumbBusyId = id;
     thumbMenuId = null;
     try {
       const images = await make();
-      if (images) savedCharacters.setThumbnail(id, images.thumbnail, images.reference);
-      else gallery.showToast(locale.t(emptyKey), "error");
+      if (images) {
+        savedCharacters.setThumbnail(
+          id,
+          images.thumbnail,
+          images.reference,
+          images.galleryFilename ?? null,
+        );
+        return images;
+      } else {
+        gallery.showToast(locale.t(emptyKey), "error");
+        return null;
+      }
     } catch (e) {
       console.error("Character thumbnail failed:", e);
       gallery.showToast(locale.t("characters.thumbnail.failed"), "error");
+      return null;
     } finally {
       thumbBusyId = null;
     }
@@ -1214,11 +1231,31 @@
       gallery.showToast(locale.t("characters.thumbnail.no_current"), "info");
       return;
     }
+    const matchedLatest =
+      latest && (!progress.lastOutputImage || progress.lastOutputImage === latest.url)
+        ? latest
+        : null;
     void setThumb(
       character.id,
-      () => currentImageToCharacterThumbnail(progress.lastOutputImage, latest),
+      async () => {
+        const images = await currentImageToCharacterThumbnail(progress.lastOutputImage, latest);
+        if (!images) return null;
+        return {
+          ...images,
+          galleryFilename: matchedLatest?.gallery_filename ?? null,
+        };
+      },
       "characters.thumbnail.failed",
-    );
+    ).then((images) => {
+      if (images && matchedLatest && !matchedLatest.gallery_filename) {
+        gallery
+          .getPersistPromise(matchedLatest)
+          ?.then((gf) => {
+            if (gf) savedCharacters.setThumbnailGalleryFilename(character.id, images.thumbnail, gf);
+          })
+          .catch(() => {});
+      }
+    });
   }
 
   function thumbFromFile(files: FileList | null) {
@@ -1234,7 +1271,14 @@
     const id = thumbTargetId;
     const image = images[0];
     if (!id || !image) return;
-    void setThumb(id, () => outputImageToCharacterThumbnail(image), "characters.thumbnail.failed");
+    void setThumb(
+      id,
+      async () => {
+        const res = await outputImageToCharacterThumbnail(image);
+        return res ? { ...res, galleryFilename: image.gallery_filename ?? null } : null;
+      },
+      "characters.thumbnail.failed",
+    );
   }
 
   function openEditor(
@@ -1534,6 +1578,20 @@
           onclick={() => { thumbTargetId = character.id; thumbPickerOpen = true; }}
         >{locale.t("characters.thumbnail.gallery")}</button>
         {#if character.thumbnail}
+          <button
+            type="button"
+            class="px-2 py-0.5 text-[11px] rounded border border-neutral-700 text-neutral-300 hover:bg-neutral-800 hover:text-white"
+            title={locale.t("characters.image.export_portrait_tip")}
+            onclick={() => {
+              thumbMenuId = null;
+              void exportCharacterImage({
+                name: character.name,
+                kind: "portrait",
+                galleryFilename: character.thumbnailGalleryFilename,
+                source: character.reference ?? character.thumbnail,
+              });
+            }}
+          >{locale.t("characters.image.export")}</button>
           <button
             type="button"
             class="px-2 py-0.5 text-[11px] rounded border border-neutral-700 text-neutral-400 hover:border-red-500 hover:text-red-300"

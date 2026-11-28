@@ -267,10 +267,17 @@ const isRating = (v: unknown): v is number =>
   typeof v === "number" && Number.isInteger(v) && v >= 1 && v <= GALLERY_MAX_RATING;
 
 type ToastType = "success" | "error" | "info" | "warning";
+export type ToastAction = {
+  label: string;
+  onAction: () => void;
+  /** Whether clicking the action immediately dismisses the toast (defaults to true). */
+  dismiss?: boolean;
+};
 type ToastOptions = {
   persistent?: boolean;
   actionLabel?: string;
   onAction?: () => void;
+  actions?: ToastAction[];
   /** Auto-dismiss delay in ms (ignored when persistent). Defaults to 2000. */
   durationMs?: number;
 };
@@ -280,6 +287,7 @@ type GalleryToast = {
   persistent?: boolean;
   actionLabel?: string;
   onAction?: () => void;
+  actions?: ToastAction[];
   durationMs?: number;
 };
 

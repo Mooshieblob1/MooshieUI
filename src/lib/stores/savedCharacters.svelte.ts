@@ -13,6 +13,8 @@ import {
   novelAiMaxCharacters,
 } from "../utils/novelaiModels.js";
 import type { CharacterPromptStyle } from "../utils/characterExtract.js";
+import { sanitizeGalleryFilename } from "../utils/characterImageExportLogic.js";
+import type { CharacterRefFraming } from "../utils/characterPortrait.js";
 import {
   addLearnedFact,
   cloneMemory,
@@ -64,6 +66,8 @@ export interface CharacterPreciseReference {
   description?: string;
   strength?: number;
   fidelity?: number;
+  /** Persisted gallery filename when sourced from a gallery or generated image, for full-res export. */
+  galleryFilename?: string;
 }
 
 /** In-flight portrait or reference generation claim tied to a card. */
@@ -72,6 +76,7 @@ export interface CharacterImageClaim {
   target: "portrait" | "reference";
   description?: string;
   enablePr?: boolean;
+  framing?: CharacterRefFraming;
 }
 
 const VALID_REF_DESCRIPTIONS = new Set<string>([
@@ -104,6 +109,8 @@ export interface SavedCharacter {
    * image data URL, or null. Made alongside the thumbnail.
    */
   reference: string | null;
+  /** Persisted gallery filename when the card picture came from a gallery/portrait image. */
+  thumbnailGalleryFilename?: string;
   /**
    * Whether `Use` and Enhance automatically attach this character's Precise
    * Reference image(s). Opt-in because Precise Reference costs Anlas.
@@ -191,6 +198,7 @@ function sanitizePreciseReferences(raw: unknown): CharacterPreciseReference[] {
     const image = ref ?? thumb;
     const thumbnail = thumb ?? ref;
     if (!image || !thumbnail) continue;
+    const galleryFilename = sanitizeGalleryFilename(r.galleryFilename);
     out.push({
       id: typeof r.id === "string" && r.id ? r.id : newId(),
       thumbnail,
@@ -198,6 +206,7 @@ function sanitizePreciseReferences(raw: unknown): CharacterPreciseReference[] {
       description: sanitizeRefDescription(r.description),
       strength: sanitizeRefNumber(r.strength, 0, 5, 1.0),
       fidelity: sanitizeRefNumber(r.fidelity, 0, 1, 1.0),
+      ...(galleryFilename ? { galleryFilename } : {}),
     });
   }
   return out;
@@ -212,14 +221,17 @@ function sanitize(raw: unknown): SavedCharacter | null {
   if (!c.name.trim() || !c.architecture) return null;
   const now = Date.now();
   const preciseReferences = sanitizePreciseReferences(c.preciseReferences);
+  const thumbnail = typeof c.thumbnail === "string" && c.thumbnail.startsWith("data:image/") ? c.thumbnail : null;
+  const thumbnailGalleryFilename = thumbnail ? sanitizeGalleryFilename(c.thumbnailGalleryFilename) : undefined;
   return {
     id: typeof c.id === "string" && c.id ? c.id : newId(),
     name: c.name,
     prompt: c.prompt,
     negative: typeof c.negative === "string" ? c.negative : "",
     architecture: c.architecture,
-    thumbnail: typeof c.thumbnail === "string" && c.thumbnail.startsWith("data:image/") ? c.thumbnail : null,
+    thumbnail,
     reference: typeof c.reference === "string" && c.reference.startsWith("data:image/") ? c.reference : null,
+    ...(thumbnailGalleryFilename ? { thumbnailGalleryFilename } : {}),
     usePreciseReference: typeof c.usePreciseReference === "boolean" ? c.usePreciseReference : false,
     ...(preciseReferences.length > 0 ? { preciseReferences } : {}),
     parentId: typeof c.parentId === "string" && c.parentId ? c.parentId : null,
@@ -251,6 +263,7 @@ export interface NewCharacter {
   negative: string;
   thumbnail?: string | null;
   reference?: string | null;
+  thumbnailGalleryFilename?: string;
   usePreciseReference?: boolean;
   preciseReferences?: CharacterPreciseReference[];
   parentId?: string | null;
@@ -344,14 +357,17 @@ class SavedCharactersStore {
       for (let n = 2; taken.has(name.toLowerCase()); n++) name = `${item.name.trim()} ${n}`;
       taken.add(name.toLowerCase());
       const cleanRefs = item.preciseReferences ? sanitizePreciseReferences(item.preciseReferences) : [];
+      const thumbnail = item.thumbnail ?? null;
+      const thumbnailGalleryFilename = thumbnail ? sanitizeGalleryFilename(item.thumbnailGalleryFilename) : undefined;
       next.push({
         id: newId(),
         name,
         prompt: item.prompt,
         negative: item.negative,
         architecture,
-        thumbnail: item.thumbnail ?? null,
+        thumbnail,
         reference: item.reference ?? null,
+        ...(thumbnailGalleryFilename ? { thumbnailGalleryFilename } : {}),
         usePreciseReference: typeof item.usePreciseReference === "boolean" ? item.usePreciseReference : false,
         ...(cleanRefs.length > 0 ? { preciseReferences: cleanRefs } : {}),
         parentId: item.parentId ?? null,
@@ -417,16 +433,45 @@ class SavedCharactersStore {
     if (next) this.setMemory(owner.id, next);
   }
 
-  setThumbnail(id: string, thumbnail: string | null, reference: string | null = null): void {
+  /**
+   * Set a card's thumbnail and its reference-sized copy, or clear both (null).
+   * Changes nothing else about it.
+   */
+  setThumbnail(
+    id: string,
+    thumbnail: string | null,
+    reference: string | null = null,
+    galleryFilename: string | null = null,
+  ): void {
     const prevCard = this.characters.find((c) => c.id === id);
-    this.characters = this.characters.map((c) =>
-      c.id === id ? { ...c, thumbnail, reference: thumbnail ? reference : null } : c,
-    );
+    const cleanGallery = thumbnail ? sanitizeGalleryFilename(galleryFilename) : undefined;
+    this.characters = this.characters.map((c) => {
+      if (c.id !== id) return c;
+      const next: SavedCharacter = { ...c, thumbnail, reference: thumbnail ? reference : null };
+      if (cleanGallery) next.thumbnailGalleryFilename = cleanGallery;
+      else delete next.thumbnailGalleryFilename;
+      return next;
+    });
     this.saveSettings();
     const updated = this.characters.find((c) => c.id === id);
     if (prevCard && updated) {
       void syncAttachedCharacterReferences(updated, { previousSources: [prevCard] });
     }
+  }
+
+  /** Record `galleryFilename` once async persistence finishes, if the thumbnail has not changed since. */
+  setThumbnailGalleryFilename(id: string, expectedThumbnail: string, galleryFilename: string): void {
+    const clean = sanitizeGalleryFilename(galleryFilename);
+    if (!clean) return;
+    let changed = false;
+    this.characters = this.characters.map((c) => {
+      if (c.id !== id || c.thumbnail !== expectedThumbnail || c.thumbnailGalleryFilename === clean) {
+        return c;
+      }
+      changed = true;
+      return { ...c, thumbnailGalleryFilename: clean };
+    });
+    if (changed) this.saveSettings();
   }
 
   /** Enable or disable Precise Reference for `id`, attaching or clearing it immediately. */
@@ -471,6 +516,7 @@ class SavedCharactersStore {
       description?: string;
       strength?: number;
       fidelity?: number;
+      galleryFilename?: string;
     }>,
     opts?: { enablePr?: boolean },
   ): { added: CharacterPreciseReference[]; duplicates: number; hitCap: boolean } {
@@ -494,6 +540,7 @@ class SavedCharactersStore {
         duplicates += 1;
         continue;
       }
+      const cleanGallery = sanitizeGalleryFilename(item.galleryFilename);
       const entry: CharacterPreciseReference = {
         id: newId(),
         thumbnail: item.thumbnail,
@@ -501,6 +548,7 @@ class SavedCharactersStore {
         description: sanitizeRefDescription(item.description),
         strength: sanitizeRefNumber(item.strength, 0, 5, 1.0),
         fidelity: sanitizeRefNumber(item.fidelity, 0, 1, 1.0),
+        ...(cleanGallery ? { galleryFilename: cleanGallery } : {}),
       };
       nextRefs.push(entry);
       added.push(entry);
@@ -564,6 +612,25 @@ class SavedCharactersStore {
     });
     this.saveSettings();
     patchAttachedCharacterReference(id, refId, patch);
+  }
+
+  /** Record `galleryFilename` on an existing Precise Reference once async persistence finishes. */
+  setPreciseReferenceGalleryFilename(id: string, refId: string, galleryFilename: string): void {
+    const clean = sanitizeGalleryFilename(galleryFilename);
+    if (!clean) return;
+    let changed = false;
+    this.characters = this.characters.map((c) => {
+      if (c.id !== id || !c.preciseReferences?.some((r) => r.id === refId)) return c;
+      return {
+        ...c,
+        preciseReferences: c.preciseReferences.map((r) => {
+          if (r.id !== refId || r.galleryFilename === clean) return r;
+          changed = true;
+          return { ...r, galleryFilename: clean };
+        }),
+      };
+    });
+    if (changed) this.saveSettings();
   }
 
   removePreciseReference(id: string, refId: string): void {
@@ -696,7 +763,7 @@ class SavedCharactersStore {
   claimReference(
     promptId: string,
     id: string,
-    opts?: { description?: string; enablePr?: boolean },
+    opts?: { description?: string; enablePr?: boolean; framing?: CharacterRefFraming },
   ): void {
     this.portraitClaims = {
       ...this.portraitClaims,
@@ -705,6 +772,7 @@ class SavedCharactersStore {
         target: "reference",
         ...(opts?.description ? { description: sanitizeRefDescription(opts.description) } : {}),
         ...(opts?.enablePr !== undefined ? { enablePr: opts.enablePr } : {}),
+        ...(opts?.framing ? { framing: opts.framing } : {}),
       },
     };
   }
@@ -781,6 +849,7 @@ class SavedCharactersStore {
           negative: character.negative,
           thumbnail: character.thumbnail,
           reference: character.reference,
+          thumbnailGalleryFilename: character.thumbnailGalleryFilename,
           parentId,
         },
       ],
