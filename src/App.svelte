@@ -2472,6 +2472,7 @@
         void applyCharacterGeneratedReference(imageClaim.cardId, newImages[0], {
           description: imageClaim.description,
           enablePr: imageClaim.enablePr,
+          framing: imageClaim.framing,
         });
       } else {
         void applyCharacterPortrait(imageClaim.cardId, newImages[0]);
@@ -5263,12 +5264,23 @@
       <svg xmlns="http://www.w3.org/2000/svg" class="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/></svg>
     {/if}
     {gallery.toast.message}
-    {#if gallery.toast.actionLabel && gallery.toast.onAction}
+    {#if gallery.toast.actions?.length}
+      {#each gallery.toast.actions as item (item.label)}
+        <button
+          type="button"
+          class="ml-1 rounded border border-current/40 px-2 py-0.5 text-xs font-medium hover:bg-white/10"
+          onclick={() => {
+            if (item.dismiss !== false) gallery.clearToast();
+            item.onAction();
+          }}
+        >{item.label}</button>
+      {/each}
+    {:else if gallery.toast.actionLabel && gallery.toast.onAction}
       {@const action = gallery.toast.onAction}
       <button
         type="button"
         class="ml-1 rounded border border-current/40 px-2 py-0.5 text-xs font-medium hover:bg-white/10"
-        onclick={() => { action(); gallery.toast = null; }}
+        onclick={() => { gallery.clearToast(); action(); }}
       >{gallery.toast.actionLabel}</button>
     {/if}
   </div>

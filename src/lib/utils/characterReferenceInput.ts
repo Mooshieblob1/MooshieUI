@@ -50,6 +50,37 @@ export async function outputImagesToBlobs(images: readonly OutputImage[]): Promi
   return blobs;
 }
 
+/**
+ * Decode gallery `OutputImage` selections into stored thumbnail+reference
+ * images while keeping each item's `galleryFilename` paired accurately.
+ */
+export async function outputImagesToCharacterImages(
+  images: readonly OutputImage[],
+): Promise<{ items: Array<CharacterImages & { galleryFilename?: string }>; failed: number }> {
+  const items: Array<CharacterImages & { galleryFilename?: string }> = [];
+  let failed = 0;
+  for (const image of images) {
+    try {
+      const { bytes } = await loadOutputImageForGenerationInput(image, "reference.png");
+      const thumb = await blobToCharacterThumbnail(
+        new Blob([new Uint8Array(bytes)], { type: "image/png" }),
+      );
+      if (thumb) {
+        items.push({
+          ...thumb,
+          ...(image.gallery_filename ? { galleryFilename: image.gallery_filename } : {}),
+        });
+      } else {
+        failed += 1;
+      }
+    } catch (err) {
+      console.error("Failed to load gallery image for character reference:", err);
+      failed += 1;
+    }
+  }
+  return { items, failed };
+}
+
 /** Read local filesystem paths from a Tauri file-drop event into `File` blobs. */
 export async function tauriPathsToFiles(paths: readonly string[]): Promise<File[]> {
   if (paths.length === 0) return [];

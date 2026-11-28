@@ -45,12 +45,14 @@ export interface CharacterPreciseReferenceData {
   description?: string;
   strength?: number;
   fidelity?: number;
+  galleryFilename?: string;
 }
 
 /** Structural slice of a character card read by Precise Reference helpers. */
 export interface CharacterWithPreciseReferences {
   thumbnail: string | null;
   reference: string | null;
+  thumbnailGalleryFilename?: string;
   preciseReferences?: readonly CharacterPreciseReferenceData[];
 }
 
@@ -85,6 +87,7 @@ export function effectiveCharacterPreciseReferences(
       description: NAI_REF_CHARACTER,
       strength: 1.0,
       fidelity: 1.0,
+      ...(card.thumbnailGalleryFilename ? { galleryFilename: card.thumbnailGalleryFilename } : {}),
     },
   ];
 }

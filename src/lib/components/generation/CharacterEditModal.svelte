@@ -39,9 +39,10 @@
     type MemoryChange,
   } from "../../utils/characterMemory.js";
   import { effectiveCharacterPreciseReferences } from "../../utils/characterPreciseRefLogic.js";
+  import { exportCharacterImage } from "../../utils/characterImageExport.js";
   import {
     blobsToCharacterImages,
-    outputImagesToBlobs,
+    outputImagesToCharacterImages,
     readImageBlobsFromClipboard,
     tauriDropFiles,
     tauriPathsToFiles,
@@ -130,7 +131,13 @@
   let refPickerOpen = $state(false);
   let refDragOver = $state(false);
   let refBusy = $state(false);
-  let zoomedSrc = $state<string | null>(null);
+  let zoomedItem = $state<{
+    src: string;
+    name: string;
+    kind: "portrait" | "reference";
+    index?: number;
+    galleryFilename?: string | null;
+  } | null>(null);
 
   const liveCard = $derived(
     savedCharacters.characters.find((c) => c.id === character.id) ?? character,
@@ -450,10 +457,24 @@
     if (images.length === 0 || refBusy) return;
     refBusy = true;
     try {
-      const blobs = await outputImagesToBlobs(images);
-      refBusy = false;
-      if (blobs.length > 0) await addRefBlobs(blobs);
-      else gallery.showToast(locale.t("generation.novelai.reference.toast_failed"), "error");
+      const { items, failed } = await outputImagesToCharacterImages(images);
+      if (items.length === 0) {
+        if (failed > 0) gallery.showToast(locale.t("generation.novelai.reference.toast_failed"), "error");
+        return;
+      }
+      const res = savedCharacters.addPreciseReferences(liveCard.id, items);
+      if (res.hitCap) {
+        gallery.showToast(
+          locale.t("characters.references.toast_full", {
+            max: String(NOVELAI_MAX_DIRECTOR_REFERENCES),
+          }),
+          "info",
+        );
+      } else if (res.duplicates > 0 && res.added.length === 0) {
+        gallery.showToast(locale.t("generation.novelai.reference.toast_duplicate"), "info");
+      } else if (failed > 0 && res.added.length === 0 && res.duplicates === 0) {
+        gallery.showToast(locale.t("generation.novelai.reference.toast_failed"), "error");
+      }
     } finally {
       refBusy = false;
     }
@@ -472,7 +493,16 @@
         gallery.showToast(locale.t("generation.novelai.reference.toast_failed"), "error");
         return;
       }
-      const res = savedCharacters.addPreciseReferences(liveCard.id, [imgs]);
+      const matchedLatest =
+        latest && (!progress.lastOutputImage || progress.lastOutputImage === latest.url)
+          ? latest
+          : null;
+      const res = savedCharacters.addPreciseReferences(liveCard.id, [
+        {
+          ...imgs,
+          ...(matchedLatest?.gallery_filename ? { galleryFilename: matchedLatest.gallery_filename } : {}),
+        },
+      ]);
       if (res.hitCap) {
         gallery.showToast(
           locale.t("characters.references.toast_full", { max: String(NOVELAI_MAX_DIRECTOR_REFERENCES) }),
@@ -480,6 +510,14 @@
         );
       } else if (res.duplicates > 0 && res.added.length === 0) {
         gallery.showToast(locale.t("generation.novelai.reference.toast_duplicate"), "info");
+      } else if (matchedLatest && !matchedLatest.gallery_filename && res.added[0]) {
+        const addedRefId = res.added[0].id;
+        gallery
+          .getPersistPromise(matchedLatest)
+          ?.then((gf) => {
+            if (gf) savedCharacters.setPreciseReferenceGalleryFilename(liveCard.id, addedRefId, gf);
+          })
+          .catch(() => {});
       }
     } finally {
       refBusy = false;
@@ -490,10 +528,15 @@
     const thumb = liveCard.thumbnail ?? liveCard.reference;
     const ref = liveCard.reference ?? liveCard.thumbnail;
     if (!thumb || !ref) return;
-    const res = savedCharacters.addPreciseReferences(
-      liveCard.id,
-      [{ thumbnail: thumb, reference: ref }],
-    );
+    const res = savedCharacters.addPreciseReferences(liveCard.id, [
+      {
+        thumbnail: thumb,
+        reference: ref,
+        ...(liveCard.thumbnailGalleryFilename
+          ? { galleryFilename: liveCard.thumbnailGalleryFilename }
+          : {}),
+      },
+    ]);
     if (res.hitCap) {
       gallery.showToast(
         locale.t("characters.references.toast_full", { max: String(NOVELAI_MAX_DIRECTOR_REFERENCES) }),
@@ -537,7 +580,7 @@
 
   $effect(() => {
     const handler = (event: ClipboardEvent) => {
-      if (tab !== "references" || !showReferences || refPickerOpen || zoomedSrc || refBusyOrFull) return;
+      if (tab !== "references" || !showReferences || refPickerOpen || zoomedItem || refBusyOrFull) return;
       const el = event.target as HTMLElement | null;
       if (el && (el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.isContentEditable)) return;
       event.preventDefault();
@@ -551,10 +594,10 @@
   $effect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== "Escape") return;
-      if (zoomedSrc) {
+      if (zoomedItem) {
         e.preventDefault();
         e.stopImmediatePropagation();
-        zoomedSrc = null;
+        zoomedItem = null;
         return;
       }
       if (refPickerOpen) return;
@@ -587,7 +630,21 @@
   <div class="relative z-10 flex h-[min(90vh,46rem)] w-full max-w-4xl flex-col rounded-xl border border-neutral-700 bg-neutral-900 shadow-2xl">
     <div class="flex items-center gap-3 px-5 pt-4">
       {#if liveCard.thumbnail}
-        <img src={liveCard.thumbnail} alt={liveCard.name} class="w-10 h-10 rounded-md object-cover border border-neutral-700" />
+        <button
+          type="button"
+          class="shrink-0 w-10 h-10 rounded-md overflow-hidden border border-neutral-700 hover:border-indigo-500/70 cursor-zoom-in"
+          title={locale.t("generation.novelai.reference.zoom")}
+          onclick={() => {
+            zoomedItem = {
+              src: liveCard.reference ?? liveCard.thumbnail!,
+              name: liveCard.name,
+              kind: "portrait",
+              galleryFilename: liveCard.thumbnailGalleryFilename,
+            };
+          }}
+        >
+          <img src={liveCard.thumbnail} alt={liveCard.name} class="w-full h-full object-cover" />
+        </button>
       {/if}
       <h3 class="min-w-0 truncate text-sm font-semibold text-neutral-100">
         {locale.t("characters.editor.title", { name: initial.name })}
@@ -774,7 +831,7 @@
 
           {#if liveRefs.length > 0}
             <div class="grid gap-2 sm:grid-cols-2">
-              {#each liveRefs as refItem (refItem.id)}
+              {#each liveRefs as refItem, refIdx (refItem.id)}
                 {@const desc = refItem.description ?? "character"}
                 {@const baseDesc = novelAiReferenceBaseType(desc)}
                 <div class="rounded-lg border border-neutral-800 bg-neutral-900/70 p-2.5 flex gap-3">
@@ -782,7 +839,15 @@
                     type="button"
                     class="shrink-0 w-16 h-16 rounded overflow-hidden border border-neutral-800 hover:border-indigo-500/70 cursor-zoom-in {CHECKERBOARD_CLASS}"
                     title={locale.t("generation.novelai.reference.zoom")}
-                    onclick={() => { zoomedSrc = refItem.reference; }}
+                    onclick={() => {
+                      zoomedItem = {
+                        src: refItem.reference,
+                        name: liveCard.name,
+                        kind: "reference",
+                        index: liveRefs.length > 1 ? refIdx + 1 : undefined,
+                        galleryFilename: refItem.galleryFilename,
+                      };
+                    }}
                   >
                     <img src={refItem.thumbnail} alt="" class="w-full h-full object-cover" />
                   </button>
@@ -807,6 +872,23 @@
                           </option>
                         {/if}
                       </select>
+                      <button
+                        type="button"
+                        class="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] rounded text-neutral-300 hover:text-white hover:bg-neutral-800 shrink-0"
+                        title={locale.t("characters.image.export_ref_tip")}
+                        aria-label={locale.t("characters.image.export_ref_tip")}
+                        onclick={() =>
+                          void exportCharacterImage({
+                            name: liveCard.name,
+                            kind: "reference",
+                            index: liveRefs.length > 1 ? refIdx + 1 : undefined,
+                            galleryFilename: refItem.galleryFilename,
+                            source: refItem.reference,
+                          })}
+                      >
+                        <svg xmlns="http://www.w3.org/2000/svg" class="w-3 h-3" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+                        <span class="hidden sm:inline">{locale.t("characters.image.export")}</span>
+                      </button>
                       <button
                         type="button"
                         class="px-2 py-0.5 text-[11px] rounded text-neutral-400 hover:text-red-400 hover:bg-neutral-800 shrink-0"
@@ -865,7 +947,14 @@
                 type="button"
                 class="shrink-0 w-14 h-14 rounded overflow-hidden border border-neutral-800 hover:border-indigo-500/70 cursor-zoom-in {CHECKERBOARD_CLASS}"
                 title={locale.t("generation.novelai.reference.zoom")}
-                onclick={() => { zoomedSrc = liveCard.reference ?? liveCard.thumbnail; }}
+                onclick={() => {
+                  zoomedItem = {
+                    src: liveCard.reference ?? liveCard.thumbnail!,
+                    name: liveCard.name,
+                    kind: "portrait",
+                    galleryFilename: liveCard.thumbnailGalleryFilename,
+                  };
+                }}
               >
                 <img src={liveCard.thumbnail} alt="" class="w-full h-full object-cover" />
               </button>
@@ -874,6 +963,21 @@
                   {locale.t("characters.references.card_fallback_badge")}
                 </span>
               </div>
+              <button
+                type="button"
+                class="ml-auto shrink-0 inline-flex items-center gap-1 px-2 py-1 text-[11px] rounded border border-neutral-700 text-neutral-300 hover:text-white hover:bg-neutral-800"
+                title={locale.t("characters.image.export_portrait_tip")}
+                onclick={() =>
+                  void exportCharacterImage({
+                    name: liveCard.name,
+                    kind: "portrait",
+                    galleryFilename: liveCard.thumbnailGalleryFilename,
+                    source: liveCard.reference ?? liveCard.thumbnail,
+                  })}
+              >
+                <svg xmlns="http://www.w3.org/2000/svg" class="w-3 h-3" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+                {locale.t("characters.image.export")}
+              </button>
             </div>
           {:else}
             <div class="flex-1 min-h-28 flex items-center justify-center rounded-lg border border-dashed border-neutral-800 text-xs text-neutral-500">
@@ -1185,7 +1289,7 @@
   />
 {/if}
 
-{#if zoomedSrc}
+{#if zoomedItem}
   <div
     use:portal
     class="fixed inset-0 z-[10000] bg-black/80 backdrop-blur-sm flex items-center justify-center p-4"
@@ -1198,20 +1302,43 @@
       type="button"
       class="absolute inset-0 h-full w-full cursor-default"
       aria-label={locale.t("common.close")}
-      onclick={() => { zoomedSrc = null; }}
+      onclick={() => { zoomedItem = null; }}
     ></button>
     <div class="relative z-10 max-w-[90vw] max-h-[90vh]">
       <img
-        src={zoomedSrc}
+        src={zoomedItem.src}
         alt=""
         class="max-w-[90vw] max-h-[85vh] rounded-lg border border-neutral-700 object-contain {CHECKERBOARD_CLASS}"
       />
-      <button
-        type="button"
-        class="absolute top-2 right-2 w-7 h-7 flex items-center justify-center rounded-full bg-neutral-900/90 border border-neutral-700 text-neutral-300 hover:text-white"
-        aria-label={locale.t("common.close")}
-        onclick={() => { zoomedSrc = null; }}
-      >✕</button>
+      <div class="absolute top-2 right-2 flex items-center gap-1.5">
+        <button
+          type="button"
+          class="inline-flex items-center gap-1 h-7 px-2.5 rounded-full bg-neutral-900/90 border border-neutral-700 text-[11px] font-medium text-neutral-200 hover:text-white hover:border-neutral-500"
+          title={locale.t(
+            zoomedItem.kind === "portrait"
+              ? "characters.image.export_portrait_tip"
+              : "characters.image.export_ref_tip",
+          )}
+          onclick={() =>
+            zoomedItem &&
+            void exportCharacterImage({
+              name: zoomedItem.name,
+              kind: zoomedItem.kind,
+              index: zoomedItem.index,
+              galleryFilename: zoomedItem.galleryFilename,
+              source: zoomedItem.src,
+            })}
+        >
+          <svg xmlns="http://www.w3.org/2000/svg" class="w-3 h-3" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+          {locale.t("characters.image.export")}
+        </button>
+        <button
+          type="button"
+          class="w-7 h-7 flex items-center justify-center rounded-full bg-neutral-900/90 border border-neutral-700 text-neutral-300 hover:text-white"
+          aria-label={locale.t("common.close")}
+          onclick={() => { zoomedItem = null; }}
+        >✕</button>
+      </div>
     </div>
   </div>
 {/if}

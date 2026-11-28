@@ -13,7 +13,8 @@
   import { locale } from "../../stores/locale.svelte.js";
   import { models } from "../../stores/models.svelte.js";
   import { novelai } from "../../stores/novelai.svelte.js";
-  import { savedCharacters } from "../../stores/savedCharacters.svelte.js";
+  import { savedCharacters, type SavedCharacter } from "../../stores/savedCharacters.svelte.js";
+  import { exportCharacterImage } from "../../utils/characterImageExport.js";
   import {
     downloadModel,
     installPipPackage,
@@ -51,7 +52,7 @@
   import EditableValue from "../ui/EditableValue.svelte";
   import InfoTip from "../ui/InfoTip.svelte";
   import NovelAiReferenceSheetPreview from "./NovelAiReferenceSheetPreview.svelte";
-  import type { NovelAiVibe, OutputImage } from "../../types/index.js";
+  import type { NovelAiDirectorReference, NovelAiVibe, OutputImage } from "../../types/index.js";
 
   const PERSON_DETECTORS = [
     {
@@ -80,7 +81,13 @@
   let dragOverTarget = $state<"vibe" | "reference" | null>(null);
   let pasteTarget = $state<"vibe" | "reference" | null>(null);
   let pickerTarget = $state<"vibe" | "reference" | null>(null);
-  let zoomedSrc = $state<string | null>(null);
+  let zoomedItem = $state<{
+    src: string;
+    bareBase64: string;
+    name?: string | null;
+    index?: number;
+    galleryFilename?: string;
+  } | null>(null);
   let refFileInput = $state<HTMLInputElement | null>(null);
   let vibeFileInput = $state<HTMLInputElement | null>(null);
 
@@ -455,6 +462,18 @@
     return () => window.removeEventListener("paste", handler, { capture: true });
   });
 
+  function resolveDirectorRefGalleryFilename(
+    reference: NovelAiDirectorReference,
+    sourceChar: SavedCharacter | null,
+  ): string | undefined {
+    if (!sourceChar || !reference.source_ref_id) return undefined;
+    if (reference.source_ref_id === "__card__") {
+      return sourceChar.thumbnailGalleryFilename;
+    }
+    return sourceChar.preciseReferences?.find((r) => r.id === reference.source_ref_id)
+      ?.galleryFilename;
+  }
+
   // Vibe Transfer and Precise Reference exclude each other; both tips say so
   // when the model offers both.
   function withExclusive(tip: string): string {
@@ -466,9 +485,9 @@
 
 <svelte:window
   onkeydown={(e) => {
-    if (zoomedSrc && e.key === "Escape") {
+    if (zoomedItem && e.key === "Escape") {
       e.preventDefault();
-      zoomedSrc = null;
+      zoomedItem = null;
     }
   }}
 />
@@ -596,6 +615,7 @@
           {@const sourceChar = reference.source_character_id
             ? savedCharacters.characters.find((c) => c.id === reference.source_character_id) ?? null
             : null}
+          {@const refGalleryFilename = resolveDirectorRefGalleryFilename(reference, sourceChar)}
           {@const strengthInputId = `${uid}-ref-strength-${index}`}
           {@const fidelityInputId = `${uid}-ref-fidelity-${index}`}
           <div
@@ -608,7 +628,15 @@
               class="shrink-0 w-16 h-16 rounded overflow-hidden border border-neutral-800 hover:border-indigo-500/70 transition-colors cursor-zoom-in {CHECKERBOARD_CLASS}"
               title={locale.t("generation.novelai.reference.zoom")}
               aria-label={locale.t("generation.novelai.reference.zoom")}
-              onclick={() => { zoomedSrc = novelAiBase64ToSrc(reference.image); }}
+              onclick={() => {
+                zoomedItem = {
+                  src: novelAiBase64ToSrc(reference.image),
+                  bareBase64: reference.image,
+                  name: sourceChar?.name,
+                  index: references.length > 1 ? index + 1 : undefined,
+                  galleryFilename: refGalleryFilename,
+                };
+              }}
             >
               <img
                 src={novelAiBase64ToSrc(reference.image)}
@@ -648,6 +676,24 @@
                     </option>
                   {/if}
                 </select>
+                <button
+                  type="button"
+                  class="w-6 h-6 flex items-center justify-center rounded-md text-neutral-400 hover:text-white hover:bg-neutral-800 shrink-0"
+                  title={locale.t("characters.image.export_ref_tip")}
+                  aria-label={locale.t("characters.image.export_ref_tip")}
+                  onclick={() =>
+                    void exportCharacterImage({
+                      name: sourceChar?.name,
+                      fallbackPrefix: "precise",
+                      kind: "reference",
+                      index: references.length > 1 ? index + 1 : undefined,
+                      galleryFilename: refGalleryFilename,
+                      source: reference.image,
+                      isBareBase64: true,
+                    })}
+                >
+                  <svg xmlns="http://www.w3.org/2000/svg" class="w-3 h-3" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+                </button>
                 <button
                   type="button"
                   class="px-2 py-0.5 text-[11px] rounded-md text-neutral-400 hover:text-red-400 hover:bg-neutral-800 shrink-0"
@@ -1168,7 +1214,7 @@
   />
 {/if}
 
-{#if zoomedSrc}
+{#if zoomedItem}
   <!-- svelte-ignore a11y_no_static_element_interactions a11y_click_events_have_key_events -->
   <div
     use:portal
@@ -1176,20 +1222,41 @@
     role="dialog"
     aria-modal="true"
     aria-label={locale.t("generation.novelai.reference.zoom")}
-    onclick={(e) => { if (e.target === e.currentTarget) zoomedSrc = null; }}
+    onclick={(e) => { if (e.target === e.currentTarget) zoomedItem = null; }}
   >
     <div class="relative max-w-[90vw] max-h-[90vh]">
       <img
-        src={zoomedSrc}
+        src={zoomedItem.src}
         alt=""
         class="max-w-[90vw] max-h-[85vh] rounded-lg border border-neutral-700 object-contain {CHECKERBOARD_CLASS}"
       />
-      <button
-        type="button"
-        class="absolute top-2 right-2 w-7 h-7 flex items-center justify-center rounded-full bg-neutral-900/90 border border-neutral-700 text-neutral-300 hover:text-white"
-        aria-label={locale.t("common.close")}
-        onclick={() => { zoomedSrc = null; }}
-      >✕</button>
+      <div class="absolute top-2 right-2 flex items-center gap-1.5">
+        <button
+          type="button"
+          class="inline-flex items-center gap-1 h-7 px-2.5 rounded-full bg-neutral-900/90 border border-neutral-700 text-[11px] font-medium text-neutral-200 hover:text-white hover:border-neutral-500"
+          title={locale.t("characters.image.export_ref_tip")}
+          onclick={() =>
+            zoomedItem &&
+            void exportCharacterImage({
+              name: zoomedItem.name,
+              fallbackPrefix: "precise",
+              kind: "reference",
+              index: zoomedItem.index,
+              galleryFilename: zoomedItem.galleryFilename,
+              source: zoomedItem.bareBase64,
+              isBareBase64: true,
+            })}
+        >
+          <svg xmlns="http://www.w3.org/2000/svg" class="w-3 h-3" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+          {locale.t("characters.image.export")}
+        </button>
+        <button
+          type="button"
+          class="w-7 h-7 flex items-center justify-center rounded-full bg-neutral-900/90 border border-neutral-700 text-neutral-300 hover:text-white"
+          aria-label={locale.t("common.close")}
+          onclick={() => { zoomedItem = null; }}
+        >✕</button>
+      </div>
     </div>
   </div>
 {/if}

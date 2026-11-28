@@ -28,6 +28,7 @@ import {
 } from "../stores/savedCharacters.svelte.js";
 import { fragmentForStyles, negativeForStyles, styles } from "../stores/styles.svelte.js";
 import type { NovelAiDirectorReference, OutputImage } from "../types/index.js";
+import { exportCharacterImage } from "./characterImageExport.js";
 import { userScopedKey } from "./ipc.js";
 import { currentImageToCharacterThumbnail } from "./characterThumbnail.js";
 import {
@@ -554,6 +555,7 @@ export async function generateCharacterPortrait(
     savedCharacters.claimReference(promptId, character.id, {
       description: options?.referenceDescription,
       enablePr: options?.enablePr,
+      framing,
     });
   } else {
     savedCharacters.claimPortrait(promptId, character.id);
@@ -561,8 +563,8 @@ export async function generateCharacterPortrait(
 }
 
 /**
- * Set a finished portrait as its card's picture, with Undo putting the old
- * one back. Does nothing when the card was deleted meanwhile.
+ * Set a finished portrait as its card's picture, with Export and Undo.
+ * Does nothing when the card was deleted meanwhile.
  */
 export async function applyCharacterPortrait(id: string, image: OutputImage): Promise<void> {
   const card = savedCharacters.characters.find((c) => c.id === id);
@@ -574,23 +576,66 @@ export async function applyCharacterPortrait(id: string, image: OutputImage): Pr
     gallery.showToast(locale.t("characters.thumbnail.failed"), "error");
     return;
   }
-  const previous = { thumbnail: current.thumbnail, reference: current.reference };
-  savedCharacters.setThumbnail(id, images.thumbnail, images.reference);
+  const previous = {
+    thumbnail: current.thumbnail,
+    reference: current.reference,
+    thumbnailGalleryFilename: current.thumbnailGalleryFilename ?? null,
+  };
+  savedCharacters.setThumbnail(
+    id,
+    images.thumbnail,
+    images.reference,
+    image.gallery_filename ?? null,
+  );
+  if (!image.gallery_filename) {
+    gallery
+      .getPersistPromise(image)
+      ?.then((gf) => {
+        if (gf) savedCharacters.setThumbnailGalleryFilename(id, images.thumbnail, gf);
+      })
+      .catch(() => {});
+  }
   gallery.showToast(locale.t("characters.portrait.done", { name: current.name }), "success", {
-    actionLabel: locale.t("characters.undo"),
-    onAction: () => savedCharacters.setThumbnail(id, previous.thumbnail, previous.reference),
-    durationMs: 8000,
+    actions: [
+      {
+        label: locale.t("characters.image.export"),
+        dismiss: false,
+        onAction: () => {
+          const liveGalleryFilename =
+            image.gallery_filename ??
+            savedCharacters.characters.find((c) => c.id === id)?.thumbnailGalleryFilename;
+          void exportCharacterImage({
+            name: current.name,
+            kind: "portrait",
+            outputImage: image,
+            galleryFilename: liveGalleryFilename,
+            source: images.reference ?? images.thumbnail,
+          });
+        },
+      },
+      {
+        label: locale.t("characters.undo"),
+        onAction: () =>
+          savedCharacters.setThumbnail(
+            id,
+            previous.thumbnail,
+            previous.reference,
+            previous.thumbnailGalleryFilename,
+          ),
+      },
+    ],
+    durationMs: 10000,
   });
 }
 
 /**
  * Save a finished reference generation as a Precise Reference image on `id`,
- * setting the card picture too when the card had none, with Undo.
+ * setting the card picture too when the card had none, with Export and Undo.
  */
 export async function applyCharacterGeneratedReference(
   id: string,
   image: OutputImage,
-  opts?: { description?: string; enablePr?: boolean },
+  opts?: { description?: string; enablePr?: boolean; framing?: CharacterRefFraming },
 ): Promise<void> {
   const card = savedCharacters.characters.find((c) => c.id === id);
   if (!card) return;
@@ -602,7 +647,11 @@ export async function applyCharacterGeneratedReference(
     return;
   }
   const hadThumbnail = Boolean(current.thumbnail);
-  const previousThumb = { thumbnail: current.thumbnail, reference: current.reference };
+  const previousThumb = {
+    thumbnail: current.thumbnail,
+    reference: current.reference,
+    thumbnailGalleryFilename: current.thumbnailGalleryFilename ?? null,
+  };
   const wasPrEnabled = Boolean(current.usePreciseReference);
   const res = savedCharacters.addPreciseReferences(
     id,
@@ -611,6 +660,7 @@ export async function applyCharacterGeneratedReference(
         thumbnail: images.thumbnail,
         reference: images.reference,
         description: opts?.description,
+        ...(image.gallery_filename ? { galleryFilename: image.gallery_filename } : {}),
       },
     ],
     { enablePr: opts?.enablePr },
@@ -627,20 +677,63 @@ export async function applyCharacterGeneratedReference(
     return;
   }
   if (!hadThumbnail) {
-    savedCharacters.setThumbnail(id, images.thumbnail, images.reference);
+    savedCharacters.setThumbnail(
+      id,
+      images.thumbnail,
+      images.reference,
+      image.gallery_filename ?? null,
+    );
   }
   const addedId = res.added[0].id;
+  if (!image.gallery_filename) {
+    gallery
+      .getPersistPromise(image)
+      ?.then((gf) => {
+        if (!gf) return;
+        savedCharacters.setPreciseReferenceGalleryFilename(id, addedId, gf);
+        if (!hadThumbnail) {
+          savedCharacters.setThumbnailGalleryFilename(id, images.thumbnail, gf);
+        }
+      })
+      .catch(() => {});
+  }
   gallery.showToast(locale.t("characters.reference_gen.done", { name: current.name }), "success", {
-    actionLabel: locale.t("characters.undo"),
-    onAction: () => {
-      savedCharacters.removePreciseReference(id, addedId);
-      if (opts?.enablePr && !wasPrEnabled) {
-        savedCharacters.setUsePreciseReference(id, false);
-      }
-      if (!hadThumbnail) {
-        savedCharacters.setThumbnail(id, previousThumb.thumbnail, previousThumb.reference);
-      }
-    },
-    durationMs: 8000,
+    actions: [
+      {
+        label: locale.t("characters.image.export"),
+        dismiss: false,
+        onAction: () => {
+          const liveCard = savedCharacters.characters.find((c) => c.id === id);
+          const liveGalleryFilename =
+            image.gallery_filename ??
+            liveCard?.preciseReferences?.find((r) => r.id === addedId)?.galleryFilename;
+          void exportCharacterImage({
+            name: current.name,
+            kind: opts?.framing === "sheet" ? "sheet" : "reference",
+            outputImage: image,
+            galleryFilename: liveGalleryFilename,
+            source: images.reference ?? images.thumbnail,
+          });
+        },
+      },
+      {
+        label: locale.t("characters.undo"),
+        onAction: () => {
+          savedCharacters.removePreciseReference(id, addedId);
+          if (opts?.enablePr && !wasPrEnabled) {
+            savedCharacters.setUsePreciseReference(id, false);
+          }
+          if (!hadThumbnail) {
+            savedCharacters.setThumbnail(
+              id,
+              previousThumb.thumbnail,
+              previousThumb.reference,
+              previousThumb.thumbnailGalleryFilename,
+            );
+          }
+        },
+      },
+    ],
+    durationMs: 10000,
   });
 }
