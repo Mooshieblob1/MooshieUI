@@ -50,12 +50,20 @@ import {
   stripNeverUcTags,
   type EnhanceRecipe,
 } from "./enhanceRecipes.js";
+import {
+  resolveGenericiseSource,
+  type GeneralGenericiseStyle,
+  type GenericiseCurrentPrompt,
+  type GenericiseExchangeLike,
+} from "./enhanceGenericise.js";
 import { buildH3Context } from "./h3Prompt.js";
 import { mapLlmError } from "./llmError.js";
+import { familyUsesTagPrompts } from "./modelFamily.js";
 import { extractNaiArtists, restoreNaiArtists } from "./naiArtists.js";
 import { resolveNaiLanguage } from "./naiLanguage.js";
 import { withOppositeOutfitUc } from "./naiOutfits.js";
-import { serializeNaiFields } from "./naiParse.js";
+import { parseNaiResponse, serializeNaiFields } from "./naiParse.js";
+import type { NaiExistingPrompt } from "./naiPrompt.js";
 import { NAI_UC_HEAVY, naiV5Variant } from "./novelaiModels.js";
 import { naiSavedCharacterDirective } from "./naiSavedCharacters.js";
 
@@ -85,6 +93,87 @@ export async function sendMessage(): Promise<void> {
   await run(flow, request);
 }
 
+function currentPromptSnapshot(): GenericiseCurrentPrompt {
+  const boxes = generation.novelaiSettings.characters;
+  return {
+    base: generation.positivePrompt ?? "",
+    uc: generation.negativePrompt ?? "",
+    characters: boxes.map((c) => c.prompt ?? ""),
+    characterUcs: boxes.map((c) => c.negative_prompt ?? ""),
+  };
+}
+
+function latestPromptExchange(flow: "nai" | "general"): GenericiseExchangeLike | null {
+  const list = enhanceChat.exchanges(flow);
+  for (let i = list.length - 1; i >= 0; i--) {
+    const ex = list[i];
+    if (ex.prompt.trim()) {
+      return {
+        at: ex.at,
+        prompt: ex.prompt,
+        applied: ex.meta?.applied,
+        hasLiveMeta: ex.meta !== undefined,
+      };
+    }
+  }
+  return null;
+}
+
+/** Whether the Genericise shortcut has a prompt or image source to strip and rewrite. */
+export function canGenericise(flow: EnhanceFlow): boolean {
+  if (flow !== "nai" && flow !== "general") return false;
+  return (
+    resolveGenericiseSource({
+      flow,
+      referenceCount: enhanceChat.references.length,
+      includeExisting: generation.naiEnhanceIncludeExisting,
+      current: currentPromptSnapshot(),
+      latestPromptExchange: latestPromptExchange(flow),
+      composerInput: enhanceChat.input,
+    }) !== null
+  );
+}
+
+/**
+ * Strip character identity, appearance, and outfit details from a prompt or
+ * attached reference image so Precise References can be swapped without
+ * rewriting the scene for each character.
+ */
+export async function genericisePrompt(explicitAnswerPrompt?: string): Promise<void> {
+  const flow = enhanceChat.flow;
+  if (enhanceChat.busy || (flow !== "nai" && flow !== "general")) return;
+  const isAnswerCard = explicitAnswerPrompt !== undefined;
+  const note = isAnswerCard ? "" : enhanceChat.input.trim();
+  const refs = isAnswerCard ? [] : enhanceChat.references.map((r) => ({ ...r }));
+  const resolved = resolveGenericiseSource({
+    flow,
+    explicitAnswerPrompt: explicitAnswerPrompt ?? null,
+    referenceCount: refs.length,
+    includeExisting: generation.naiEnhanceIncludeExisting,
+    current: currentPromptSnapshot(),
+    latestPromptExchange: latestPromptExchange(flow),
+    composerInput: note,
+  });
+  if (!resolved) return;
+
+  const displayNote = resolved.kind === "input" ? resolved.text : note;
+  const displayLabel = displayNote
+    ? locale.t("prompt_assistant.genericise_user_label_note", { note: displayNote })
+    : locale.t("prompt_assistant.genericise_user_label");
+  if (!isAnswerCard) {
+    enhanceChat.input = "";
+    enhanceChat.references = [];
+  }
+  await run(flow, {
+    text: note,
+    references: refs,
+    genericise: {
+      explicitAnswerPrompt: isAnswerCard ? explicitAnswerPrompt : null,
+      displayLabel,
+    },
+  });
+}
+
 /**
  * Ask the newest answer again: the same message, with the canon side switched
  * when `priority` is given. The old answer leaves the conversation first, so
@@ -101,10 +190,17 @@ export async function redoLast(flow: EnhanceFlow, at: number, priority?: "saved"
 async function run(flow: EnhanceFlow, request: ChatRequest): Promise<void> {
   const tabId = enhanceChat.activeTabId;
   const characterId = flow === "character" ? enhanceChat.targetCharacterId : null;
-  const signal = enhanceChat.beginRequest(flow, request.text, request.references, tabId, characterId);
+  const displayText = request.genericise?.displayLabel || request.text;
+  const restoreInput = request.genericise ? request.text : undefined;
+  const signal = enhanceChat.beginRequest(flow, displayText, request.references, tabId, characterId, restoreInput);
   try {
     if (flow === "character") {
       await runCharacter(request, characterId, signal, tabId);
+      return;
+    }
+    if (request.genericise) {
+      if (flow === "general") await runGenericiseGeneral(request, signal, tabId);
+      else if (flow === "nai") await runGenericiseNai(request, signal, tabId);
       return;
     }
     if (flow !== "h3" && detectRecipeCreationIntent(request.text)) {
@@ -391,13 +487,157 @@ async function runH3(request: ChatRequest, signal: AbortSignal, tabId: string | 
  * NovelAI writes them bare, so the artist index is loaded first when it can
  * be; without it only `artist:` tags are recognised.
  */
-async function keptArtists(): Promise<string[]> {
-  const prompt = generation.positivePrompt ?? "";
+async function keptArtists(prompt = generation.positivePrompt ?? ""): Promise<string[]> {
   if (!generation.naiEnhanceKeepArtists || !prompt.trim()) return [];
   if (connection.artistGalleryManifestUrl) {
     await gallery.loadArtistIndex(connection.artistGalleryManifestUrl);
   }
   return extractNaiArtists(prompt, gallery.artistIndexReady ? gallery.artistTagIndex : null);
+}
+
+async function runGenericiseNai(request: ChatRequest, signal: AbortSignal, tabId: string | null): Promise<void> {
+  const current = naiV5Variant(generation.checkpoint);
+  if (!current) return;
+  const snapshot = currentPromptSnapshot();
+  const source = resolveGenericiseSource({
+    flow: "nai",
+    explicitAnswerPrompt: request.genericise?.explicitAnswerPrompt,
+    referenceCount: request.references.length,
+    includeExisting: generation.naiEnhanceIncludeExisting,
+    current: snapshot,
+    latestPromptExchange: latestPromptExchange("nai"),
+    composerInput: request.text,
+  });
+  if (!source) return;
+
+  const existing: NaiExistingPrompt | null =
+    source.kind === "answer"
+      ? (() => {
+          const parsed = parseNaiResponse(source.prompt);
+          return {
+            base: parsed.base,
+            uc: parsed.uc,
+            characters: parsed.characters,
+            characterUcs: parsed.characterUcs.map((u) => u ?? ""),
+          };
+        })()
+      : source.kind === "current" || (source.kind === "references" && source.includeCurrent)
+        ? snapshot
+        : null;
+  const rawText = source.kind === "input" ? source.text : undefined;
+  const extraNote = source.kind === "input" ? "" : request.text;
+  const curate = enhanceChat.curate;
+  const variant = curate ? "full" : current;
+  const language = resolveNaiLanguage(generation.naiEnhanceLanguage, existing?.base || rawText || request.text);
+  const kept = await keptArtists(existing?.base ?? rawText ?? "");
+  if (signal.aborted) return;
+
+  const result = await promptAssistant.genericiseForNai(
+    {
+      existing,
+      rawText,
+      extraNote,
+      variant,
+      ucPreset: curate ? NAI_UC_HEAVY : generation.novelaiSettings.uc_preset,
+      language,
+      references: request.references.map((r) => r.label),
+      keptArtists: kept,
+      minorRule: generation.naiEnhanceMinorRule,
+    },
+    request.references.map((r) => r.base64),
+    signal,
+    true,
+  );
+  const parsed = result.parsed;
+  const prompt = parsed.base.trim()
+    ? serializeNaiFields({
+        base: restoreNaiArtists(parsed.base, kept),
+        uc: parsed.uc,
+        characters: parsed.characters,
+        characterUcs: parsed.characterUcs.map((u) => u ?? ""),
+      })
+    : "";
+  const sessionUser = withImageMarker(
+    request.genericise?.displayLabel || locale.t("prompt_assistant.genericise_user_label"),
+    request.references.length,
+    "reference",
+  );
+  file(
+    "nai",
+    request,
+    sessionUser,
+    result.reply,
+    prompt,
+    {
+      variant,
+      language,
+      curate,
+      note: parsed.note,
+      problems: result.problems,
+      preserveActiveRefs: true,
+      clearMissingCharacterUcs: true,
+    },
+    signal,
+    tabId,
+  );
+}
+
+async function runGenericiseGeneral(request: ChatRequest, signal: AbortSignal, tabId: string | null): Promise<void> {
+  const snapshot = currentPromptSnapshot();
+  const source = resolveGenericiseSource({
+    flow: "general",
+    explicitAnswerPrompt: request.genericise?.explicitAnswerPrompt,
+    referenceCount: request.references.length,
+    includeExisting: generation.naiEnhanceIncludeExisting,
+    current: snapshot,
+    latestPromptExchange: latestPromptExchange("general"),
+    composerInput: request.text,
+  });
+  if (!source) return;
+
+  const sourcePrompt =
+    source.kind === "answer"
+      ? source.prompt
+      : source.kind === "current" || (source.kind === "references" && source.includeCurrent)
+        ? snapshot.base
+        : source.kind === "input"
+          ? source.text
+          : null;
+  const extraNote = source.kind === "input" ? "" : request.text;
+  const style: GeneralGenericiseStyle =
+    generation.modelFamily === "anima"
+      ? "anima"
+      : generation.isNovelAi || generation.modelFamily === "unknown" || familyUsesTagPrompts(generation.modelFamily)
+        ? "tags"
+        : "prose";
+
+  const result = await promptAssistant.genericiseForGeneral(
+    {
+      sourcePrompt,
+      extraNote,
+      style,
+      family: generation.modelFamily,
+      references: request.references.map((r) => r.label),
+    },
+    request.references.map((r) => r.base64),
+    signal,
+    true,
+  );
+  const sessionUser = withImageMarker(
+    request.genericise?.displayLabel || locale.t("prompt_assistant.genericise_user_label"),
+    request.references.length,
+    "reference",
+  );
+  file(
+    "general",
+    request,
+    sessionUser,
+    result.reply,
+    result.prompt,
+    { preserveActiveRefs: true },
+    signal,
+    tabId,
+  );
 }
 
 async function runNai(request: ChatRequest, signal: AbortSignal, tabId: string | null): Promise<void> {

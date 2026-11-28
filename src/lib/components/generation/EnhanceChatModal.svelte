@@ -28,7 +28,7 @@
     effectiveCharacterPreciseReferences,
     formatActivePreciseRefTargets,
   } from "../../utils/characterPreciseRefLogic.js";
-  import { canSend, redoLast, sendMessage } from "../../utils/enhanceChatRunner.js";
+  import { canGenericise, canSend, genericisePrompt, redoLast, sendMessage } from "../../utils/enhanceChatRunner.js";
   import { parseNaiResponse } from "../../utils/naiParse.js";
   import { NAI_LANGUAGES } from "../../utils/naiLanguage.js";
   import type { NaiLanguageChoice } from "../../utils/naiLanguage.js";
@@ -161,6 +161,7 @@
   );
   let headerPrAnchor = $state<HTMLElement | null>(null);
   const sendable = $derived(!enhanceChat.busy && canSend(flow));
+  const genericisable = $derived(!enhanceChat.busy && canGenericise(flow));
 
   function newChat() {
     enhanceChat.newChat(flow);
@@ -600,6 +601,15 @@
           >⧉</button>
           {#if !isH3 && !isCharacter}
             <button
+              type="button"
+              class={btn}
+              disabled={enhanceChat.busy}
+              title={locale.t("prompt_assistant.genericise_answer_tip")}
+              onclick={() => void genericisePrompt(ex.prompt)}
+            >
+              {locale.t("prompt_assistant.genericise")}
+            </button>
+            <button
               class={btn}
               title={locale.t("prompt_assistant.recipe_save_from_chat_tip")}
               onclick={() => saveRecipeFromAnswer(ex.at)}
@@ -1036,7 +1046,7 @@
             </p>
           {/if}
 
-          <div class="mt-1.5 flex items-center gap-1">
+          <div class="mt-1.5 flex flex-wrap items-center gap-1">
             <div class="flex items-center" title={locale.t("prompt_assistant.nai_references_hint", { max: NAI_MAX_REFERENCES })}>
               <button
                 class={iconBtn}
@@ -1114,33 +1124,44 @@
                 {locale.t("prompt_assistant.nai_include_existing")}
               </label>
             {/if}
-            {#if !isCharacter || promptAssistant.canUseMemory}
-              <button
-                class="{iconBtn} ml-auto w-auto px-1.5 text-[10px] {optionsOpen ? 'text-neutral-100' : ''}"
-                aria-expanded={optionsOpen}
-                onclick={toggleOptions}
-              >
-                ⚙ {locale.t("prompt_assistant.chat_options")}
-              </button>
-            {:else}
-              <span class="ml-auto"></span>
-            {/if}
-            {#if sending}
-              <button
-                class="rounded-lg border border-neutral-600 px-3 py-1 text-xs text-neutral-200 hover:bg-neutral-800"
-                onclick={() => enhanceChat.stop()}
-              >
-                ■ {locale.t("prompt_assistant.chat_stop")}
-              </button>
-            {:else}
-              <button
-                class="rounded-lg bg-indigo-600 px-3 py-1 text-xs text-white hover:bg-indigo-500 disabled:opacity-40"
-                disabled={!sendable}
-                onclick={() => void sendMessage()}
-              >
-                {locale.t("prompt_assistant.chat_send")}
-              </button>
-            {/if}
+            <div class="ml-auto flex items-center gap-1">
+              {#if isNai || isGeneral}
+                <button
+                  type="button"
+                  class="rounded-lg border border-neutral-600 px-2.5 py-1 text-xs text-neutral-200 hover:bg-neutral-800 disabled:opacity-40"
+                  disabled={!genericisable}
+                  title={locale.t("prompt_assistant.genericise_tip")}
+                  onclick={() => void genericisePrompt()}
+                >
+                  {locale.t("prompt_assistant.genericise")}
+                </button>
+              {/if}
+              {#if !isCharacter || promptAssistant.canUseMemory}
+                <button
+                  class="{iconBtn} w-auto px-1.5 text-[10px] {optionsOpen ? 'text-neutral-100' : ''}"
+                  aria-expanded={optionsOpen}
+                  onclick={toggleOptions}
+                >
+                  ⚙ {locale.t("prompt_assistant.chat_options")}
+                </button>
+              {/if}
+              {#if sending}
+                <button
+                  class="rounded-lg border border-neutral-600 px-3 py-1 text-xs text-neutral-200 hover:bg-neutral-800"
+                  onclick={() => enhanceChat.stop()}
+                >
+                  ■ {locale.t("prompt_assistant.chat_stop")}
+                </button>
+              {:else}
+                <button
+                  class="rounded-lg bg-indigo-600 px-3 py-1 text-xs text-white hover:bg-indigo-500 disabled:opacity-40"
+                  disabled={!sendable}
+                  onclick={() => void sendMessage()}
+                >
+                  {locale.t("prompt_assistant.chat_send")}
+                </button>
+              {/if}
+            </div>
           </div>
 
           {#if optionsOpen && (!isCharacter || promptAssistant.canUseMemory)}

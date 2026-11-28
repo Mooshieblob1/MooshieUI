@@ -67,7 +67,15 @@ import {
   naiRewriteSystemPromptParts,
   naiUserPrompt,
 } from "../utils/naiPrompt.js";
-import type { NaiPromptContext, NaiVariant } from "../utils/naiPrompt.js";
+import type { NaiExistingPrompt, NaiPromptContext, NaiVariant } from "../utils/naiPrompt.js";
+import {
+  generalGenericiseSystemPrompt,
+  generalGenericiseUserPrompt,
+  naiGenericiseSystemPrompt,
+  naiGenericiseUserPrompt,
+  preserveNaiTextBlock,
+  type GeneralGenericiseStyle,
+} from "../utils/enhanceGenericise.js";
 import { naiRecipeDirective } from "../utils/naiRecipes.js";
 import {
   RECIPE_AUTHOR_MAX_TOKENS,
@@ -1734,6 +1742,177 @@ class PromptAssistantStore {
           signal,
         );
         return parseGeneralAdaptedPrompt(raw);
+      });
+    } finally {
+      this.isGenerating = false;
+    }
+  }
+
+  /**
+   * Strip character identity, appearance, and outfit details from a NovelAI V5
+   * prompt (or attached reference images) while keeping scene, pose, lighting,
+   * style, and Text: intact for Precise Reference swapping.
+   */
+  async genericiseForNai(
+    input: {
+      existing: NaiExistingPrompt | null;
+      rawText?: string;
+      extraNote?: string;
+      variant: NaiVariant;
+      ucPreset: number;
+      language: import("../utils/naiLanguage.js").NaiLanguage;
+      references: string[];
+      keptArtists?: string[];
+      minorRule?: boolean;
+    },
+    referenceData: string[] = [],
+    signal?: AbortSignal,
+    chat = true,
+  ): Promise<NaiRewriteResult & { raw: string; reply: string }> {
+    const rating = assertAllowedRequest(
+      naiRequestTexts([input.rawText, input.extraNote].filter(Boolean).join("\n"), input.existing, []),
+    );
+    this.isGenerating = true;
+    try {
+      return await this.withStageListener(async () => {
+        const tier = this.effectiveModelTier;
+        const useJson =
+          tier !== "full" &&
+          (!this.usesExternal || supportsExternalJsonMode(this.provider?.provider));
+        const system = naiGenericiseSystemPrompt({
+          variant: input.variant,
+          ucPreset: input.ucPreset,
+          language: input.language,
+          rating,
+          minorRule: input.minorRule,
+          keptArtists: input.keptArtists,
+          references: input.references,
+          structuredJson: useJson,
+          chat,
+        });
+        const user = naiGenericiseUserPrompt({
+          existing: input.existing,
+          rawText: input.rawText,
+          extraNote: input.extraNote,
+          references: input.references,
+          structuredJson: useJson,
+        });
+        const maxTokens = NAI_MAX_TOKENS + (chat ? 256 : 0);
+        const sampling = useJson ? { json: true } : undefined;
+        const parseRaw = (rawText: string) => {
+          if (isTextRefusal(rawText)) throw new Error("provider_refused");
+          return parseNaiEnvelope(rawText, chat);
+        };
+        const firstRaw = await callExternalLlm(
+          system,
+          user,
+          maxTokens,
+          null,
+          referenceData,
+          [],
+          signal,
+          sampling,
+        );
+        const firstEnv = parseRaw(firstRaw);
+        const reply = firstEnv.reply;
+        if (!firstEnv.parsed.base.trim() && reply) {
+          return { parsed: parseNaiResponse(""), problems: [], raw: "", reply };
+        }
+        const first = normalizeNaiResponse(firstEnv.parsed);
+        const problems = validateNaiResponse(first);
+        const finalize = (parsed: ReturnType<typeof parseNaiResponse>) => ({
+          ...parsed,
+          base: preserveNaiTextBlock(input.existing?.base ?? "", parsed.base),
+        });
+        if (problems.length === 0) {
+          const finalized = finalize(first);
+          return { parsed: finalized, problems: validateNaiResponse(finalized), raw: firstRaw, reply };
+        }
+
+        const secondRaw = await callExternalLlm(
+          system,
+          naiRetryInstruction(problems, useJson),
+          maxTokens,
+          null,
+          referenceData,
+          [
+            { role: "user", content: user },
+            { role: "assistant", content: firstRaw },
+          ],
+          signal,
+          sampling,
+        );
+        const secondEnv = parseRaw(secondRaw);
+        const second = normalizeNaiResponse(secondEnv.parsed);
+        const recheck = validateNaiResponse(second);
+        const finalReply = secondEnv.reply || reply;
+        if (recheck.length === 0) {
+          const finalized = finalize(second);
+          return { parsed: finalized, problems: validateNaiResponse(finalized), raw: secondRaw, reply: finalReply };
+        }
+        const chosen =
+          second.base.trim() && recheck.length <= problems.length
+            ? { parsed: second, raw: secondRaw, reply: finalReply }
+            : { parsed: first, raw: firstRaw, reply };
+        const salvaged = finalize({
+          ...chosen.parsed,
+          base: stripRestatedBoxTagsFromBase(chosen.parsed.base, chosen.parsed.characters),
+        });
+        return {
+          parsed: salvaged,
+          problems: validateNaiResponse(salvaged),
+          raw: chosen.raw,
+          reply: chosen.reply,
+        };
+      });
+    } finally {
+      this.isGenerating = false;
+    }
+  }
+
+  /**
+   * Strip character identity, appearance, and outfit details from a non-V5
+   * prompt (or attached reference images) while keeping scene, pose, and style.
+   */
+  async genericiseForGeneral(
+    input: {
+      sourcePrompt: string | null;
+      extraNote?: string;
+      style: GeneralGenericiseStyle;
+      family: string;
+      references: string[];
+    },
+    referenceData: string[] = [],
+    signal?: AbortSignal,
+    chat = true,
+  ): Promise<{ prompt: string; reply: string }> {
+    assertAllowedRequest(promptRequestTexts(input.extraNote ?? "", input.sourcePrompt, []));
+    this.isGenerating = true;
+    try {
+      return await this.withStageListener(async () => {
+        const system = generalGenericiseSystemPrompt({
+          style: input.style,
+          family: input.family,
+          references: input.references,
+          chat,
+        });
+        const user = generalGenericiseUserPrompt({
+          sourcePrompt: input.sourcePrompt,
+          extraNote: input.extraNote,
+          references: input.references,
+        });
+        const raw = await callExternalLlm(
+          system,
+          user,
+          1024,
+          null,
+          referenceData,
+          [],
+          signal,
+        );
+        if (isTextRefusal(raw)) throw new Error("provider_refused");
+        const split = chat ? splitReply(raw) : { reply: "", prompt: raw.trim() };
+        return { prompt: split.prompt, reply: split.reply };
       });
     } finally {
       this.isGenerating = false;
