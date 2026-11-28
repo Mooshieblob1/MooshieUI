@@ -157,6 +157,8 @@ export interface NaiEnhancePending {
   answerAt?: number;
   /** Run once when the rewrite is applied: saves what it learned to memory. */
   onApplied?: () => void;
+  /** True when applying should preserve active Precise References on the generation panel. */
+  preserveActiveRefs?: boolean;
 }
 
 /** Join main + extra prompt boxes with comments stripped, matching `prepareUserPrompts().rawPositive/rawNegative`. */
@@ -281,10 +283,17 @@ export function currentEnhanceFlow(): EnhanceFlow {
   return generation.isNovelAi && naiV5Variant(generation.checkpoint) ? "nai" : "general";
 }
 
+/** Options recorded when a request was triggered by the Genericise button. */
+export interface GenericiseRequestOptions {
+  explicitAnswerPrompt?: string | null;
+  displayLabel?: string;
+}
+
 /** What one request sent, kept so the answer can be asked for again. */
 export interface ChatRequest {
   text: string;
   references: NaiEnhanceReference[];
+  genericise?: GenericiseRequestOptions;
 }
 
 /**
@@ -328,6 +337,10 @@ export interface ChatAnswerMeta {
   characterTargetId?: string;
   /** How a direct character-chat proposal was applied to the card. */
   characterApplied?: "updated" | "variant";
+  /** Keep active Precise References intact on Apply/Replace instead of pruning/auto-attaching. */
+  preserveActiveRefs?: boolean;
+  /** V5: clear omitted character box UCs instead of falling back to existing box UCs. */
+  clearMissingCharacterUcs?: boolean;
   applied?: boolean;
 }
 
@@ -365,7 +378,7 @@ class EnhanceChatStore {
   /** The flow whose answer is on its way, or null when nothing is running. */
   busyFlow = $state<EnhanceFlow | null>(null);
   /** The message on its way, shown in the conversation until its answer lands. */
-  sending = $state<{ flow: EnhanceFlow; tabId: string | null; characterId?: string | null; text: string; references: NaiEnhanceReference[] } | null>(null);
+  sending = $state<{ flow: EnhanceFlow; tabId: string | null; characterId?: string | null; text: string; references: NaiEnhanceReference[]; restoreInput?: string } | null>(null);
   /** Active saved character ID when `flow === "character"`. */
   targetCharacterId = $state<string | null>(null);
   /** Per-character direct edit conversations (capped and stored locally). */
@@ -599,11 +612,12 @@ class EnhanceChatStore {
     references: NaiEnhanceReference[],
     tabId: string | null = this.activeTabId,
     characterId: string | null = flow === "character" ? this.targetCharacterId : null,
+    restoreInput?: string,
   ): AbortSignal {
     this.cancelRequest();
     this.request = new AbortController();
     this.busyFlow = flow;
-    this.sending = { flow, tabId, characterId, text, references };
+    this.sending = { flow, tabId, characterId, text, references, restoreInput };
     if (tabId && this.activeTabId && tabId !== this.activeTabId) {
       const entry = this.parked.get(tabId);
       if (entry?.error?.flow === flow) this.parked.set(tabId, { ...entry, error: null });
@@ -635,7 +649,7 @@ class EnhanceChatStore {
       !this.input.trim() &&
       this.references.length === 0
     ) {
-      this.input = sent.text;
+      this.input = sent.restoreInput ?? sent.text;
       this.references = sent.references;
     }
   }
@@ -1086,7 +1100,7 @@ class EnhanceChatStore {
           ),
         );
       }
-      if (generation.isNovelAi && generation.supportsNovelAiPreciseReference) {
+      if (generation.isNovelAi && generation.supportsNovelAiPreciseReference && !this.meta[at]?.preserveActiveRefs) {
         const disabled = new Set(this.meta[at]?.disabledCharacterRefIds ?? []);
         const refCards = this.matchedPreciseRefCards(at).filter((c) => !disabled.has(c.id));
         if (refCards.length > 0 || how === "replace") {
@@ -1134,6 +1148,7 @@ class EnhanceChatStore {
       selectedCharacterRefIds,
       answerAt: at,
       onApplied: undefined,
+      preserveActiveRefs: m?.preserveActiveRefs,
       base: { before: generation.positivePrompt, after: parsed.base, selected: true },
       uc: { before: generation.negativePrompt, after: parsed.uc, selected: true },
       characters: [
@@ -1144,7 +1159,9 @@ class EnhanceChatStore {
           targetIndex: i < boxes.length ? i : null,
           removes: false,
           ucBefore: boxes[i]?.negative_prompt ?? "",
-          ucAfter: parsed.characterUcs[i] ?? boxes[i]?.negative_prompt ?? "",
+          ucAfter:
+            parsed.characterUcs[i] ??
+            (m?.clearMissingCharacterUcs ? "" : (boxes[i]?.negative_prompt ?? "")),
         })),
         // Boxes the answer came back short of. The base prompt it wrote
         // describes the cast it returned, so a box left standing puts a
@@ -1378,7 +1395,7 @@ class EnhanceChatStore {
     if (this.curate) generation.applyNovelAiCurate();
     generation.saveSettings();
 
-    if (generation.isNovelAi && generation.supportsNovelAiPreciseReference && this.snapshot) {
+    if (generation.isNovelAi && generation.supportsNovelAiPreciseReference && this.snapshot && !p.preserveActiveRefs) {
       const byId = new Map(savedCharacters.characters.map((c) => [c.id, c]));
       const cards = p.selectedCharacterRefIds
         .map((id) => byId.get(id))
