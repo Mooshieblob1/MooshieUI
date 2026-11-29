@@ -181,7 +181,7 @@ export interface NovelAiDirectorReference {
   source_character_id?: string;
   /** Frontend-only provenance: entry id (`ref.id` or `"__card__"`) on that character card. */
   source_ref_id?: string;
-  /** Frontend-only: true when auto-attached via Use/Enhance (eligible for Enhance scene prune). */
+  /** Frontend-only: true when auto-attached via Use/Enhance, false when attached manually. */
   auto_attached?: boolean;
   /**
    * Target 0-based index into `NovelAiParams.characters` for experimental

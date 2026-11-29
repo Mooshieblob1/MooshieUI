@@ -6,7 +6,7 @@
  * can bundle and run it in Node.
  */
 import { namesCharacter } from "./contentSafety.js";
-import { detectCharacters, prepareCards, type DetectCard } from "./galleryCharacters.js";
+import { detectCharacters, prepareCards, promptTags, type DetectCard } from "./galleryCharacters.js";
 import { PRECISE_REFERENCE_COST } from "./novelaiCost.js";
 import {
   NAI_REF_CHARACTER,
@@ -140,12 +140,39 @@ function stripVariantQualifier(name: string): { bare: string; qualifier: string 
   return { bare: match[1].trim(), qualifier: match[2].trim() };
 }
 
+const SUBJECT_TAG_RE = /^(?:\d+\+?|multiple|two|three|four|five|six)? ?(girl|boy|other)s?$/;
+const PROSE_SUBJECT_RE = / \d?(girls?|wom[ae]n|lady|female|boys?|m[ae]n|guy|male)(?= )/g;
+
+const UNBOUNDED_COUNT_TAG_RE =
+  /^(?:(?:6\+|\d+\+\s*|\d{2,}\s*)(?:girl|boy|other)s?|6\+|\d{2,}\+?|(?:multiple|many|crowd|group)\s+(?:girl|boy|other|people|person|character)s?)$/;
+const FIXED_COUNT_TAG_RE = /^(\d+)\s*(?:girl|boy|other)s?$/;
+
+const EXCLUDE_PREFIX_RE =
+  /(?:^|[^\p{L}\p{N}])(?:replace|replacing|replaced|swap|swapping|swapped|switch|switching|switched|substitute|substituting|trade|trading|remove|removing|removed|delete|deleting|deleted|drop|dropping|dropped|cut|cutting|omit|omitting|omitted|exclude|excluding|excluded|forget|forgetting|ditch|ditching|ditched|kick|kicking|kicked|without|instead\s+of|rather\s+than|other\s+than|except(?:\s+for)?|not|no|never\s*mind|get\s+rid\s+of|take\s+out)(?:\s+(?:out|from|the|character|card|pr))*\s+$/iu;
+const FROM_PREFIX_RE = /(?:^|[^\p{L}\p{N}])from(?:\s+(?:the|character|card|pr))*\s+$/iu;
+const TO_INTO_SUFFIX_RE = /^\s+(?:to|into)(?![\p{L}\p{N}])/iu;
+const ARROW_SUFFIX_RE = /^\s*(?:->|=>|→)/u;
+const PARTICLE_PREFIX_RE =
+  /(?:^|[^\p{L}\p{N}])(?:take|taking|swap|swapping|switch|switching|cut|cutting|leave|leaving|keep|keeping|kick|kicking|phase|phasing)(?:\s+(?:the|character|card|pr))*\s+$/iu;
+const OUT_AWAY_SUFFIX_RE = /^\s+(?:out|away|gone)(?![\p{L}\p{N}])/iu;
+const CHANGE_PREFIX_RE =
+  /(?:^|[^\p{L}\p{N}])(?:change|changing|changed|turn|turning|turned)(?:\s+(?:out|from|the|character|card|pr))*\s+$/iu;
+const CHANGE_TARGET_CLAUSE_RE = /^\s+(?:out\s+)?(?:to|into|for|with)\s+([^,.;!?\n]+)/iu;
+const PERSON_REPLACEMENT_NOUN_RE =
+  /^(?:the\s+)?(?:(?:other|another|different|new|random|generic|some|a|an)\s+)*(?:girl|boy|woman|man|lady|guy|male|female|person|character|someone|somebody|oc|hero|heroine|stranger|subject)(?![\p{L}\p{N}])/iu;
+const SOMEONE_ELSE_RE = /^(?:someone|somebody|anyone)\s+else(?![\p{L}\p{N}])/iu;
+const POSSESSIVE_SUFFIX_RE = /^\s*['’]s(?![\p{L}\p{N}])/iu;
+
+function isPureNonLatin(phrase: string): boolean {
+  return /[^\x00-\x7F]/u.test(phrase) && !/[a-z0-9]/i.test(phrase);
+}
+
 function containsWholePhrase(text: string, phrase: string): boolean {
   const cleanPhrase = normalizeMatchText(phrase).trim();
   if (!cleanPhrase) return false;
   const cleanText = normalizeMatchText(text);
   // Non-Latin scripts (CJK, Kana, Hangul, etc.) often omit spaces between words.
-  if (/[^\x00-\x7F]/u.test(cleanPhrase) && !/[a-z0-9]/i.test(cleanPhrase)) {
+  if (isPureNonLatin(cleanPhrase)) {
     return cleanText.includes(cleanPhrase);
   }
   if (cleanPhrase.length < 2) return false;
@@ -172,13 +199,181 @@ function explicitNameTier(
 }
 
 /**
+ * Estimate how many character slots a generated output holds (`0` for explicit
+ * `no humans`, `null` when unbounded or unspecified).
+ */
+export function outputCharacterSlotCapacity(
+  output: { base: string; characters?: readonly string[] },
+): number | null {
+  const nonEmptyChars = (output.characters ?? []).filter((c) => c.trim() !== "");
+  const tags = promptTags(output.base);
+  if (nonEmptyChars.length === 0 && tags.includes("no humans")) return 0;
+
+  let unbounded = false;
+  let sum = 0;
+  for (const tag of tags) {
+    if (UNBOUNDED_COUNT_TAG_RE.test(tag)) {
+      unbounded = true;
+      break;
+    }
+    const fixedMatch = FIXED_COUNT_TAG_RE.exec(tag);
+    if (fixedMatch) {
+      sum += Number(fixedMatch[1]);
+    }
+  }
+  const baseCount = unbounded ? null : sum > 0 ? sum : tags.includes("solo") ? 1 : null;
+  if (nonEmptyChars.length > 0 && baseCount !== null) {
+    return Math.max(nonEmptyChars.length, baseCount);
+  }
+  if (nonEmptyChars.length > 0) return nonEmptyChars.length;
+  return baseCount;
+}
+
+function extractOutputSubjects(outputTexts: readonly string[]): Set<"girl" | "boy" | "other"> {
+  const tags: string[] = [];
+  const subjects = new Set<"girl" | "boy" | "other">();
+  for (const prompt of outputTexts) {
+    for (const tag of promptTags(prompt)) {
+      tags.push(tag);
+      const subject = SUBJECT_TAG_RE.exec(tag)?.[1] as "girl" | "boy" | "other" | undefined;
+      if (subject) subjects.add(subject);
+    }
+  }
+  const text = ` ${tags.join(" ").replace(/[^\p{L}\p{N}]+/gu, " ").trim()} `;
+  for (const [, word] of text.matchAll(PROSE_SUBJECT_RE)) {
+    subjects.add(/^(?:girl|wom[ae]n|lady|female)/.test(word!) ? "girl" : "boy");
+  }
+  return subjects;
+}
+
+function candidatePhrasesForCard(card: DetectCard): string[] {
+  const { bare, qualifier } = stripVariantQualifier(card.name);
+  const raw: string[] = [];
+  const seen = new Set<string>();
+  const add = (phrase: string) => {
+    const trimmed = phrase.trim();
+    const norm = normalizeMatchText(trimmed);
+    if (!norm || seen.has(norm)) return;
+    if (!isPureNonLatin(norm) && norm.length < 2) return;
+    seen.add(norm);
+    raw.push(trimmed);
+  };
+  if (qualifier) add(card.name);
+  if (bare) {
+    add(bare);
+    for (const word of bare.split(/[^\p{L}\p{N}]+/u)) {
+      if (word.length >= 3 && namesCharacter(card.name, word)) {
+        add(word);
+      }
+    }
+  }
+  return raw.sort((a, b) => normalizeMatchText(b).length - normalizeMatchText(a).length);
+}
+
+interface TextSpan {
+  start: number;
+  end: number;
+}
+
+function findNonOverlappingMatches(
+  cleanText: string,
+  phrases: readonly string[],
+): TextSpan[] {
+  const spans: TextSpan[] = [];
+  const overlapsExisting = (start: number, end: number) =>
+    spans.some((s) => start < s.end && end > s.start);
+
+  for (const phrase of phrases) {
+    const cleanPhrase = normalizeMatchText(phrase).trim();
+    if (!cleanPhrase) continue;
+    if (isPureNonLatin(cleanPhrase)) {
+      let pos = 0;
+      while (pos <= cleanText.length - cleanPhrase.length) {
+        const idx = cleanText.indexOf(cleanPhrase, pos);
+        if (idx === -1) break;
+        const end = idx + cleanPhrase.length;
+        if (!overlapsExisting(idx, end)) {
+          spans.push({ start: idx, end });
+        }
+        pos = end;
+      }
+      continue;
+    }
+    if (cleanPhrase.length < 2) continue;
+    const pattern = new RegExp(
+      `(?<![\\p{L}\\p{N}])${escapeRegExp(cleanPhrase).replace(/\s+/g, "[\\s_-]+")}(?![\\p{L}\\p{N}])`,
+      "giu",
+    );
+    for (const m of cleanText.matchAll(pattern)) {
+      if (m.index === undefined) continue;
+      const start = m.index;
+      const end = start + m[0].length;
+      if (!overlapsExisting(start, end)) {
+        spans.push({ start, end });
+      }
+    }
+  }
+  return spans;
+}
+
+function isExcludedRequestMention<T extends DetectCard>(
+  cleanText: string,
+  span: TextSpan,
+  card: T,
+  otherCards: readonly T[],
+  familyOf: (c: T) => string,
+): boolean {
+  const before = cleanText.slice(0, span.start);
+  const after = cleanText.slice(span.end);
+
+  if (POSSESSIVE_SUFFIX_RE.test(after)) return false;
+  if (EXCLUDE_PREFIX_RE.test(before)) return true;
+  if (FROM_PREFIX_RE.test(before) && TO_INTO_SUFFIX_RE.test(after)) return true;
+  if (ARROW_SUFFIX_RE.test(after)) return true;
+  if (PARTICLE_PREFIX_RE.test(before) && OUT_AWAY_SUFFIX_RE.test(after)) return true;
+
+  if (CHANGE_PREFIX_RE.test(before)) {
+    const clauseMatch = CHANGE_TARGET_CLAUSE_RE.exec(after);
+    if (clauseMatch) {
+      const targetClause = clauseMatch[1].trim();
+      if (
+        PERSON_REPLACEMENT_NOUN_RE.test(targetClause) ||
+        SOMEONE_ELSE_RE.test(targetClause)
+      ) {
+        return true;
+      }
+      const cardFam = familyOf(card);
+      if (
+        otherCards.some(
+          (other) => familyOf(other) !== cardFam && explicitNameTier(other, [targetClause]) > 0,
+        )
+      ) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+function maskSpans(cleanText: string, spans: readonly TextSpan[]): string {
+  if (spans.length === 0) return cleanText;
+  const chars = [...cleanText];
+  for (const { start, end } of spans) {
+    for (let i = start; i < end && i < chars.length; i++) {
+      chars[i] = " ";
+    }
+  }
+  return chars.join("");
+}
+
+/**
  * Find which saved character cards appear in a prompt-rewrite exchange.
  *
- * Matches explicit character names in the user request or generated answer
- * (preferring a variant when its bracketed qualifier also appears, otherwise the
- * base character card), plus tag/identity matches in the generated prompt or
- * character boxes for follow-up turns that omit the name. Deduplicates per
- * character family.
+ * Confirms explicit character names and tag/identity matches in the generated
+ * prompt or character boxes first, then adds positive request-side mentions
+ * while ignoring removal/swap mentions ("replace A with B", "without A", etc.)
+ * and respecting output slot capacity and subject compatibility. Deduplicates
+ * per character family.
  */
 export function matchCharacterCardsInText<T extends DetectCard>(
   cards: readonly T[],
@@ -191,24 +386,27 @@ export function matchCharacterCardsInText<T extends DetectCard>(
     c.parentId && cardById.has(c.parentId) ? c.parentId : c.id;
 
   const outputTexts = [output.base, ...(output.characters ?? [])].filter((t) => t.trim() !== "");
-  const allTexts = [...requestTexts, ...outputTexts].filter((t) => t.trim() !== "");
+  const cleanRequests = requestTexts.filter((t) => t.trim() !== "");
 
-  // 1. Explicit name matches across request and output text.
+  // 1a. Explicit name matches in generated output.
   const bestByFamily = new Map<string, { card: T; score: number; index: number }>();
+  const confirmedFamilies = new Set<string>();
   cards.forEach((card, index) => {
-    const tier = explicitNameTier(card, allTexts);
+    const tier = explicitNameTier(card, outputTexts);
     if (tier === 0) return;
     const score = 10 + tier;
     const fam = familyOf(card);
+    confirmedFamilies.add(fam);
     const current = bestByFamily.get(fam);
     if (!current || score > current.score) {
       bestByFamily.set(fam, { card, score, index });
     }
   });
 
-  // 2. Tag / identity fallback from the generated output (helps unnamed follow-up edits).
+  // 1b. Tag / identity detection from the generated output.
+  const preparedList = prepareCards(cards);
+  const preparedById = new Map(preparedList.map((p) => [p.card.id, p]));
   if (outputTexts.length > 0) {
-    const prepared = prepareCards(cards);
     const nonEmptyChars = (output.characters ?? []).filter((p) => p.trim() !== "");
     const hits = detectCharacters(
       {
@@ -217,16 +415,72 @@ export function matchCharacterCardsInText<T extends DetectCard>(
           ? { mooshie_novelai_characters: JSON.stringify(nonEmptyChars.map((prompt) => ({ prompt }))) }
           : {}),
       },
-      prepared,
+      preparedList,
     );
     for (const hit of hits) {
       const card = cardById.get(hit.cardId);
       if (!card) continue;
       const fam = familyOf(card);
+      confirmedFamilies.add(fam);
       if (bestByFamily.has(fam)) continue;
       const index = cards.indexOf(card);
       bestByFamily.set(fam, { card, score: hit.score, index });
     }
+  }
+
+  // 2. Positive request-side name matches with swap/removal, slot, and subject guards.
+  const slotCapacity = outputCharacterSlotCapacity(output);
+  if (slotCapacity !== 0 && cleanRequests.length > 0) {
+    const outputSubjects = extractOutputSubjects(outputTexts);
+    const cleanNormalizedRequests = cleanRequests.map((t) => normalizeMatchText(t));
+
+    cards.forEach((card, index) => {
+      const fam = familyOf(card);
+      if (!confirmedFamilies.has(fam)) {
+        if (slotCapacity !== null && confirmedFamilies.size >= slotCapacity) return;
+        const prep = preparedById.get(card.id);
+        if (
+          prep &&
+          prep.subjects.length > 0 &&
+          outputSubjects.size > 0 &&
+          !prep.subjects.some((s) => outputSubjects.has(s))
+        ) {
+          return;
+        }
+      }
+
+      const phrases = candidatePhrasesForCard(card);
+      if (phrases.length === 0) return;
+
+      let hasPositiveMention = false;
+      const excludedMaskedRequests: string[] = [];
+      for (const cleanText of cleanNormalizedRequests) {
+        const spans = findNonOverlappingMatches(cleanText, phrases);
+        const excludedSpans: TextSpan[] = [];
+        for (const span of spans) {
+          if (isExcludedRequestMention(cleanText, span, card, cards, familyOf)) {
+            excludedSpans.push(span);
+          } else {
+            hasPositiveMention = true;
+          }
+        }
+        excludedMaskedRequests.push(maskSpans(cleanText, excludedSpans));
+      }
+
+      if (!hasPositiveMention) return;
+
+      const { qualifier } = stripVariantQualifier(card.name);
+      const hasPositiveQualifier =
+        qualifier.length > 0 &&
+        (outputTexts.some((t) => containsWholePhrase(t, qualifier)) ||
+          excludedMaskedRequests.some((t) => containsWholePhrase(t, qualifier)));
+      const tier = hasPositiveQualifier ? 3 : card.parentId === null ? 2 : 1;
+      const score = 10 + tier;
+      const current = bestByFamily.get(fam);
+      if (!current || score > current.score) {
+        bestByFamily.set(fam, { card, score, index });
+      }
+    });
   }
 
   return [...bestByFamily.values()]
@@ -348,26 +602,42 @@ export function patchCharacterDirectorReference<T extends DirectorRefEntry>(
   return { next, changed };
 }
 
+export interface PruneUnrelatedCharacterRefOptions {
+  /** Also prune unlinked `character` / `character&style` refs (`!source_character_id`). */
+  pruneUnlinkedCharacterRefs?: boolean;
+}
+
 /**
- * Remove stale `auto_attached` character entries not present in `keepCharacterIds`.
- * Manual uploads (`!source_character_id`) and manual `auto_attached === false` entries stay.
+ * Remove Precise Reference entries belonging to characters absent from
+ * `keepCharacterIds`, optionally also pruning unlinked `character` /
+ * `character&style` refs when the scene clearly has no room for them.
+ * Pure `Style` and unlinked `Outfit` refs are always preserved.
  */
-export function pruneAutoAttachedCharacterReferences<T extends DirectorRefEntry>(
+export function pruneUnrelatedCharacterReferences<T extends DirectorRefEntry>(
   refs: readonly T[],
   keepCharacterIds: ReadonlySet<string>,
+  opts?: PruneUnrelatedCharacterRefOptions,
 ): { next: T[]; removed: T[] } {
+  const pruneUnlinked = opts?.pruneUnlinkedCharacterRefs === true;
   const next: T[] = [];
   const removed: T[] = [];
   for (const r of refs) {
-    if (
-      r.source_character_id !== undefined &&
-      r.auto_attached === true &&
-      !keepCharacterIds.has(r.source_character_id)
-    ) {
-      removed.push(r);
-    } else {
-      next.push(r);
+    if (r.source_character_id !== undefined) {
+      if (!keepCharacterIds.has(r.source_character_id)) {
+        removed.push(r);
+      } else {
+        next.push(r);
+      }
+      continue;
     }
+    if (pruneUnlinked) {
+      const baseType = novelAiReferenceBaseType(r.description);
+      if (baseType === NAI_REF_CHARACTER || baseType === NAI_REF_CHARACTER_STYLE) {
+        removed.push(r);
+        continue;
+      }
+    }
+    next.push(r);
   }
   return { next, removed };
 }

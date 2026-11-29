@@ -13,11 +13,12 @@ import {
   matchDirectorRefCandidate,
   normalizeCharacterReferenceDescription,
   patchCharacterDirectorReference,
-  pruneAutoAttachedCharacterReferences,
+  pruneUnrelatedCharacterReferences,
   reconcileCharacterDirectorReferences,
   removeCharacterDirectorReferences,
   type DirectorRefMatchCandidate,
   type ImageFingerprint,
+  type PruneUnrelatedCharacterRefOptions,
 } from "./characterPreciseRefLogic.js";
 import { characterReferenceBase64 } from "./characterThumbnail.js";
 import { novelAiBase64ToSrc } from "./novelaiImage.js";
@@ -337,15 +338,18 @@ export async function syncAttachedCharacterReferences(
 }
 
 /**
- * Remove `auto_attached` character entries not present in `keepCharacterIds`,
- * returning what was removed so Enhance Undo can restore them.
+ * Remove unrelated saved-character entries (and optionally unlinked character
+ * entries) not present in `keepCharacterIds`, returning what was removed so
+ * Enhance Undo can restore them.
  */
-export function pruneUnselectedAutoCharacterReferences(
+export function pruneUnrelatedAttachedCharacterReferences(
   keepCharacterIds: ReadonlySet<string>,
+  opts?: PruneUnrelatedCharacterRefOptions,
 ): NovelAiDirectorReference[] {
-  const res = pruneAutoAttachedCharacterReferences(
+  const res = pruneUnrelatedCharacterReferences(
     generation.novelaiSettings.director_references,
     keepCharacterIds,
+    opts,
   );
   if (res.removed.length > 0) {
     generation.updateNovelAiSettings({ director_references: res.next });
