@@ -398,6 +398,14 @@ pub struct NovelAiParams {
     /// before infilling, then blend back onto the original canvas.
     #[serde(default)]
     pub focused_inpainting: bool,
+    /// Outpainting: request NovelAI's highest allowed resolution (~3 MP) for
+    /// the padded aspect ratio with zero source distortion.
+    #[serde(default)]
+    pub outpaint_max_resolution: bool,
+    /// Outpainting: chain NovelAI's standalone 2x `/ai/upscale` directly after
+    /// the outpaint infill completes in a single job.
+    #[serde(default)]
+    pub outpaint_upscale_2x: bool,
     /// Infill: keep the untouched region pixel-identical to the input.
     #[serde(default = "default_true")]
     pub add_original_image: bool,

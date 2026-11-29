@@ -21,6 +21,7 @@ import { OPUS_FREE_STEPS, estimateNovelAiCost } from "./novelaiCost.js";
 import {
   NOVELAI_MEDIUM_EFFORT,
   fitNovelAiInfillDimensions,
+  maxNovelAiResolutionForAspect,
   naiV5Variant,
   novelAiActiveDirectorReferenceCount,
   novelAiEffortForcedByPreciseReference,
@@ -30,6 +31,7 @@ import {
 export function estimateCurrentNovelAiCost(
   nSamples: number = generation.batchSize,
   forceTxt2ImgStrength = false,
+  overrideDims?: { width: number; height: number },
 ): number | null {
   if (!generation.isNovelAi) return null;
   const nai = generation.novelaiSettings;
@@ -123,13 +125,18 @@ export function estimateCurrentNovelAiCost(
   const isFocusedInpaint = generation.mode === "inpainting" && nai.focused_inpainting && !forceTxt2ImgStrength;
   let estWidth = generation.width;
   let estHeight = generation.height;
-  if (isFocusedInpaint) {
+  if (!forceTxt2ImgStrength && overrideDims) {
+    estWidth = overrideDims.width;
+    estHeight = overrideDims.height;
+  } else if (isFocusedInpaint) {
     estWidth = 1024;
     estHeight = 1024;
   } else if (!forceTxt2ImgStrength && generation.mode === "outpainting") {
     const outW = generation.width + generation.outpaintLeft + generation.outpaintRight;
     const outH = generation.height + generation.outpaintTop + generation.outpaintBottom;
-    const fitted = fitNovelAiInfillDimensions(outW, outH);
+    const fitted = nai.outpaint_max_resolution
+      ? maxNovelAiResolutionForAspect(outW, outH)
+      : fitNovelAiInfillDimensions(outW, outH);
     estWidth = fitted.width;
     estHeight = fitted.height;
   } else if (!forceTxt2ImgStrength && generation.mode === "inpainting") {

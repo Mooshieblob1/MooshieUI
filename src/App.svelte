@@ -198,6 +198,10 @@
     missing_model: "missing_model",
     run_failed: "run_failed",
   };
+  const NAI_OUTPAINT_UPSCALE_BODIES: Record<string, string> = {
+    batch: "batch",
+    run_failed: "run_failed",
+  };
   const NAI_CHAR_PR_PASS_BODIES: Record<string, string> = {
     no_characters: "no_characters",
     few_characters: "few_characters",
@@ -3212,6 +3216,16 @@
         notifications.addLocalNotification({
           title: locale.t(`notifications.nai_local_pass.${status}_title`),
           body: locale.t(`notifications.nai_local_pass.${body}`),
+          kind: status === "skipped" ? "info" : "warning",
+        });
+      }),
+      ipcListen("novelai:outpaint_upscale", (event: any) => {
+        const data = event.payload;
+        const status = data?.status === "skipped" ? "skipped" : "failed";
+        const body = NAI_OUTPAINT_UPSCALE_BODIES[data?.reason] ?? "run_failed";
+        notifications.addLocalNotification({
+          title: locale.t(`notifications.nai_outpaint_upscale.${status}_title`),
+          body: locale.t(`notifications.nai_outpaint_upscale.${body}`),
           kind: status === "skipped" ? "info" : "warning",
         });
       }),

@@ -299,10 +299,10 @@ export function naiV5Variant(id: string | null | undefined): "full" | "curated" 
  */
 export const NOVELAI_DIMENSION_STEP = 64;
 
-/** NovelAI API hard ceiling on generation/infill dimensions (1536x2048 or 2048x1536). */
-export const NOVELAI_MAX_SHORT_SIDE = 1536;
-export const NOVELAI_MAX_LONG_SIDE = 2048;
-export const NOVELAI_MAX_PIXELS = NOVELAI_MAX_SHORT_SIDE * NOVELAI_MAX_LONG_SIDE;
+/** NovelAI API hard ceiling on generation/infill dimensions: any multiple-of-64
+ * resolution whose pixel count stays within 3 MP (`3,145,728` px, max side 4096). */
+export const NOVELAI_MAX_SIDE = 4096;
+export const NOVELAI_MAX_PIXELS = 3_145_728;
 
 /** Round a pixel dimension onto NovelAI's grid, never below one full step. */
 export function snapNovelAiDimension(px: number): number {
@@ -313,8 +313,77 @@ export function snapNovelAiDimension(px: number): number {
 }
 
 /**
- * Fit a canvas size into NovelAI's API ceiling (`1536x2048` / `2048x1536`,
- * multiples of 64) while preserving aspect ratio.
+ * Solve the highest-resolution 64px-grid NovelAI canvas `(width, height)` for
+ * aspect ratio `aw:ah` within `maxPixels` while minimizing aspect distortion.
+ *
+ * Mirrors `infill::max_resolution_for_aspect` in `src-tauri/src/novelai/infill.rs`.
+ */
+export function maxNovelAiResolutionForAspect(
+  aw: number,
+  ah: number,
+  maxPixels = NOVELAI_MAX_PIXELS,
+): { width: number; height: number } {
+  const safeW = Math.max(1, Number.isFinite(aw) ? aw : 1);
+  const safeH = Math.max(1, Number.isFinite(ah) ? ah : 1);
+  const target = safeW / safeH;
+  const tilePx = NOVELAI_DIMENSION_STEP * NOVELAI_DIMENSION_STEP;
+  const maxTiles = Math.max(1, Math.floor(maxPixels / tilePx));
+  const maxK = Math.floor(NOVELAI_MAX_SIDE / NOVELAI_DIMENSION_STEP);
+
+  let bestKw = 1;
+  let bestKh = 1;
+  let bestScore = Number.POSITIVE_INFINITY;
+  let bestTiles = 0;
+  let bestRatioErr = Number.POSITIVE_INFINITY;
+  const consider = (kw: number, kh: number) => {
+    if (kw < 1 || kh < 1 || kw > maxK || kh > maxK) return;
+    const tiles = kw * kh;
+    if (tiles > maxTiles) return;
+    const ratioErr = Math.abs(Math.log(kw / kh / target));
+    const areaLoss = 1 - tiles / maxTiles;
+    const score = ratioErr + 0.35 * areaLoss;
+    if (
+      score < bestScore - 1e-12 ||
+      (Math.abs(score - bestScore) <= 1e-12 &&
+        (tiles > bestTiles || (tiles === bestTiles && ratioErr < bestRatioErr)))
+    ) {
+      bestKw = kw;
+      bestKh = kh;
+      bestScore = score;
+      bestTiles = tiles;
+      bestRatioErr = ratioErr;
+    }
+  };
+
+  for (let kw = 1; kw <= maxK; kw++) {
+    const khMax = Math.min(maxK, Math.floor(maxTiles / kw));
+    if (khMax < 1) continue;
+    consider(kw, khMax);
+    const khExact = Math.max(1, Math.min(khMax, Math.round(kw / target)));
+    consider(kw, khExact);
+    if (khExact > 1) consider(kw, khExact - 1);
+    if (khExact < khMax) consider(kw, khExact + 1);
+  }
+
+  for (let kh = 1; kh <= maxK; kh++) {
+    const kwMax = Math.min(maxK, Math.floor(maxTiles / kh));
+    if (kwMax < 1) continue;
+    consider(kwMax, kh);
+    const kwExact = Math.max(1, Math.min(kwMax, Math.round(kh * target)));
+    consider(kwExact, kh);
+    if (kwExact > 1) consider(kwExact - 1, kh);
+    if (kwExact < kwMax) consider(kwExact + 1, kh);
+  }
+
+  return {
+    width: bestKw * NOVELAI_DIMENSION_STEP,
+    height: bestKh * NOVELAI_DIMENSION_STEP,
+  };
+}
+
+/**
+ * Fit a canvas size into NovelAI's API ceiling (`<= 3,145,728` px, max side
+ * `4096`, multiples of 64) while preserving aspect ratio.
  *
  * Mirrors `infill::fit_infill_dimensions`.
  */
@@ -324,18 +393,16 @@ export function fitNovelAiInfillDimensions(
 ): { width: number; height: number } {
   const w = Math.max(1, Math.round(Number.isFinite(width) ? width : 0));
   const h = Math.max(1, Math.round(Number.isFinite(height) ? height : 0));
-  const maxW = w >= h ? NOVELAI_MAX_LONG_SIDE : NOVELAI_MAX_SHORT_SIDE;
-  const maxH = w >= h ? NOVELAI_MAX_SHORT_SIDE : NOVELAI_MAX_LONG_SIDE;
   const snappedW = snapNovelAiDimension(w);
   const snappedH = snapNovelAiDimension(h);
-  if (snappedW <= maxW && snappedH <= maxH) {
+  if (
+    snappedW <= NOVELAI_MAX_SIDE &&
+    snappedH <= NOVELAI_MAX_SIDE &&
+    snappedW * snappedH <= NOVELAI_MAX_PIXELS
+  ) {
     return { width: snappedW, height: snappedH };
   }
-  const scale = Math.min(maxW / w, maxH / h);
-  return {
-    width: Math.min(maxW, snapNovelAiDimension(Math.round(w * scale))),
-    height: Math.min(maxH, snapNovelAiDimension(Math.round(h * scale))),
-  };
+  return maxNovelAiResolutionForAspect(w, h, NOVELAI_MAX_PIXELS);
 }
 
 /** NovelAI's recommended sampling settings, applied when a NAI model is picked. */

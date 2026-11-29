@@ -31,10 +31,10 @@ pub const LATENT_BLOCK: u32 = 8;
 /// NovelAI canvas dimension step (must be multiples of 64).
 pub const DIMENSION_STEP: u32 = 64;
 
-/// NovelAI API hard ceiling on generation/infill dimensions (`1536x2048` or `2048x1536`).
-pub const MAX_INFILL_SHORT_SIDE: u32 = 1536;
-pub const MAX_INFILL_LONG_SIDE: u32 = 2048;
-pub const MAX_INFILL_PIXELS: u64 = (MAX_INFILL_SHORT_SIDE as u64) * (MAX_INFILL_LONG_SIDE as u64);
+/// NovelAI API hard ceiling on generation/infill dimensions: any multiple-of-64
+/// resolution whose pixel count stays within 3 MP (`3,145,728` px, max side 4096).
+pub const MAX_INFILL_SIDE: u32 = 4096;
+pub const MAX_INFILL_PIXELS: u64 = 3_145_728;
 
 /// Target pixel budget for Focused Inpainting (matches the 1 MP Opus free window).
 pub const FOCUSED_TARGET_PIXELS: u64 = 1_048_576;
@@ -92,6 +92,10 @@ pub struct InfillCompositePlan {
     /// noise does not punch transparency holes into an opaque base image.
     /// Must be `false` when `transparent_background` is intentionally active.
     pub preserve_opaque_alpha: bool,
+    /// Optional `(x, y, w, h)` slice in request coordinates cropped off before
+    /// resizing onto `crop.w x crop.h` (used when uniform outpaint placement
+    /// adds a small snap margin on `req_w x req_h` that is not in `base_rgba`).
+    pub source_crop: Option<(u32, u32, u32, u32)>,
 }
 
 /// Extract a single-channel mask luminance image from a decoded PNG/WebP/JPEG.
@@ -232,25 +236,95 @@ fn snap_nearest_64(px: u32) -> u32 {
     snapped.max(DIMENSION_STEP)
 }
 
-/// Fit a canvas size into NovelAI's API ceiling (`1536x2048` / `2048x1536`,
-/// multiples of 64) while preserving aspect ratio.
+/// Solve the highest-resolution 64px-grid NovelAI canvas `(w, h)` for aspect
+/// ratio `aw:ah` within `max_pixels` while minimizing aspect distortion.
+///
+/// Mirrors `maxNovelAiResolutionForAspect` in `src/lib/utils/novelaiModels.ts`.
+pub fn max_resolution_for_aspect(aw: u32, ah: u32, max_pixels: u64) -> (u32, u32) {
+    let w = aw.max(1);
+    let h = ah.max(1);
+    let target = f64::from(w) / f64::from(h);
+    let tile_px = u64::from(DIMENSION_STEP) * u64::from(DIMENSION_STEP);
+    let max_tiles = (max_pixels / tile_px).max(1);
+    let max_k = MAX_INFILL_SIDE / DIMENSION_STEP;
+
+    let mut best: Option<(u32, u32, f64, u64, f64)> = None;
+    let mut consider = |kw: u32, kh: u32| {
+        if kw < 1 || kh < 1 || kw > max_k || kh > max_k {
+            return;
+        }
+        let tiles = u64::from(kw) * u64::from(kh);
+        if tiles > max_tiles {
+            return;
+        }
+        let ratio_err = ((f64::from(kw) / f64::from(kh)) / target).ln().abs();
+        let area_loss = 1.0 - (tiles as f64) / (max_tiles as f64);
+        let score = ratio_err + 0.35 * area_loss;
+        let better = match best {
+            None => true,
+            Some((_, _, best_score, best_tiles, best_err)) => {
+                score < best_score - 1e-12
+                    || ((score - best_score).abs() <= 1e-12
+                        && (tiles > best_tiles || (tiles == best_tiles && ratio_err < best_err)))
+            }
+        };
+        if better {
+            best = Some((kw, kh, score, tiles, ratio_err));
+        }
+    };
+
+    for kw in 1..=max_k {
+        let kh_max = (max_tiles / u64::from(kw)).min(u64::from(max_k)) as u32;
+        if kh_max < 1 {
+            continue;
+        }
+        consider(kw, kh_max);
+        let kh_exact = ((f64::from(kw) / target).round() as u32).clamp(1, kh_max);
+        consider(kw, kh_exact);
+        if kh_exact > 1 {
+            consider(kw, kh_exact - 1);
+        }
+        if kh_exact < kh_max {
+            consider(kw, kh_exact + 1);
+        }
+    }
+
+    for kh in 1..=max_k {
+        let kw_max = (max_tiles / u64::from(kh)).min(u64::from(max_k)) as u32;
+        if kw_max < 1 {
+            continue;
+        }
+        consider(kw_max, kh);
+        let kw_exact = ((f64::from(kh) * target).round() as u32).clamp(1, kw_max);
+        consider(kw_exact, kh);
+        if kw_exact > 1 {
+            consider(kw_exact - 1, kh);
+        }
+        if kw_exact < kw_max {
+            consider(kw_exact + 1, kh);
+        }
+    }
+
+    match best {
+        Some((kw, kh, _, _, _)) => (kw * DIMENSION_STEP, kh * DIMENSION_STEP),
+        None => (DIMENSION_STEP, DIMENSION_STEP),
+    }
+}
+
+/// Fit a canvas size into NovelAI's API ceiling (`<= 3,145,728` px, max side
+/// `4096`, multiples of 64) while preserving aspect ratio.
 pub fn fit_infill_dimensions(width: u32, height: u32) -> (u32, u32) {
     let w = width.max(1);
     let h = height.max(1);
-    let (max_w, max_h) = if w >= h {
-        (MAX_INFILL_LONG_SIDE, MAX_INFILL_SHORT_SIDE)
-    } else {
-        (MAX_INFILL_SHORT_SIDE, MAX_INFILL_LONG_SIDE)
-    };
     let snapped_w = snap_nearest_64(w);
     let snapped_h = snap_nearest_64(h);
-    if snapped_w <= max_w && snapped_h <= max_h {
+    if snapped_w <= MAX_INFILL_SIDE
+        && snapped_h <= MAX_INFILL_SIDE
+        && u64::from(snapped_w) * u64::from(snapped_h) <= MAX_INFILL_PIXELS
+    {
         return (snapped_w, snapped_h);
     }
-    let scale = (f64::from(max_w) / f64::from(w)).min(f64::from(max_h) / f64::from(h));
-    let rw = snap_nearest_64((f64::from(w) * scale).round() as u32).clamp(DIMENSION_STEP, max_w);
-    let rh = snap_nearest_64((f64::from(h) * scale).round() as u32).clamp(DIMENSION_STEP, max_h);
-    (rw, rh)
+    max_resolution_for_aspect(w, h, MAX_INFILL_PIXELS)
 }
 
 /// Compute a padded crop rectangle around the mask bounding box and a 64-px-snapped
@@ -310,8 +384,8 @@ pub fn plan_focused_crop(mask_luma: &GrayImage, img_w: u32, img_h: u32) -> Optio
         && crop_h * 4 >= img_h * 3
         && img_w.is_multiple_of(DIMENSION_STEP)
         && img_h.is_multiple_of(DIMENSION_STEP)
-        && img_w.max(img_h) <= MAX_INFILL_LONG_SIDE
-        && img_w.min(img_h) <= MAX_INFILL_SHORT_SIDE
+        && img_w <= MAX_INFILL_SIDE
+        && img_h <= MAX_INFILL_SIDE
         && u64::from(img_w) * u64::from(img_h) <= FOCUSED_TARGET_PIXELS
     {
         return Some(FocusedCropPlan::full(img_w, img_h));
@@ -324,20 +398,15 @@ pub fn plan_focused_crop(mask_luma: &GrayImage, img_w: u32, img_h: u32) -> Optio
         && crop_h == img_h
         && crop_w.is_multiple_of(DIMENSION_STEP)
         && crop_h.is_multiple_of(DIMENSION_STEP)
-        && crop_w.max(crop_h) <= MAX_INFILL_LONG_SIDE
-        && crop_w.min(crop_h) <= MAX_INFILL_SHORT_SIDE
+        && crop_w <= MAX_INFILL_SIDE
+        && crop_h <= MAX_INFILL_SIDE
         && ((FOCUSED_TARGET_PIXELS * 85) / 100..=FOCUSED_TARGET_PIXELS).contains(&crop_area)
     {
         (crop_w, crop_h)
     } else {
         let scale = (FOCUSED_TARGET_PIXELS as f64 / crop_area.max(1) as f64).sqrt();
-        let (max_rw, max_rh) = if crop_w >= crop_h {
-            (MAX_INFILL_LONG_SIDE, MAX_INFILL_SHORT_SIDE)
-        } else {
-            (MAX_INFILL_SHORT_SIDE, MAX_INFILL_LONG_SIDE)
-        };
-        let mut rw = snap_down_64((f64::from(crop_w) * scale).round() as u32).min(max_rw);
-        let mut rh = snap_down_64((f64::from(crop_h) * scale).round() as u32).min(max_rh);
+        let mut rw = snap_down_64((f64::from(crop_w) * scale).round() as u32).min(MAX_INFILL_SIDE);
+        let mut rh = snap_down_64((f64::from(crop_h) * scale).round() as u32).min(MAX_INFILL_SIDE);
         while u64::from(rw) * u64::from(rh) > FOCUSED_TARGET_PIXELS
             && (rw > DIMENSION_STEP || rh > DIMENSION_STEP)
         {
@@ -532,6 +601,32 @@ fn bilinear_resize_f32(
     out
 }
 
+fn crop_f32_grid(
+    src: &[f32],
+    src_w: u32,
+    src_h: u32,
+    crop: Option<(u32, u32, u32, u32)>,
+) -> (Vec<f32>, usize, usize) {
+    let Some((cx, cy, cw, ch)) = crop else {
+        return (src.to_vec(), src_w as usize, src_h as usize);
+    };
+    let sx = cx.min(src_w.saturating_sub(1));
+    let sy = cy.min(src_h.saturating_sub(1));
+    let sw = cw.min(src_w.saturating_sub(sx)).max(1);
+    let sh = ch.min(src_h.saturating_sub(sy)).max(1);
+    if sx == 0 && sy == 0 && sw == src_w && sh == src_h {
+        return (src.to_vec(), src_w as usize, src_h as usize);
+    }
+    let mut out = vec![0.0_f32; (sw as usize) * (sh as usize)];
+    for y in 0..sh {
+        let src_row = ((sy + y) as usize) * (src_w as usize) + (sx as usize);
+        let dst_row = (y as usize) * (sw as usize);
+        out[dst_row..dst_row + (sw as usize)]
+            .copy_from_slice(&src[src_row..src_row + (sw as usize)]);
+    }
+    (out, sw as usize, sh as usize)
+}
+
 /// Build `[0.0, 1.0]` composite weights in crop pixel coordinates `(crop.w x crop.h)`.
 ///
 /// Any side of `crop` that sits inside `base` (does not touch the outer image
@@ -544,6 +639,28 @@ pub fn build_feather_weights(
     feather_px: u32,
     crop: &FocusedCropPlan,
     base_size: (u32, u32),
+) -> Vec<f32> {
+    build_feather_weights_with_crop(
+        low_mask,
+        req_size,
+        dilate_blocks,
+        feather_px,
+        crop,
+        base_size,
+        None,
+    )
+}
+
+/// Like [`build_feather_weights`], optionally slicing `blurred` at `source_crop`
+/// `(x, y, w, h)` in request space before resizing to `(crop.w x crop.h)`.
+pub fn build_feather_weights_with_crop(
+    low_mask: &GrayImage,
+    req_size: (u32, u32),
+    dilate_blocks: u32,
+    feather_px: u32,
+    crop: &FocusedCropPlan,
+    base_size: (u32, u32),
+    source_crop: Option<(u32, u32, u32, u32)>,
 ) -> Vec<f32> {
     let req_w = req_size.0.max(1);
     let req_h = req_size.1.max(1);
@@ -574,10 +691,11 @@ pub fn build_feather_weights(
         req_weights
     };
 
+    let (src_grid, src_grid_w, src_grid_h) = crop_f32_grid(&blurred, req_w, req_h, source_crop);
     let mut weights = bilinear_resize_f32(
-        &blurred,
-        req_w as usize,
-        req_h as usize,
+        &src_grid,
+        src_grid_w,
+        src_grid_h,
         crop.w as usize,
         crop.h as usize,
     );
@@ -640,27 +758,69 @@ pub fn composite_infill_patch(
     feather_px: u32,
     preserve_opaque_alpha: bool,
 ) -> RgbaImage {
+    composite_infill_patch_with_crop(
+        base,
+        generated,
+        crop,
+        low_mask,
+        dilate_blocks,
+        feather_px,
+        preserve_opaque_alpha,
+        None,
+    )
+}
+
+/// Like [`composite_infill_patch`], optionally cropping `generated` and its
+/// feathered weights to `source_crop` `(x, y, w, h)` before resizing onto `crop`.
+#[allow(clippy::too_many_arguments)]
+pub fn composite_infill_patch_with_crop(
+    base: &RgbaImage,
+    generated: &RgbaImage,
+    crop: &FocusedCropPlan,
+    low_mask: &GrayImage,
+    dilate_blocks: u32,
+    feather_px: u32,
+    preserve_opaque_alpha: bool,
+    source_crop: Option<(u32, u32, u32, u32)>,
+) -> RgbaImage {
     let mut out = base.clone();
     if crop.w == 0 || crop.h == 0 || base.width() == 0 || base.height() == 0 {
         return out;
     }
 
     let (gen_w, gen_h) = generated.dimensions();
-    let patch_cow;
-    let patch: &RgbaImage = if gen_w != crop.w || gen_h != crop.h {
-        patch_cow = resize(generated, crop.w, crop.h, FilterType::Lanczos3);
-        &patch_cow
+    let cropped_cow;
+    let source_img: &RgbaImage = if let Some((cx, cy, cw, ch)) = source_crop {
+        let sx = cx.min(gen_w.saturating_sub(1));
+        let sy = cy.min(gen_h.saturating_sub(1));
+        let sw = cw.min(gen_w.saturating_sub(sx)).max(1);
+        let sh = ch.min(gen_h.saturating_sub(sy)).max(1);
+        if sx == 0 && sy == 0 && sw == gen_w && sh == gen_h {
+            generated
+        } else {
+            cropped_cow = image::imageops::crop_imm(generated, sx, sy, sw, sh).to_image();
+            &cropped_cow
+        }
     } else {
         generated
     };
+    let (src_w, src_h) = source_img.dimensions();
+    let patch_cow;
+    let patch: &RgbaImage = if src_w != crop.w || src_h != crop.h {
+        patch_cow = resize(source_img, crop.w, crop.h, FilterType::Lanczos3);
+        &patch_cow
+    } else {
+        source_img
+    };
 
-    let weights = build_feather_weights(
+    let weights = build_feather_weights_with_crop(
         low_mask,
         (gen_w, gen_h),
         dilate_blocks,
         feather_px,
         crop,
         (base.width(), base.height()),
+        source_crop,
     );
 
     let max_w = crop.w.min(base.width().saturating_sub(crop.x));
@@ -707,7 +867,7 @@ pub fn apply_composite_to_png(
     let generated = image::load_from_memory(returned_png)
         .map_err(|e| format!("could not decode NovelAI infill result: {e}"))?
         .to_rgba8();
-    let composited = composite_infill_patch(
+    let composited = composite_infill_patch_with_crop(
         &plan.base_rgba,
         &generated,
         &plan.crop,
@@ -715,6 +875,7 @@ pub fn apply_composite_to_png(
         plan.dilate_blocks,
         plan.feather_px,
         plan.preserve_opaque_alpha,
+        plan.source_crop,
     );
     let mut buf = Vec::new();
     composited
@@ -984,6 +1145,7 @@ mod tests {
             dilate_blocks: 0,
             feather_px: 0,
             preserve_opaque_alpha: true,
+            source_crop: None,
         };
         let out = apply_composite_to_png(&plan, &returned_bytes).unwrap();
         let decoder = png::Decoder::new(std::io::Cursor::new(&out));
@@ -996,41 +1158,150 @@ mod tests {
     }
 
     #[test]
+    fn composite_infill_patch_with_source_crop_discards_snap_border() {
+        let base = RgbaImage::from_fn(200, 100, |x, _| {
+            image::Rgba([if x < 50 { 10 } else { 30 }, 40, 60, 255])
+        });
+        // Request canvas 208x112 has a 4px left/right & 6px top/bottom snap border
+        // filled with magenta, while inner 200x100 has generated cyan on left 50px.
+        let mut generated = RgbaImage::from_pixel(208, 112, image::Rgba([255, 0, 255, 255]));
+        for y in 6..106 {
+            for x in 4..204 {
+                generated.put_pixel(x, y, image::Rgba([80, 220, 200, 255]));
+            }
+        }
+        let mut mask = GrayImage::new(208, 112);
+        for y in 6..106 {
+            for x in 4..54 {
+                mask.put_pixel(x, y, Luma([255]));
+            }
+        }
+        let (low_mask, _) = quantize_mask_to_latent_grid(&mask, 208, 112);
+        let crop = FocusedCropPlan {
+            x: 0,
+            y: 0,
+            w: 200,
+            h: 100,
+            req_w: 208,
+            req_h: 112,
+        };
+        let out = composite_infill_patch_with_crop(
+            &base,
+            &generated,
+            &crop,
+            &low_mask,
+            0,
+            0,
+            true,
+            Some((4, 6, 200, 100)),
+        );
+        assert_eq!(out.dimensions(), (200, 100));
+        // Left padded strip gets generated cyan, never magenta snap border.
+        assert_eq!(out.get_pixel(10, 50).0, [80, 220, 200, 255]);
+        // Untouched center stays bit-identical to base.
+        assert_eq!(out.get_pixel(150, 50), base.get_pixel(150, 50));
+    }
+
+    #[test]
+    fn max_resolution_for_aspect_maximizes_area_under_3mp_without_distortion() {
+        assert_eq!(
+            max_resolution_for_aspect(3440, 1440, MAX_INFILL_PIXELS),
+            (2688, 1152)
+        );
+        assert_eq!(
+            max_resolution_for_aspect(1440, 3440, MAX_INFILL_PIXELS),
+            (1152, 2688)
+        );
+        assert_eq!(
+            max_resolution_for_aspect(21, 9, MAX_INFILL_PIXELS),
+            (2688, 1152)
+        );
+        assert_eq!(
+            max_resolution_for_aspect(16, 9, MAX_INFILL_PIXELS),
+            (2304, 1280)
+        );
+        assert_eq!(
+            max_resolution_for_aspect(9, 16, MAX_INFILL_PIXELS),
+            (1280, 2304)
+        );
+        assert_eq!(
+            max_resolution_for_aspect(1, 1, MAX_INFILL_PIXELS),
+            (1728, 1728)
+        );
+        assert_eq!(
+            max_resolution_for_aspect(3, 2, MAX_INFILL_PIXELS),
+            (2112, 1408)
+        );
+        assert_eq!(
+            max_resolution_for_aspect(4, 3, MAX_INFILL_PIXELS),
+            (2048, 1536)
+        );
+        assert_eq!(
+            max_resolution_for_aspect(2176, 2432, MAX_INFILL_PIXELS),
+            (1664, 1856)
+        );
+        assert_eq!(
+            max_resolution_for_aspect(32, 9, MAX_INFILL_PIXELS),
+            (3200, 896)
+        );
+
+        for (aw, ah) in [
+            (1, 1),
+            (3, 2),
+            (4, 3),
+            (16, 9),
+            (21, 9),
+            (32, 9),
+            (3440, 1440),
+            (100, 1),
+        ] {
+            let (lw, lh) = max_resolution_for_aspect(aw, ah, MAX_INFILL_PIXELS);
+            let (pw, ph) = max_resolution_for_aspect(ah, aw, MAX_INFILL_PIXELS);
+            assert_eq!((lw, lh), (ph, pw), "symmetry for {aw}:{ah}");
+            assert_eq!(lw % DIMENSION_STEP, 0);
+            assert_eq!(lh % DIMENSION_STEP, 0);
+            assert!(lw <= MAX_INFILL_SIDE && lh <= MAX_INFILL_SIDE);
+            assert!(u64::from(lw) * u64::from(lh) <= MAX_INFILL_PIXELS);
+        }
+    }
+
+    #[test]
     fn fit_infill_dimensions_keeps_valid_sizes_and_fits_oversized_canvases() {
         assert_eq!(fit_infill_dimensions(832, 1216), (832, 1216));
         assert_eq!(fit_infill_dimensions(1024, 1536), (1024, 1536));
         assert_eq!(fit_infill_dimensions(1536, 2048), (1536, 2048));
         assert_eq!(fit_infill_dimensions(2048, 1536), (2048, 1536));
+        assert_eq!(fit_infill_dimensions(2688, 1152), (2688, 1152));
         assert_eq!(fit_infill_dimensions(1920, 1080), (1920, 1088));
         assert_eq!(fit_infill_dimensions(1536, 1536), (1536, 1536));
 
-        assert_eq!(fit_infill_dimensions(2176, 2432), (1536, 1728));
-        assert_eq!(fit_infill_dimensions(1664, 2432), (1408, 2048));
-        assert_eq!(fit_infill_dimensions(2048, 2048), (1536, 1536));
-        assert_eq!(fit_infill_dimensions(1984, 1984), (1536, 1536));
-        assert_eq!(fit_infill_dimensions(2432, 1080), (2048, 896));
-        assert_eq!(fit_infill_dimensions(1024, 2560), (832, 2048));
-        assert_eq!(fit_infill_dimensions(2560, 2048), (1920, 1536));
-        assert_eq!(fit_infill_dimensions(6144, 6144), (1536, 1536));
+        assert_eq!(fit_infill_dimensions(2176, 2432), (1664, 1856));
+        assert_eq!(fit_infill_dimensions(1664, 2432), (1472, 2112));
+        assert_eq!(fit_infill_dimensions(2048, 2048), (1728, 1728));
+        assert_eq!(fit_infill_dimensions(3440, 1440), (2688, 1152));
+        assert_eq!(fit_infill_dimensions(3000, 2000), (2112, 1408));
+        assert_eq!(fit_infill_dimensions(6144, 6144), (1728, 1728));
         assert_eq!(fit_infill_dimensions(0, 0), (64, 64));
 
         for (w, h) in [
             (1024, 1024),
             (1536, 2048),
             (2048, 1536),
+            (2688, 1152),
             (2048, 2048),
             (2176, 2432),
             (2432, 2176),
             (3072, 4096),
             (4096, 512),
             (512, 4096),
+            (3440, 1440),
             (6000, 3000),
         ] {
             let (rw, rh) = fit_infill_dimensions(w, h);
             assert_eq!(rw % DIMENSION_STEP, 0, "{w}x{h} -> {rw}x{rh}");
             assert_eq!(rh % DIMENSION_STEP, 0, "{w}x{h} -> {rw}x{rh}");
-            assert!(rw.min(rh) <= MAX_INFILL_SHORT_SIDE, "{w}x{h} -> {rw}x{rh}");
-            assert!(rw.max(rh) <= MAX_INFILL_LONG_SIDE, "{w}x{h} -> {rw}x{rh}");
+            assert!(rw <= MAX_INFILL_SIDE, "{w}x{h} -> {rw}x{rh}");
+            assert!(rh <= MAX_INFILL_SIDE, "{w}x{h} -> {rw}x{rh}");
             assert!(
                 u64::from(rw) * u64::from(rh) <= MAX_INFILL_PIXELS,
                 "{w}x{h} -> {rw}x{rh}"
