@@ -79,3 +79,76 @@ export function joinReply(reply: string, prompt: string): string {
   if (!r) return p;
   return p ? `<reply>${r}</reply>\n${p}` : `<reply>${r}</reply>`;
 }
+
+export interface LivePromptSnapshot {
+  base: string;
+  uc: string;
+  characters: string[];
+  characterUcs: string[];
+}
+
+export type LivePromptFlow = "nai" | "general" | "h3" | "character";
+
+/**
+ * True when the live generation prompt boxes for `flow` hold any non-empty text.
+ * Used to disable "Include current prompt" when there is nothing to attach and
+ * to keep NAI V5 from sending an all-empty `existing` snapshot.
+ */
+export function hasLivePromptContent(flow: LivePromptFlow, snap: LivePromptSnapshot): boolean {
+  if (flow === "character") return false;
+  if (flow === "nai") {
+    return (
+      snap.base.trim() !== "" ||
+      snap.uc.trim() !== "" ||
+      snap.characters.some((c) => c.trim() !== "") ||
+      snap.characterUcs.some((u) => u.trim() !== "")
+    );
+  }
+  return snap.base.trim() !== "";
+}
+
+/**
+ * Stable text fingerprint of the live prompt boxes for `flow`, or `""` when empty.
+ * Compares trimmed box content only so non-text UI state (coords, toggles) does
+ * not falsely register as a hand-edit.
+ */
+export function livePromptFingerprint(flow: LivePromptFlow, snap: LivePromptSnapshot): string {
+  if (!hasLivePromptContent(flow, snap)) return "";
+  if (flow === "nai") {
+    return JSON.stringify({
+      base: snap.base.trim(),
+      uc: snap.uc.trim(),
+      characters: snap.characters.map((c) => c.trim()),
+      characterUcs: snap.characterUcs.map((u) => u.trim()),
+    });
+  }
+  return snap.base.trim();
+}
+
+/**
+ * True when the user hand-edited the non-empty prompt boxes after the last
+ * Enhance apply, so opening Enhance auto-ticks "Include current prompt".
+ */
+export function shouldAutoIncludeCurrent(appliedFp: string | null, currentFp: string): boolean {
+  return appliedFp !== null && currentFp !== "" && currentFp !== appliedFp;
+}
+
+/**
+ * Format non-empty NovelAI V5 live prompt fields for passive context in chat.
+ * Omits empty fields outright instead of emitting `(empty)`.
+ */
+export function formatLivePromptForNai(snap: LivePromptSnapshot): string {
+  const parts: string[] = [];
+  const base = snap.base.trim();
+  const uc = snap.uc.trim();
+  if (base) parts.push(`BASE:\n${base}`);
+  if (uc) parts.push(`UC:\n${uc}`);
+  const count = Math.max(snap.characters.length, snap.characterUcs.length);
+  for (let i = 0; i < count; i++) {
+    const ch = (snap.characters[i] ?? "").trim();
+    const chUc = (snap.characterUcs[i] ?? "").trim();
+    if (ch) parts.push(`CHAR ${i + 1}:\n${ch}`);
+    if (chUc) parts.push(`CHAR ${i + 1} UC:\n${chUc}`);
+  }
+  return parts.join("\n\n");
+}

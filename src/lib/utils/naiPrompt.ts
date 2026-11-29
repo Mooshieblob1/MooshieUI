@@ -20,6 +20,7 @@
 
 import { naiVocabularyBlock } from "./contentSafety.js";
 import type { ContentRating } from "./contentSafety.js";
+import { formatLivePromptForNai } from "./enhanceChat.js";
 import { naiKeptArtistsDirective } from "./naiArtists.js";
 import { naiLanguageDirective } from "./naiLanguage.js";
 import type { NaiLanguage } from "./naiLanguage.js";
@@ -122,6 +123,11 @@ export interface NaiPromptContext {
   ragContext?: string;
   /** Request structured JSON output instead of labelled plain-text sections. */
   structuredJson?: boolean;
+  /**
+   * Non-empty live prompt boxes passed as loose context when `existing` is null
+   * (i.e. "Include current prompt" is not ticked). Never emits `(empty)`.
+   */
+  livePrompt?: NaiExistingPrompt | null;
 }
 
 /**
@@ -363,10 +369,32 @@ function referenceDirective(references: string[]): string {
 - If you cannot see the images, write the prompt from the text alone and say so in the NOTE line rather than guessing at what they showed.`;
 }
 
+function livePromptContextBlock(livePrompt: NaiExistingPrompt | null | undefined, inSession: boolean): string {
+  if (!livePrompt) return "";
+  const formatted = formatLivePromptForNai({
+    base: livePrompt.base,
+    uc: livePrompt.uc,
+    characters: livePrompt.characters,
+    characterUcs: livePrompt.characterUcs ?? [],
+  });
+  if (!formatted) return "";
+  const unappliedNote = inSession
+    ? " (or from your newest unapplied chat answer if they are revising that)"
+    : "";
+  return `LIVE PROMPT BOXES (current editor contents - loose context only):
+${formatted}
+
+This shows what is currently in the user's prompt boxes (they may have typed or hand-edited it outside chat). Treat it as loose context, not an automatic edit target:
+- If the user asks a question or asks for feedback about their current prompt, answer directly from these live boxes.
+- If the user's message clearly refers to, tweaks, or edits an existing prompt (e.g. "replace the girl with someone else", "make it rainy", "change the outfit"), edit from these live boxes${unappliedNote} and keep untouched fields intact.
+- If the user asks for a clearly unrelated new image (e.g. the boxes describe a boy sitting down and they ask for "an image of a girl standing up"), write a fresh prompt from their message alone and do NOT carry subjects, characters, outfits, tags, or settings over from these boxes.`;
+}
+
 function sourceFidelity(
   existing: NaiExistingPrompt | null,
   hasReferences: boolean,
   inSession: boolean,
+  hasLivePrompt = false,
 ): string {
   if (existing) {
     return `SOURCE FIDELITY
@@ -380,6 +408,16 @@ function sourceFidelity(
 - A named character keeps their name, their tags and their canon through the revision. Never generalize one away while editing.
 - The clothing already in the user's character boxes is authoritative. Keep every outfit tag in its own box, word for word, unless the instruction changes that character's clothes. Do not improve an outfit by re-describing it, and never copy it up into BASE.
 - Keep each box's CHAR n UC line too. Add the other characters' distinctive garments to it when their outfits differ, and drop a garment from it only when that character now wears it.`;
+  }
+  if (hasLivePrompt) {
+    const refNote = hasReferences
+      ? " and attached reference images (or the live prompt boxes if the message refers to or edits them)"
+      : " (or from the live prompt boxes / earlier unapplied answer if the message refers to or edits them)";
+    return `SOURCE FIDELITY
+- Every element of your answer must trace back to the user's message${refNote}, or to the established appearance of a named character.
+- When the message clearly refers to or revises the live prompt boxes, carry untouched fields and details over intact. When the message asks for a clearly unrelated new image, start fresh and carry nothing over from the live boxes.
+- Do not invent a location, a time of day, weather, a wardrobe, a mood or a camera angle the request did not ask for. Where a fresh idea is too thin to render without one, choose the plainest option that works and keep it to a few words.
+- Reproduce named things exactly. A bus stop is not a train platform, a phone box is not a phone. If the user names a place, an object or a piece of lettering, it survives into the prompt unchanged.`;
   }
   if (inSession) return SESSION_REVISION_FIDELITY;
   const input = hasReferences
@@ -545,11 +583,13 @@ const SESSION_REVISION_FIDELITY = `SOURCE FIDELITY
 - Do not invent a location, a time of day, weather, a wardrobe, a mood or a camera angle that neither this message nor an earlier turn asked for.
 - A named character keeps their name, their tags and their canon through every revision.`;
 
-function sessionDirective(inSession: boolean | undefined, existing: boolean): string {
+function sessionDirective(inSession: boolean | undefined, existing: boolean, hasLivePrompt = false): string {
   if (!inSession) return "";
   const current = existing
     ? "- The user's current prompt is given in their message below. It is the current prompt and wins over your earlier answers, since they may have edited it by hand since. Details from earlier turns that are still in it stay in it."
-    : "- Treat your newest answer as the current prompt. A message that reads like a revision applies to it: change what it names and keep everything else, including details from earlier turns that this message does not mention.";
+    : hasLivePrompt
+      ? "- Your newest answer is the active draft when the user is revising an unapplied chat reply, while LIVE PROMPT BOXES reflects what is currently in the editor boxes if they ask about or tweak their live prompt. Treat whichever one their message refers to as the working prompt and keep untouched details intact."
+      : "- Treat your newest answer as the current prompt. A message that reads like a revision applies to it: change what it names and keep everything else, including details from earlier turns that this message does not mention.";
   return `SESSION
 - Earlier turns of this session come before this message: the user's instructions and your answers to them. That overrides anything above saying you cannot see an earlier rewrite: your earlier rewrites are right there.
 ${current}
@@ -678,6 +718,8 @@ Rules:
 export function naiRewriteSystemPromptParts(ctx: NaiPromptContext): { cached: string; dynamic: string } {
   const tier = ctx.tier ?? "full";
   const outputBlock = ctx.structuredJson ? JSON_OUTPUT_CONTRACT : OUTPUT_CONTRACT;
+  const liveBlock = ctx.existing ? "" : livePromptContextBlock(ctx.livePrompt, !!ctx.inSession);
+  const hasLivePrompt = liveBlock !== "";
 
   if (tier === "full") {
     const cached = [
@@ -694,8 +736,9 @@ export function naiRewriteSystemPromptParts(ctx: NaiPromptContext): { cached: st
     const dynamic = [
       ctx.savedCharacters ?? "",
       ctx.ragContext ?? "",
-      sourceFidelity(ctx.existing, ctx.references.length > 0, !!ctx.inSession),
-      sessionDirective(ctx.inSession, ctx.existing !== null),
+      liveBlock,
+      sourceFidelity(ctx.existing, ctx.references.length > 0, !!ctx.inSession, hasLivePrompt),
+      sessionDirective(ctx.inSession, ctx.existing !== null, hasLivePrompt),
       ctx.recipes ?? "",
       naiKeptArtistsDirective(ctx.keptArtists),
       referenceDirective(ctx.references),
@@ -730,8 +773,9 @@ export function naiRewriteSystemPromptParts(ctx: NaiPromptContext): { cached: st
   const dynamic = [
     ctx.savedCharacters ?? "",
     ctx.ragContext ?? "",
-    sourceFidelity(ctx.existing, ctx.references.length > 0, !!ctx.inSession),
-    sessionDirective(ctx.inSession, ctx.existing !== null),
+    liveBlock,
+    sourceFidelity(ctx.existing, ctx.references.length > 0, !!ctx.inSession, hasLivePrompt),
+    sessionDirective(ctx.inSession, ctx.existing !== null, hasLivePrompt),
     ctx.recipes ?? "",
     naiKeptArtistsDirective(ctx.keptArtists),
     referenceDirective(ctx.references),
@@ -799,10 +843,11 @@ function variantLabel(variant: NaiVariant): string {
 export function naiUserPrompt(prompt: string, ctx: NaiPromptContext): string {
   const json = !!ctx.structuredJson;
   if (ctx.existing) return naiEditUserPrompt(prompt, ctx.existing, ctx.references, json);
-  if (ctx.inSession) return naiSessionUserPrompt(prompt, ctx.references, json);
+  const hasLivePrompt = livePromptContextBlock(ctx.livePrompt, false) !== "";
+  if (ctx.inSession) return naiSessionUserPrompt(prompt, ctx.references, json, hasLivePrompt);
 
   const boxes =
-    ctx.characterCount > 0
+    ctx.characterCount > 0 && !hasLivePrompt
       ? json
         ? `\n\nThe user has ${ctx.characterCount} character box${
             ctx.characterCount === 1 ? "" : "es"
@@ -812,9 +857,11 @@ export function naiUserPrompt(prompt: string, ctx: NaiPromptContext): string {
           } open, whose contents you have not been given, and their boxes will be resized to match your answer. Write one CHAR block per character the idea above actually calls for, and no more. Returning fewer blocks than they have boxes is correct whenever the idea is smaller than what they had; never pad the count with a character the idea does not name.`
       : "";
   const refs = referenceManifest(ctx.references);
-  const inputs = ctx.references.length
-    ? "This text and the attached images are your only input, so build the whole prompt from them and invent nothing beyond them"
-    : "This text is your only input, so build the whole prompt from it and invent nothing beyond it";
+  const inputs = hasLivePrompt
+    ? "Use the message below (and the live prompt boxes in context if the message refers to or edits them; otherwise write a fresh prompt from the message alone)"
+    : ctx.references.length
+      ? "This text and the attached images are your only input, so build the whole prompt from them and invent nothing beyond them"
+      : "This text is your only input, so build the whole prompt from it and invent nothing beyond it";
   return `Rewrite this into a V5 ${variantLabel(ctx.variant)} prompt. Hybrid tags plus natural language. Custom undesired content only. No quality or aesthetic filler. ${inputs}:
 
 ${instruction(prompt, ctx.references)}${refs}${boxes}`;
@@ -825,10 +872,18 @@ ${instruction(prompt, ctx.references)}${refs}${boxes}`;
  * newest answer, not a fresh rewrite. The blind turn's "this text is your only
  * input" is what made a follow-up drop everything earlier turns had added.
  */
-function naiSessionUserPrompt(prompt: string, references: string[], structuredJson = false): string {
+function naiSessionUserPrompt(
+  prompt: string,
+  references: string[],
+  structuredJson = false,
+  hasLivePrompt = false,
+): string {
+  const target = hasLivePrompt
+    ? "your newest answer in this session (or LIVE PROMPT BOXES if the message asks about or edits what is currently in the editor)"
+    : "your newest answer in this session";
   const shape = structuredJson
-    ? `Revise your newest answer in this session with the instruction below, and return the whole prompt again in the JSON output format: "base_tags", "base_prose", "uc", and one object in "characters" for each character still in the scene.`
-    : `Revise your newest answer in this session with the instruction below, and return the whole prompt again in the output format: BASE and UC always, then one CHAR block for each character still in the scene.`;
+    ? `Revise ${target} with the instruction below, and return the whole prompt again in the JSON output format: "base_tags", "base_prose", "uc", and one object in "characters" for each character still in the scene.`
+    : `Revise ${target} with the instruction below, and return the whole prompt again in the output format: BASE and UC always, then one CHAR block for each character still in the scene.`;
   return `${shape} Keep every detail from earlier turns that this instruction does not change or contradict, including expression, pose and outfit, even where it does not mention them. If it clearly asks for a different image altogether, write that instead. Hybrid tags plus natural language. Custom undesired content only. No quality or aesthetic filler.
 
 ${instruction(prompt, references)}${referenceManifest(references)}`;
@@ -857,8 +912,8 @@ function naiEditUserPrompt(
     })
     .join("\n\n");
   const applyLine = structuredJson
-    ? `Apply this instruction to it, and return the whole prompt again in the JSON output format: "base_tags", "base_prose", and "uc" always, changed or not, plus one entry in "characters" for each character still in the scene (with its "uc" when it has one). A character the instruction takes out is removed by omitting its entry from "characters", not by blanking it. Hybrid tags plus natural language. Custom undesired content only. No quality or aesthetic filler.`
-    : `Apply this instruction to it, and return the whole prompt again in the output format: BASE and UC always, changed or not, then one CHAR block for each character still in the scene, each followed by its CHAR n UC line when it has one. A character the instruction takes out is removed by leaving its block out, not by blanking it. Hybrid tags plus natural language. Custom undesired content only. No quality or aesthetic filler.`;
+    ? `Apply this instruction to it, and return the whole prompt again in the JSON output format: "base_tags", "base_prose", and "uc" always, changed or not, plus one entry in "characters" for each character still in the scene (with its "uc" when it has one). A character the instruction takes out is removed by omitting its entry from "characters", not by blanking it. Never echo "(empty)" or write placeholders like "none" or "N/A" in any output field; leave empty fields as "". Hybrid tags plus natural language. Custom undesired content only. No quality or aesthetic filler.`
+    : `Apply this instruction to it, and return the whole prompt again in the output format: BASE and UC always, changed or not, then one CHAR block for each character still in the scene, each followed by its CHAR n UC line when it has one. A character the instruction takes out is removed by leaving its block out, not by blanking it. Never echo "(empty)" or write placeholders like "none" or "N/A" in any field; leave empty fields blank. Hybrid tags plus natural language. Custom undesired content only. No quality or aesthetic filler.`;
 
   return `This is the user's prompt as it stands now.
 

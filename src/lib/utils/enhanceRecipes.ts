@@ -9,6 +9,8 @@
  * Leaf util, same as `naiRecipes.ts`: it must not import any store.
  */
 
+import { stripEmptyPlaceholder } from "./emptyPlaceholder.js";
+
 export type RecipeScope = "character" | "scene" | "any";
 export type RecipeApplyMode = "ai" | "tags";
 
@@ -811,10 +813,10 @@ export function parseRecipeDraft(raw: string): Partial<EnhanceRecipeDraft> | nul
     slug: slugifyRecipe(slugSource) || "recipe",
     scope: normalizeScope(obj.scope),
     intent,
-    include: typeof obj.include === "string" ? obj.include.trim() : "",
-    avoid: typeof obj.avoid === "string" ? obj.avoid.trim() : "",
-    neverUc: typeof obj.neverUc === "string" ? obj.neverUc.trim() : "",
-    context: typeof obj.context === "string" ? obj.context.trim() : "",
+    include: typeof obj.include === "string" ? stripEmptyPlaceholder(obj.include) : "",
+    avoid: typeof obj.avoid === "string" ? stripEmptyPlaceholder(obj.avoid) : "",
+    neverUc: typeof obj.neverUc === "string" ? stripEmptyPlaceholder(obj.neverUc) : "",
+    context: typeof obj.context === "string" ? stripEmptyPlaceholder(obj.context) : "",
     applyMode: normalizeApplyMode(obj.applyMode),
     triggers: normalizeTriggers(obj.triggers),
   };
@@ -895,9 +897,9 @@ export function parseGeneralAdaptedPrompt(
   }
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
   const obj = parsed as Record<string, unknown>;
-  const positive = typeof obj.positive === "string" ? obj.positive.trim() : "";
+  const positive = typeof obj.positive === "string" ? stripEmptyPlaceholder(obj.positive) : "";
   if (!positive) return null;
-  const negative = typeof obj.negative === "string" ? obj.negative.trim() : "";
+  const negative = typeof obj.negative === "string" ? stripEmptyPlaceholder(obj.negative) : "";
   return { positive, negative };
 }
 

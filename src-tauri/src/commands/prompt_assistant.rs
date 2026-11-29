@@ -50,6 +50,10 @@ pub struct PromptAssistantOpts {
     /// Active user-defined concept recipes appended to the system prompt.
     #[serde(default)]
     pub recipes: Option<String>,
+    /// Live prompt currently in the editor, passed as loose context when
+    /// "Include current prompt" is unticked in Enhance chat.
+    #[serde(default)]
+    pub live_prompt: Option<String>,
     /// From the Enhance chat panel: the model may talk back in a `<reply>`
     /// block, which is split off before the prompt is repaired.
     #[serde(default)]
@@ -460,19 +464,41 @@ async fn run_generation(
     } else {
         String::new()
     };
+    let live_block = grounding::live_prompt_block(
+        opts.live_prompt.as_deref().unwrap_or(""),
+        mode,
+        opts.chat,
+        &purpose,
+    );
+    let has_live = !live_block.is_empty();
     let system = grounding::system_prompt(style, mode, &candidates, opts.include_artists)
         + &grounding::reference_rules(images.len())
         + &notes
         + &grounding::recipes_block(opts.recipes.as_deref().unwrap_or(""))
+        + &live_block
         + grounding::chat_rules(opts.chat, &purpose);
-    let max_tokens = grounding::max_tokens(mode, opts.length.as_deref())
-        + grounding::chat_reply_tokens(opts.chat);
-    let user = grounding::user_turn(mode, input, instruction, &labels);
-
     let history = crate::prompt_assistant::history::sanitize(
         crate::prompt_assistant::history::for_purpose(&purpose, history),
     );
-    let system = crate::prompt_assistant::history::with_session_clause(&system, &history);
+    let is_chat_nl = opts.chat && purpose == "natural_language";
+    let max_tokens = grounding::max_tokens_for_turn(
+        mode,
+        opts.length.as_deref(),
+        is_chat_nl,
+        !history.is_empty(),
+    ) + grounding::chat_reply_tokens(opts.chat);
+    let user = grounding::user_turn(mode, input, instruction, &labels);
+
+    let system = if is_chat_nl {
+        crate::prompt_assistant::history::with_chat_session_clause(
+            &system,
+            &history,
+            mode == GenMode::Edit,
+            has_live,
+        )
+    } else {
+        crate::prompt_assistant::history::with_session_clause(&system, &history)
+    };
     let raw = chat_any(
         app,
         state,

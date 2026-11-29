@@ -15,6 +15,7 @@ import { NAI_PRESET_UC_JUNK, NAI_QUALITY_FILLER } from "./naiPrompt.js";
 import { fieldTags, isProseLine, removeTag, tagKind } from "./naiOutfits.js";
 import { layoutProseProblems, tidyNaiLayout } from "./naiLayout.js";
 import { splitReply } from "./enhanceChat.js";
+import { isEmptyPlaceholder, stripEmptyPlaceholder } from "./emptyPlaceholder.js";
 
 /** What one full rewrite turn (attempt plus optional retry) produced. */
 export interface NaiRewriteResult {
@@ -125,7 +126,9 @@ function unwrapJsonFence(raw: string): string {
 
 function asStringList(val: unknown): string[] {
   if (Array.isArray(val)) {
-    return val.map((x) => (typeof x === "string" ? x.trim() : "")).filter(Boolean);
+    return val
+      .map((x) => (typeof x === "string" ? stripEmptyPlaceholder(x) : ""))
+      .filter(Boolean);
   }
   if (typeof val === "string") {
     return canonLines(val.split(/\r?\n/));
@@ -155,13 +158,13 @@ function tryParseNaiJson(body: string): NaiParsedEnvelope | null {
     "reply" in r;
   if (!hasKnownKey) return null;
 
-  let base = typeof r.base === "string" ? r.base.trim() : "";
+  let base = typeof r.base === "string" ? stripEmptyPlaceholder(r.base) : "";
   if (!base) {
-    const tags = typeof r.base_tags === "string" ? r.base_tags.trim() : "";
-    const prose = typeof r.base_prose === "string" ? r.base_prose.trim() : "";
+    const tags = typeof r.base_tags === "string" ? stripEmptyPlaceholder(r.base_tags) : "";
+    const prose = typeof r.base_prose === "string" ? stripEmptyPlaceholder(r.base_prose) : "";
     base = [tags, prose].filter(Boolean).join("\n\n");
   }
-  const textBlock = typeof r.text === "string" ? r.text.trim() : "";
+  const textBlock = typeof r.text === "string" ? stripEmptyPlaceholder(r.text) : "";
   if (textBlock && !/^\s*Text\s*:/im.test(base)) {
     base = base ? `${base}\n\nText:\n${textBlock}` : `Text:\n${textBlock}`;
   }
@@ -171,16 +174,17 @@ function tryParseNaiJson(body: string): NaiParsedEnvelope | null {
   const characterUcs: (string | null)[] = [];
   for (const entry of rawChars) {
     if (typeof entry === "string") {
-      if (!isBlankBox(entry)) {
-        characters.push(entry.trim());
+      const cleaned = stripEmptyPlaceholder(entry);
+      if (cleaned) {
+        characters.push(cleaned);
         characterUcs.push(null);
       }
       continue;
     }
     if (entry && typeof entry === "object" && !Array.isArray(entry)) {
       const rec = entry as Record<string, unknown>;
-      const prompt = typeof rec.prompt === "string" ? rec.prompt.trim() : "";
-      if (!prompt || isBlankBox(prompt)) continue;
+      const prompt = typeof rec.prompt === "string" ? stripEmptyPlaceholder(rec.prompt) : "";
+      if (!prompt) continue;
       const boxUcRaw =
         typeof rec.uc === "string"
           ? rec.uc
@@ -188,7 +192,7 @@ function tryParseNaiJson(body: string): NaiParsedEnvelope | null {
             ? rec.negative_prompt
             : null;
       characters.push(prompt);
-      characterUcs.push(boxUcRaw !== null ? blankToEmpty(boxUcRaw.trim()) : null);
+      characterUcs.push(boxUcRaw !== null ? stripEmptyPlaceholder(boxUcRaw) : null);
     }
   }
 
@@ -196,10 +200,10 @@ function tryParseNaiJson(body: string): NaiParsedEnvelope | null {
   return {
     parsed: {
       base,
-      uc: typeof r.uc === "string" ? r.uc.trim() : "",
+      uc: typeof r.uc === "string" ? stripEmptyPlaceholder(r.uc) : "",
       characters,
       characterUcs,
-      note: typeof r.note === "string" ? r.note.trim() : "",
+      note: typeof r.note === "string" ? stripEmptyPlaceholder(r.note) : "",
       canon: asStringList(r.canon),
       memory: asStringList(r.memory),
     },
@@ -348,57 +352,42 @@ export function parseNaiResponse(raw: string): NaiParsedResponse {
 
   if (!sawLabel) {
     const bare = (raw ?? "").replace(/^\s*```[^\n]*\n?|```\s*$/g, "").trim();
-    return { base: bare, uc: "", characters: [], characterUcs: [], note: "", canon: [], memory: [] };
+    return {
+      base: stripEmptyPlaceholder(bare),
+      uc: "",
+      characters: [],
+      characterUcs: [],
+      note: "",
+      canon: [],
+      memory: [],
+    };
   }
 
   const joinedBase = joinField(base);
   const boxes = chars
     .map((c, i) => {
       const uc = charUcs.get(i);
-      return { prompt: joinField(c), uc: uc ? blankToEmpty(joinField(uc)) : null };
+      return { prompt: joinField(c), uc: uc ? stripEmptyPlaceholder(joinField(uc)) : null };
     })
-    .filter((c) => !isBlankBox(c.prompt));
+    .filter((c) => !isEmptyPlaceholder(c.prompt));
   return {
     // The preamble is the base prompt whenever the model never labelled one:
     // it wrote the scene body first and started labelling at CHAR 1.
-    base: joinedBase || (sawBaseLabel ? "" : joinField(stripLeadIn(preamble))),
-    uc: joinField(uc),
+    base: stripEmptyPlaceholder(joinedBase || (sawBaseLabel ? "" : joinField(stripLeadIn(preamble)))),
+    uc: stripEmptyPlaceholder(joinField(uc)),
     characters: boxes.map((c) => c.prompt),
     characterUcs: boxes.map((c) => c.uc),
-    note: joinField(note),
+    note: stripEmptyPlaceholder(joinField(note)),
     canon: canonLines(canon),
     memory: canonLines(memory),
   };
 }
 
-/** One difference per line, bullets and blanks dropped. */
+/** One difference per line, bullets, blanks, and placeholders dropped. */
 function canonLines(lines: string[]): string[] {
-  return lines.map((l) => l.replace(/^\s*(?:[-*•]|\d+[.)])\s*/, "").trim()).filter(Boolean);
-}
-
-/**
- * Placeholders a model returns instead of leaving a character box out.
- *
- * The edit turn writes `(empty)` under a box that has no text, and a model
- * asked to return every field will sometimes echo that marker back rather than
- * omit the block. Taken literally it becomes a character box whose prompt is
- * the word "(empty)", which NovelAI would dutifully render. Treated as the
- * blank it means, the block drops out and the box is offered for removal
- * instead, which is what a shorter cast is supposed to do.
- *
- * Deliberately not on this list: "unchanged". A model writing that is asking to
- * keep the box, and reading it as a blank would delete the very thing it meant
- * to protect.
- */
-const BLANK_BOX = /^[\s.\-*_]*(?:\(?\s*(?:empty|none|n\/a|blank|removed|deleted)\s*\)?)?[\s.\-*_]*$/i;
-
-function isBlankBox(box: string): boolean {
-  return BLANK_BOX.test(box);
-}
-
-/** A box UC the model marked as empty is an empty UC, not the word "none". */
-function blankToEmpty(uc: string): string {
-  return isBlankBox(uc) ? "" : uc;
+  return lines
+    .map((l) => stripEmptyPlaceholder(l.replace(/^\s*(?:[-*•]|\d+[.)])\s*/, "").trim()))
+    .filter(Boolean);
 }
 
 /**

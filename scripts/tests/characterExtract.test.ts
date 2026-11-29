@@ -145,7 +145,12 @@ test("names from the assistant fill in by index and never touch the prompts", ()
   assert.equal(applyCharacterNames("Sure! Here are the names.", boxes), null);
 });
 
-import { characterUpdateRequest } from "../../src/lib/utils/characterExtract.ts";
+import {
+  characterUpdateRequest,
+  parseCharacterUpdate,
+  parseExtractedCharacters,
+} from "../../src/lib/utils/characterExtract.ts";
+import { parseCharacterMerge } from "../../src/lib/utils/characterMerge.ts";
 
 test("characterUpdateRequest assumes a confirmed match when assumeMatch is enabled", () => {
   const saved = { name: "Ani", prompt: "girl, blonde hair", negative: "" };
@@ -155,4 +160,31 @@ test("characterUpdateRequest assumes a confirmed match when assumeMatch is enabl
   const confirmedReq = characterUpdateRequest(saved, "unrelated summary", "", null, true);
   assert.match(confirmedReq.system, /do NOT reply \{"found":false\}/);
   assert.match(confirmedReq.system, /always treat it as matching/i);
+});
+
+test("character extract, update, and merge strip empty placeholders", () => {
+  const extracted = parseExtractedCharacters(
+    JSON.stringify([
+      { name: "Ani", prompt: "girl, blonde hair", negative: "N/A", same_as: "(none)", variant: "none" },
+      { name: "Blank", prompt: "(empty)", negative: "" },
+    ]),
+  );
+  assert.deepEqual(extracted, [
+    { name: "Ani", prompt: "girl, blonde hair", negative: "", sameAs: "", variant: "" },
+  ]);
+
+  assert.deepEqual(
+    parseCharacterUpdate('{"found":true,"prompt":"girl, silver hair","negative":"[empty]"}', "red eyes"),
+    { prompt: "girl, silver hair", negative: "" },
+  );
+  assert.equal(parseCharacterUpdate('{"found":true,"prompt":"(empty)","negative":""}', ""), null);
+
+  assert.deepEqual(
+    parseCharacterMerge(
+      '{"prompt":"2girls, park","negative":"—","character":"girl, red hair","character_negative":"no custom uc"}',
+      true,
+      "",
+    ),
+    { prompt: "2girls, park", negative: "", character: "girl, red hair", characterNegative: "" },
+  );
 });

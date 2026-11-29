@@ -27,6 +27,7 @@ import { CHAT_CLAUSE, splitReply } from "../utils/enhanceChat.js";
 import {
   buildHistory,
   estimateTokens,
+  withChatSessionClause,
   withImageMarker,
   withSessionClause,
   LOCAL_CONTEXT_TOKENS,
@@ -47,6 +48,7 @@ import type { AudioStyleTarget } from "../utils/musicAudioStyle.js";
 import type { MusicWritingContext, MusicWritingTask } from "../utils/yue2Skill.js";
 import {
   H3_MAX_TOKENS,
+  h3LivePromptBlock,
   h3RetryInstruction,
   h3EditUserPrompt,
   h3ReferenceNote,
@@ -1000,7 +1002,8 @@ class PromptAssistantStore {
           systemTokens:
             RUST_SYSTEM_RESERVE_TOKENS +
             estimateTokens(req.opts.character_notes ?? "") +
-            estimateTokens(req.opts.recipes ?? ""),
+            estimateTokens(req.opts.recipes ?? "") +
+            estimateTokens(req.opts.live_prompt ?? ""),
           userText: existing ? `${existing}\n${text}` : text,
           maxOutputTokens: req.chat ? 640 : 384,
         },
@@ -1154,6 +1157,8 @@ class PromptAssistantStore {
     extra: {
       /** The current prompt, when the request is a change to it. */
       existing?: string | null;
+      /** Live prompt box passed as loose context when `existing` is omitted. */
+      livePrompt?: string | null;
       /** Extra images from the Enhance modal: base64 plus optional label. */
       references?: { base64: string; label: string }[];
       /** Aborting it stops the request on the backend too. */
@@ -1194,6 +1199,8 @@ class PromptAssistantStore {
     try {
       return await this.withStageListener(async () => {
         const skill = await this.ensureH3Skill(h3Ctx, !!image, extra.signal);
+        const liveBlock = extra.chat && !existing ? h3LivePromptBlock(extra.livePrompt) : "";
+        const hasLive = liveBlock !== "";
         const baseSystem =
           h3SystemWithSkill(
             idle
@@ -1202,22 +1209,27 @@ class PromptAssistantStore {
             skill,
           ) +
           (refs.length ? `\n\n${h3ReferenceNote(refs.length, !!image)}` : "") +
+          (liveBlock ? `\n\n${liveBlock}` : "") +
           (extra.chat ? `\n\n${CHAT_CLAUSE}` : "");
         const maxTokens = H3_MAX_TOKENS + (extra.chat ? 256 : 0);
         const request = idle ? h3IdleUserPrompt(idea, h3Ctx) : idea;
         const user =
           (existing && text ? h3EditUserPrompt(existing, request) : request) +
           h3ReferenceManifest(refs.map((r) => r.label));
+        const buildSystem = (sentTurns: number) =>
+          extra.chat
+            ? withChatSessionClause(baseSystem, sentTurns, Boolean(existing), hasLive)
+            : withSessionClause(baseSystem, sentTurns);
         const history = this.sessionHistory(
           "h3",
           {
-            systemTokens: estimateTokens(withSessionClause(baseSystem, 1)),
+            systemTokens: estimateTokens(buildSystem(1)),
             userText: user,
             maxOutputTokens: maxTokens,
           },
           extra.tabId,
         );
-        const system = withSessionClause(baseSystem, history.sentTurns);
+        const system = buildSystem(history.sentTurns);
         const sessionUser = withImageMarker(
           withImageMarker(idea, image ? 1 : 0, "first-frame"),
           refs.length,

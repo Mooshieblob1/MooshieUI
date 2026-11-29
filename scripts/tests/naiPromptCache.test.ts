@@ -41,4 +41,23 @@ test("naiRewriteSystemPromptParts splits a stable cacheable prefix and preserves
       savedCharacters: "SAVED CHARACTERS\n- Name: Alice\n  Appearance: 1girl",
     }),
   );
+
+  // Passive live prompt context lands strictly in dynamic, preserves cached
+  // prefix, drops blind "cannot see their current prompt" text, and omits empty fields.
+  const withLive = naiRewriteSystemPromptParts({
+    ...baseCtx,
+    livePrompt: {
+      base: "1boy, sitting down",
+      uc: "",
+      characters: ["boy, blue shirt"],
+      characterUcs: [""],
+    },
+  });
+  assert.equal(withLive.cached, first.cached);
+  assert.match(withLive.dynamic, /LIVE PROMPT BOXES \(current editor contents - loose context only\):/);
+  assert.match(withLive.dynamic, /BASE:\n1boy, sitting down/);
+  assert.match(withLive.dynamic, /CHAR 1:\nboy, blue shirt/);
+  assert.equal(withLive.dynamic.includes("(empty)"), false);
+  assert.equal(withLive.dynamic.includes("You cannot see their current prompt"), false);
+  assert.match(withLive.dynamic, /an image of a girl standing up/);
 });

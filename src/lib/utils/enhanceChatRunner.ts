@@ -37,7 +37,7 @@ import {
 } from "./characterMemory.js";
 import { matchCharacterCardsInText } from "./characterPreciseRefLogic.js";
 import { naiRequestTexts, promptRequestTexts, rateRequest, savedCharactersForRequest } from "./contentSafety.js";
-import { joinReply } from "./enhanceChat.js";
+import { hasLivePromptContent, joinReply } from "./enhanceChat.js";
 import { withImageMarker } from "./enhancerSession.js";
 import {
   detectRecipeCreationIntent,
@@ -69,27 +69,30 @@ import { naiSavedCharacterDirective } from "./naiSavedCharacters.js";
 
 /**
  * Whether a message can go out: text, an image, or (general and H3) a
- * current prompt to polish with "Edit current prompt" ticked. V5 always needs
- * to be told what to write.
+ * current prompt to polish with "Include current prompt" ticked. V5 always
+ * needs to be told what to write.
  */
 export function canSend(flow: EnhanceFlow): boolean {
   if (flow === "character") {
     return Boolean(enhanceChat.targetCharacterId) && (enhanceChat.input.trim() !== "" || enhanceChat.references.length > 0);
   }
   if (enhanceChat.input.trim() !== "" || enhanceChat.references.length > 0) return true;
-  return flow !== "nai" && generation.naiEnhanceIncludeExisting && !!generation.positivePrompt?.trim();
+  return flow !== "nai" && enhanceChat.includeExisting && !!generation.positivePrompt?.trim();
 }
 
 /** Send what is in the composer. */
 export async function sendMessage(): Promise<void> {
   const flow = enhanceChat.flow;
   if (enhanceChat.busy || !canSend(flow)) return;
+  const includeExisting = flow !== "character" && enhanceChat.includeExisting && enhanceChat.hasLivePrompt(flow);
   const request: ChatRequest = {
     text: enhanceChat.input.trim(),
     references: enhanceChat.references.map((r) => ({ ...r })),
+    includeExisting,
   };
   enhanceChat.input = "";
   enhanceChat.references = [];
+  enhanceChat.includeExisting = false;
   await run(flow, request);
 }
 
@@ -122,12 +125,13 @@ function latestPromptExchange(flow: "nai" | "general"): GenericiseExchangeLike |
 /** Whether the Genericise shortcut has a prompt or image source to strip and rewrite. */
 export function canGenericise(flow: EnhanceFlow): boolean {
   if (flow !== "nai" && flow !== "general") return false;
+  const snap = currentPromptSnapshot();
   return (
     resolveGenericiseSource({
       flow,
       referenceCount: enhanceChat.references.length,
-      includeExisting: generation.naiEnhanceIncludeExisting,
-      current: currentPromptSnapshot(),
+      includeExisting: enhanceChat.includeExisting && hasLivePromptContent(flow, snap),
+      current: snap,
       latestPromptExchange: latestPromptExchange(flow),
       composerInput: enhanceChat.input,
     }) !== null
@@ -145,12 +149,14 @@ export async function genericisePrompt(explicitAnswerPrompt?: string): Promise<v
   const isAnswerCard = explicitAnswerPrompt !== undefined;
   const note = isAnswerCard ? "" : enhanceChat.input.trim();
   const refs = isAnswerCard ? [] : enhanceChat.references.map((r) => ({ ...r }));
+  const snap = currentPromptSnapshot();
+  const includeExisting = !isAnswerCard && enhanceChat.includeExisting && hasLivePromptContent(flow, snap);
   const resolved = resolveGenericiseSource({
     flow,
     explicitAnswerPrompt: explicitAnswerPrompt ?? null,
     referenceCount: refs.length,
-    includeExisting: generation.naiEnhanceIncludeExisting,
-    current: currentPromptSnapshot(),
+    includeExisting,
+    current: snap,
     latestPromptExchange: latestPromptExchange(flow),
     composerInput: note,
   });
@@ -163,10 +169,12 @@ export async function genericisePrompt(explicitAnswerPrompt?: string): Promise<v
   if (!isAnswerCard) {
     enhanceChat.input = "";
     enhanceChat.references = [];
+    enhanceChat.includeExisting = false;
   }
   await run(flow, {
     text: note,
     references: refs,
+    includeExisting,
     genericise: {
       explicitAnswerPrompt: isAnswerCard ? explicitAnswerPrompt : null,
       displayLabel,
@@ -192,7 +200,15 @@ async function run(flow: EnhanceFlow, request: ChatRequest): Promise<void> {
   const characterId = flow === "character" ? enhanceChat.targetCharacterId : null;
   const displayText = request.genericise?.displayLabel || request.text;
   const restoreInput = request.genericise ? request.text : undefined;
-  const signal = enhanceChat.beginRequest(flow, displayText, request.references, tabId, characterId, restoreInput);
+  const signal = enhanceChat.beginRequest(
+    flow,
+    displayText,
+    request.references,
+    tabId,
+    characterId,
+    restoreInput,
+    request.includeExisting,
+  );
   try {
     if (flow === "character") {
       await runCharacter(request, characterId, signal, tabId);
@@ -388,14 +404,34 @@ function file(
   if (at === null) enhanceChat.fail(flow, locale.t("prompt_assistant.couldnt_enhance"), request, tabId);
 }
 
+/**
+ * Guard against mixing an unrelated explicit request with an untouched minor
+ * prompt sitting in the live editor boxes when "Include current prompt" is off.
+ */
+function safePassiveLivePrompt(
+  texts: readonly string[],
+  livePositiveTexts: readonly string[],
+): boolean {
+  const baseRating = rateRequest(texts);
+  if (baseRating === "blocked") return false;
+  const withLive = rateRequest(texts, livePositiveTexts);
+  if (withLive === "blocked") return false;
+  if (baseRating === "explicit" && withLive === "suggestive_minor") return false;
+  return true;
+}
+
 async function runGeneral(request: ChatRequest, signal: AbortSignal, tabId: string | null): Promise<void> {
   const { text, references: refs } = request;
-  const existing = generation.naiEnhanceIncludeExisting ? (generation.positivePrompt ?? "") : null;
+  const snap = currentPromptSnapshot();
+  const includeExisting = Boolean(request.includeExisting && hasLivePromptContent("general", snap));
+  const existing = includeExisting ? (generation.positivePrompt ?? "") : null;
   // Saved characters the request refers to bring their memory notes. The
   // minor check reads the notes too, as it does for the V5 roster. Earlier
   // turns of the session are sent along, so they are rated too.
   const earlierUserTurns = enhancerSessions.turns("enhance", tabId ?? undefined).map((t) => t.user);
   const texts = promptRequestTexts(text, existing, earlierUserTurns);
+  const rawLive = !existing ? (generation.positivePrompt ?? "").trim() : "";
+  const livePrompt = rawLive && safePassiveLivePrompt(texts, [rawLive]) ? rawLive : undefined;
   const notes = memoryNotes(texts, existing ?? "");
   const noted = savedCharactersForRequest(
     savedCharacters.currentCharacters
@@ -424,6 +460,7 @@ async function runGeneral(request: ChatRequest, signal: AbortSignal, tabId: stri
       reference_labels: refs.map((r) => r.label),
       character_notes: characterNotesBlock(noted) || undefined,
       recipes: renderUserRecipesDirective(activeRecipes, "general") || undefined,
+      live_prompt: livePrompt,
     },
     images: refs.map((r) => r.base64),
     signal,
@@ -450,6 +487,13 @@ async function runGeneral(request: ChatRequest, signal: AbortSignal, tabId: stri
 
 async function runH3(request: ChatRequest, signal: AbortSignal, tabId: string | null): Promise<void> {
   const { text, references } = request;
+  const snap = currentPromptSnapshot();
+  const includeExisting = Boolean(request.includeExisting && hasLivePromptContent("h3", snap));
+  const existing = includeExisting ? (generation.positivePrompt ?? "") : null;
+  const earlierH3Turns = enhancerSessions.turns("h3", tabId ?? undefined).map((t) => t.user);
+  const texts = promptRequestTexts(text, existing, earlierH3Turns);
+  const rawLive = !existing ? (generation.positivePrompt ?? "").trim() : "";
+  const livePrompt = rawLive && safePassiveLivePrompt(texts, [rawLive]) ? rawLive : null;
   const result = await promptAssistant.enhanceForH3(
     text,
     buildH3Context({
@@ -461,7 +505,8 @@ async function runH3(request: ChatRequest, signal: AbortSignal, tabId: string | 
     }),
     generation.videoFirstFrame,
     {
-      existing: generation.naiEnhanceIncludeExisting ? (generation.positivePrompt ?? "") : null,
+      existing,
+      livePrompt,
       references: references.map((r) => ({ base64: r.base64, label: r.label })),
       signal,
       chat: true,
@@ -503,7 +548,7 @@ async function runGenericiseNai(request: ChatRequest, signal: AbortSignal, tabId
     flow: "nai",
     explicitAnswerPrompt: request.genericise?.explicitAnswerPrompt,
     referenceCount: request.references.length,
-    includeExisting: generation.naiEnhanceIncludeExisting,
+    includeExisting: Boolean(request.includeExisting && hasLivePromptContent("nai", snapshot)),
     current: snapshot,
     latestPromptExchange: latestPromptExchange("nai"),
     composerInput: request.text,
@@ -588,7 +633,7 @@ async function runGenericiseGeneral(request: ChatRequest, signal: AbortSignal, t
     flow: "general",
     explicitAnswerPrompt: request.genericise?.explicitAnswerPrompt,
     referenceCount: request.references.length,
-    includeExisting: generation.naiEnhanceIncludeExisting,
+    includeExisting: Boolean(request.includeExisting && hasLivePromptContent("general", snapshot)),
     current: snapshot,
     latestPromptExchange: latestPromptExchange("general"),
     composerInput: request.text,
@@ -652,21 +697,20 @@ async function runNai(request: ChatRequest, signal: AbortSignal, tabId: string |
   const boxes = generation.novelaiSettings.characters;
   const kept = await keptArtists();
   if (signal.aborted) return;
-  // Ticked, the message is applied as an edit to these fields rather than
-  // treated as the whole of the idea.
-  const existing = generation.naiEnhanceIncludeExisting
-    ? {
-        base: generation.positivePrompt ?? "",
-        uc: generation.negativePrompt ?? "",
-        characters: boxes.map((c) => c.prompt ?? ""),
-        characterUcs: boxes.map((c) => c.negative_prompt ?? ""),
-      }
-    : null;
+  const snap = currentPromptSnapshot();
+  const includeExisting = Boolean(request.includeExisting && hasLivePromptContent("nai", snap));
+  // When ticked and non-empty, the message is applied as an explicit edit to
+  // these fields. Never construct `existing` when all boxes are empty.
+  const existing = includeExisting ? snap : null;
   // Rated here as well as in the store, because only this side has the saved
   // characters themselves: an explicit request leaves out the ones drawn as
   // minors, and refuses when it names one.
   const earlierNaiTurns = enhancerSessions.turns("nai", tabId ?? undefined).map((t) => t.user);
   const texts = naiRequestTexts(text, existing, earlierNaiTurns);
+  const livePrompt =
+    !existing && hasLivePromptContent("nai", snap) && safePassiveLivePrompt(texts, [snap.base, ...snap.characters])
+      ? snap
+      : null;
   const notes = memoryNotes(texts, existing ? [existing.base, ...existing.characters].join("\n") : "");
   const roster = savedCharactersForRequest(
     savedCharacters.currentCharacters.map((c) => ({ ...c, notes: notes.get(c.id) ?? "" })),
@@ -691,6 +735,7 @@ async function runNai(request: ChatRequest, signal: AbortSignal, tabId: string |
       ucPreset: curate ? NAI_UC_HEAVY : generation.novelaiSettings.uc_preset,
       characterCount: boxes.length,
       existing,
+      livePrompt,
       language,
       references: refs.map((r) => r.label),
       keptArtists: kept,

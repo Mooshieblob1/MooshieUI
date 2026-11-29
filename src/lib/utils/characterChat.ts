@@ -7,6 +7,7 @@
  */
 
 import { splitReply } from "./enhanceChat.js";
+import { stripEmptyPlaceholder } from "./emptyPlaceholder.js";
 import { withSessionClause } from "./enhancerSession.js";
 import {
   MEMORY_NONE,
@@ -47,16 +48,14 @@ function cleanField(value: string): string {
 }
 
 function cleanNegativeField(value: string): string {
-  const cleaned = cleanField(value);
-  if (/^(?:\(none\)|\(empty\)|none)$/i.test(cleaned)) return "";
-  return cleaned;
+  return stripEmptyPlaceholder(cleanField(value));
 }
 
 function normalizeMemoryLines(lines: readonly string[], currentName: string): LearnedMemory[] {
   const fallbackName = currentName.trim() || "Character";
   const formatted: string[] = [];
   for (const raw of lines) {
-    const trimmed = raw.replace(/^\s*(?:[-*•]|\d+[.)])\s*/, "").trim();
+    const trimmed = stripEmptyPlaceholder(raw.replace(/^\s*(?:[-*•]|\d+[.)])\s*/, "").trim());
     if (!trimmed) continue;
     const parts = trimmed.split("|");
     if (parts.length === 2) {
@@ -179,12 +178,12 @@ function tryParseJsonFallback(
   const obj = parsed as Record<string, unknown>;
   const jsonReply = typeof obj.reply === "string" ? obj.reply.trim() : "";
   const reply = outerReply || jsonReply;
-  const prompt = typeof obj.prompt === "string" ? cleanField(obj.prompt) : "";
+  const prompt = typeof obj.prompt === "string" ? stripEmptyPlaceholder(cleanField(obj.prompt)) : "";
   if (!prompt) return { reply, proposal: null };
-  const name = typeof obj.name === "string" ? obj.name.trim().slice(0, MAX_NAME_LENGTH) : "";
-  const variant = typeof obj.variant === "string" ? obj.variant.trim().slice(0, MAX_VARIANT_LENGTH) : "";
+  const name = typeof obj.name === "string" ? stripEmptyPlaceholder(obj.name).slice(0, MAX_NAME_LENGTH) : "";
+  const variant = typeof obj.variant === "string" ? stripEmptyPlaceholder(obj.variant).slice(0, MAX_VARIANT_LENGTH) : "";
   const negative =
-    typeof obj.negative === "string" ? cleanNegativeField(obj.negative) : cleanField(currentNegative);
+    typeof obj.negative === "string" ? cleanNegativeField(obj.negative) : cleanNegativeField(currentNegative);
   const rawMemory = Array.isArray(obj.memory)
     ? obj.memory.filter((x): x is string => typeof x === "string")
     : [];
@@ -247,16 +246,16 @@ export function parseCharacterChatResponse(
     }
   }
 
-  const prompt = cleanField(sections.prompt.join("\n"));
+  const prompt = stripEmptyPlaceholder(cleanField(sections.prompt.join("\n")));
   if (!prompt) {
     return { reply, proposal: null };
   }
 
-  const name = sections.name.join(" ").trim().slice(0, MAX_NAME_LENGTH);
-  const variant = sections.variant.join(" ").trim().slice(0, MAX_VARIANT_LENGTH);
+  const name = stripEmptyPlaceholder(sections.name.join(" ")).slice(0, MAX_NAME_LENGTH);
+  const variant = stripEmptyPlaceholder(sections.variant.join(" ")).slice(0, MAX_VARIANT_LENGTH);
   const negative = seenNegative
     ? cleanNegativeField(sections.negative.join("\n"))
-    : cleanField(currentNegative);
+    : cleanNegativeField(currentNegative);
   const memory = normalizeMemoryLines(sections.memory, currentName);
 
   return {

@@ -60,6 +60,32 @@ export function withSessionClause(system: string, sentTurns: number): string {
 Earlier messages are previous requests in this session and your answers to them. Work only on the newest message. Use earlier turns only when it refers to them, and never carry characters, tags or settings over from them on your own.`;
 }
 
+/**
+ * Session-continuation clause for Enhance chat (General and H3).
+ * Unlike `withSessionClause`, follow-up turns revise the newest prompt answer
+ * while keeping untouched details intact, and only start fresh when the user
+ * asks for a clearly unrelated new scene.
+ */
+export function withChatSessionClause(
+  system: string,
+  sentTurns: number,
+  hasExisting: boolean,
+  hasLivePrompt = false,
+): string {
+  if (sentTurns <= 0) return system;
+  if (hasExisting) {
+    return `${system}
+
+Earlier messages are previous requests in this session and your answers to them. The user's current prompt given in the newest message below is authoritative and wins over your earlier answers (they may have edited it by hand). Apply their requested change to it, keep untouched details intact, and return the complete prompt.`;
+  }
+  const liveHint = hasLivePrompt
+    ? "If the user refers to or tweaks what is currently in their editor, the live prompt shown in context reflects their real boxes. "
+    : "";
+  return `${system}
+
+Earlier messages are previous requests in this session and your answers to them. When the newest message gives feedback on or asks to change your previous prompt answer, treat your newest prompt answer as the working prompt, keep every detail it does not contradict, and return the complete updated prompt. ${liveHint}When the newest message clearly asks for a different, unrelated scene or video, start fresh and never carry subjects, characters, tags, or settings over from earlier turns.`;
+}
+
 export function imageMarker(count: number, kind: "reference" | "first-frame"): string {
   if (count <= 0) return "";
   if (kind === "first-frame") return "[a first-frame image was attached]";

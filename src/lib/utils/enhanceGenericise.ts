@@ -271,8 +271,8 @@ export function naiGenericiseUserPrompt(input: NaiGenericiseUserInput): string {
     : "";
   const refs = formatReferenceManifest(input.references);
   const contractReminder = input.structuredJson
-    ? "Return the genericised prompt in the JSON output format."
-    : "Return the genericised prompt in the labelled BASE / UC / CHAR output format.";
+    ? 'Return the genericised prompt in the JSON output format. Leave empty fields as "" rather than writing placeholders like "(empty)", "none", or "N/A".'
+    : 'Return the genericised prompt in the labelled BASE / UC / CHAR output format. Never echo "(empty)" or write placeholders like "none" or "N/A" in any field; leave empty fields blank.';
 
   if (input.existing) {
     return `Genericise this NovelAI V5 prompt so any Precise Reference character can be swapped in cleanly. Strip character names, series tags, hair/eyes/body traits, and outfits while keeping scene, pose, expression, camera, lighting, background, style, artists, and Text: intact. ${contractReminder}

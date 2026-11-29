@@ -726,16 +726,6 @@ class GenerationStore {
    */
   naiEnhanceLanguage = $state<NaiLanguageChoice>("auto");
   /**
-   * Send the current prompt, undesired content and character boxes to the V5
-   * enhance, turning it into an edit of what is there.
-   *
-   * Off by default. Blind is the right default because the enhance is asked for
-   * a scene more often than for a revision, and a model that can see the prompt
-   * tends to echo it back with the instruction sanded off. Sticky once ticked,
-   * because someone iterating on one image wants it for the whole session.
-   */
-  naiEnhanceIncludeExisting = $state(false);
-  /**
    * Carry the artist tags in the current prompt through a V5 enhance, so a
    * blind rewrite does not throw away a hand-tuned artist stack. Sticky like
    * the other enhance options.
@@ -3483,8 +3473,6 @@ class GenerationStore {
       this.showNovelaiUsage = saved.showNovelaiUsage;
     if (saved.naiEnhanceLanguage !== undefined)
       this.naiEnhanceLanguage = saved.naiEnhanceLanguage;
-    if (saved.naiEnhanceIncludeExisting !== undefined)
-      this.naiEnhanceIncludeExisting = saved.naiEnhanceIncludeExisting;
     if (saved.naiEnhanceKeepArtists !== undefined)
       this.naiEnhanceKeepArtists = saved.naiEnhanceKeepArtists;
     if (saved.naiEnhanceMinorRule !== undefined)
@@ -3820,7 +3808,6 @@ class GenerationStore {
         novelaiSettings: this.novelaiSettings,
         showNovelaiUsage: this.showNovelaiUsage,
         naiEnhanceLanguage: this.naiEnhanceLanguage,
-        naiEnhanceIncludeExisting: this.naiEnhanceIncludeExisting,
         naiEnhanceKeepArtists: this.naiEnhanceKeepArtists,
         naiEnhanceMinorRule: this.naiEnhanceMinorRule,
         naiEnhanceScaleChoice: this.naiEnhanceScaleChoice,
@@ -4028,7 +4015,6 @@ class GenerationStore {
       novelaiSettings: this.novelaiSettings,
       showNovelaiUsage: this.showNovelaiUsage,
       naiEnhanceLanguage: this.naiEnhanceLanguage,
-      naiEnhanceIncludeExisting: this.naiEnhanceIncludeExisting,
       naiEnhanceKeepArtists: this.naiEnhanceKeepArtists,
       naiEnhanceMinorRule: this.naiEnhanceMinorRule,
       naiEnhanceScaleChoice: this.naiEnhanceScaleChoice,

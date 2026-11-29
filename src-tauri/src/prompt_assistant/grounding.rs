@@ -388,6 +388,22 @@ pub fn max_tokens(mode: GenMode, length: Option<&str>) -> u32 {
     }
 }
 
+/// Token budget for one turn, lifting the floor on multi-turn chat revisions
+/// so follow-up edits of an earlier answer are not truncated.
+pub fn max_tokens_for_turn(
+    mode: GenMode,
+    length: Option<&str>,
+    chat: bool,
+    has_history: bool,
+) -> u32 {
+    let base = max_tokens(mode, length);
+    if chat && has_history {
+        base.max(384)
+    } else {
+        base
+    }
+}
+
 /// The user turn for one request.
 ///
 /// `input` is the prompt (Enhance, Edit) or the description (Compose), and
@@ -454,6 +470,7 @@ const CHARACTER_NOTES_LIMIT: usize = 24_000;
 const CHARACTER_NOTES_LOCAL_LARGE_LIMIT: usize = 8_000;
 const CHARACTER_NOTES_LOCAL_SMALL_LIMIT: usize = 4_000;
 const RECIPES_LIMIT: usize = 6_000;
+const LIVE_PROMPT_LIMIT: usize = 4_000;
 
 /// User-defined Enhance concept recipes appended to the General Enhance system prompt.
 pub fn recipes_block(recipes: &str) -> String {
@@ -463,6 +480,32 @@ pub fn recipes_block(recipes: &str) -> String {
     }
     let capped: String = trimmed.chars().take(RECIPES_LIMIT).collect();
     format!("\n\nACTIVE USER CONCEPT RECIPES (apply as directed):\n{capped}")
+}
+
+/// Passive context showing the non-empty prompt currently sitting in the main
+/// editor when "Include current prompt" is unticked in Enhance chat.
+pub fn live_prompt_block(live_prompt: &str, mode: GenMode, chat: bool, purpose: &str) -> String {
+    if !chat || mode != GenMode::Compose || purpose != "natural_language" {
+        return String::new();
+    }
+    let trimmed = live_prompt.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let capped: String = trimmed.chars().take(LIVE_PROMPT_LIMIT).collect();
+    format!(
+        "\n\nCURRENT PROMPT BOX (loose context only):\n{capped}\n\n\
+This is what is currently in the user's prompt box (they may have typed or hand-edited it \
+outside chat). Treat it as loose context, not an automatic edit target:\n\
+- If the user asks a question or asks for feedback about their current prompt, answer directly \
+from this live prompt.\n\
+- If the user's message clearly refers to, tweaks, or edits an existing prompt (e.g. \"replace \
+the girl with someone else\", \"make it rainy\"), edit from this live prompt (or from your \
+newest unapplied chat answer if they are revising that) and keep untouched details intact.\n\
+- If the user asks for a clearly unrelated new image (e.g. the box describes a boy sitting down \
+and they ask for \"an image of a girl standing up\"), write a fresh prompt from their message \
+alone and do NOT carry subjects, characters, tags, or settings over from this box."
+    )
 }
 
 /// Maximum character-notes length for the active backend and model.
@@ -656,6 +699,119 @@ pub fn join_reply(reply: &str, prompt: &str) -> String {
     }
 }
 
+const EMPTY_SENTINELS: &[&str] = &[
+    "empty",
+    "none",
+    "nil",
+    "null",
+    "n/a",
+    "na",
+    "n.a.",
+    "n.a",
+    "blank",
+    "nothing",
+    "omitted",
+    "omit",
+    "removed",
+    "deleted",
+    "unused",
+    "void",
+    "tbd",
+    "empty string",
+    "none needed",
+    "none required",
+    "none applicable",
+    "not needed",
+    "not required",
+    "not applicable",
+    "no need",
+    "not used",
+    "leave empty",
+    "left empty",
+    "leave blank",
+    "left blank",
+    "leave this field empty",
+    "leave this line out",
+    "leave empty if none",
+    "leave blank if none",
+    "leave blank when none",
+    "leave empty when none",
+    "no uc",
+    "no custom uc",
+    "no undesired content",
+    "no custom undesired content",
+    "no negative",
+    "no negatives",
+    "no negative prompt",
+    "no custom negative",
+    "no custom negatives",
+    "no avoids",
+    "no lettering",
+    "no notes",
+    "no note",
+    "no character",
+    "no characters",
+    "no character boxes",
+    "no canon",
+    "no memory",
+];
+
+/// True when a chat prompt body is an empty-field placeholder (`(empty)`, `N/A`,
+/// `—`, etc.) rather than real prompt text. Mirrors `emptyPlaceholder.ts`.
+pub(crate) fn is_empty_placeholder(raw: &str) -> bool {
+    let pairs: &[(&str, &str)] = &[
+        ("**", "**"),
+        ("__", "__"),
+        ("(", ")"),
+        ("[", "]"),
+        ("<", ">"),
+        ("{", "}"),
+        ("\"", "\""),
+        ("'", "'"),
+        ("\u{201c}", "\u{201d}"),
+        ("\u{2018}", "\u{2019}"),
+        ("`", "`"),
+        ("*", "*"),
+        ("_", "_"),
+    ];
+    let mut s = raw.trim().to_string();
+    for _ in 0..6 {
+        if s.is_empty() {
+            break;
+        }
+        let before = s.clone();
+        s = s.trim_end_matches(['.', ':']).trim().to_string();
+        for (open, close) in pairs {
+            if s.len() >= open.len() + close.len() && s.starts_with(open) && s.ends_with(close) {
+                s = s[open.len()..s.len() - close.len()].trim().to_string();
+                break;
+            }
+        }
+        if s == before {
+            break;
+        }
+    }
+    let s = s.trim_end_matches(['.', ':']).trim();
+    if s.is_empty() {
+        return true;
+    }
+    if s.chars().all(|c| {
+        c.is_whitespace()
+            || matches!(
+                c,
+                '.' | '-' | '*' | '_' | '\u{2022}' | '\u{2013}' | '\u{2014}' | '\u{2015}' | '~'
+            )
+    }) {
+        return true;
+    }
+    let norm = s
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_ascii_lowercase();
+    EMPTY_SENTINELS.contains(&norm.as_str())
+}
+
 /// Turn a raw Enhance/Compose answer into what the frontend receives: the
 /// reply block (chat only), the repaired prompt, then any memory facts.
 ///
@@ -676,7 +832,7 @@ pub fn finish_answer(
     } else {
         (String::new(), raw)
     };
-    if chat && raw.trim().is_empty() {
+    if chat && is_empty_placeholder(&raw) {
         return join_reply(&reply, "");
     }
     let (raw, facts) = if with_notes {
@@ -1720,5 +1876,103 @@ tags: 1girl, red dress, hair bun";
         let oversized = "x".repeat(RECIPES_LIMIT + 500);
         let capped = recipes_block(&oversized);
         assert!(capped.len() < RECIPES_LIMIT + 100);
+    }
+
+    #[test]
+    fn empty_placeholder_strips_sentinels_and_protects_real_tags() {
+        for ph in [
+            "",
+            "  ",
+            "(empty)",
+            "(none)",
+            "N/A",
+            "[empty]",
+            "<none>",
+            "—",
+            "none needed",
+            "no negative prompt",
+            "**(empty)**",
+        ] {
+            assert!(is_empty_placeholder(ph), "expected placeholder: {ph}");
+        }
+        for real in [
+            "unchanged",
+            "same",
+            "empty room",
+            "blank stare",
+            "no humans",
+            "1girl, park",
+        ] {
+            assert!(!is_empty_placeholder(real), "expected real tag: {real}");
+        }
+    }
+
+    #[test]
+    fn finish_answer_drops_placeholder_prompt_in_chat_mode() {
+        assert_eq!(
+            finish_answer(
+                "question",
+                "<reply>Use fewer tags.</reply>\n(empty)".to_string(),
+                GenMode::Compose,
+                PromptStyle::Tags,
+                false,
+                true,
+            ),
+            "<reply>Use fewer tags.</reply>"
+        );
+        assert_eq!(
+            finish_answer(
+                "question",
+                "<reply>Left alone.</reply>\n1girl, empty room".to_string(),
+                GenMode::Compose,
+                PromptStyle::Prose,
+                false,
+                true,
+            ),
+            "<reply>Left alone.</reply>\n1girl, empty room"
+        );
+    }
+
+    #[test]
+    fn live_prompt_block_respects_mode_purpose_and_cap() {
+        assert!(live_prompt_block("1girl", GenMode::Edit, true, "natural_language").is_empty());
+        assert!(live_prompt_block("1girl", GenMode::Compose, false, "natural_language").is_empty());
+        assert!(live_prompt_block("1girl", GenMode::Compose, true, "tag_upsampler").is_empty());
+        assert!(live_prompt_block("   ", GenMode::Compose, true, "natural_language").is_empty());
+
+        let block = live_prompt_block(
+            "1boy, sitting down",
+            GenMode::Compose,
+            true,
+            "natural_language",
+        );
+        assert!(block.contains("CURRENT PROMPT BOX (loose context only):"));
+        assert!(block.contains("1boy, sitting down"));
+        assert!(block.contains("an image of a girl standing up"));
+        assert!(!block.contains('\u{2014}') && !block.contains('\u{2013}'));
+
+        let oversized = "x".repeat(LIVE_PROMPT_LIMIT + 500);
+        let capped = live_prompt_block(&oversized, GenMode::Compose, true, "natural_language");
+        assert!(capped.len() < LIVE_PROMPT_LIMIT + 1000);
+    }
+
+    #[test]
+    fn max_tokens_for_turn_lifts_floor_in_chat_session() {
+        assert_eq!(
+            max_tokens_for_turn(GenMode::Compose, Some("short"), false, true),
+            96
+        );
+        assert_eq!(
+            max_tokens_for_turn(GenMode::Compose, Some("short"), true, false),
+            96
+        );
+        assert_eq!(
+            max_tokens_for_turn(GenMode::Compose, Some("short"), true, true),
+            384
+        );
+        assert_eq!(
+            max_tokens_for_turn(GenMode::Edit, Some("short"), true, false),
+            384
+        );
     }
 }
