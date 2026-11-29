@@ -160,6 +160,7 @@
       : "",
   );
   let headerPrAnchor = $state<HTMLElement | null>(null);
+  const hasLivePrompt = $derived(enhanceChat.hasLivePrompt(flow));
   const sendable = $derived(!enhanceChat.busy && canSend(flow));
   const genericisable = $derived(!enhanceChat.busy && canGenericise(flow));
 
@@ -1104,10 +1105,12 @@
               }}
             />
             {#if !isCharacter}
-              <!-- Off by default, and sticky once ticked: iterating on one image
-                   wants it for the whole conversation. -->
               <label
-                class="ml-1 flex cursor-pointer items-center gap-1.5 text-[10px] text-neutral-300"
+                class="ml-1 flex items-center gap-1.5 text-[10px] {hasLivePrompt
+                  ? enhanceChat.includeExisting
+                    ? 'cursor-pointer text-indigo-200'
+                    : 'cursor-pointer text-neutral-300'
+                  : 'cursor-not-allowed text-neutral-500 opacity-50'}"
                 title={isNai
                   ? locale.t("prompt_assistant.nai_include_existing_tooltip")
                   : locale.t("prompt_assistant.general_include_existing_tooltip")}
@@ -1115,10 +1118,10 @@
                 <input
                   type="checkbox"
                   class="accent-indigo-500"
-                  checked={generation.naiEnhanceIncludeExisting}
+                  disabled={!hasLivePrompt}
+                  checked={hasLivePrompt && enhanceChat.includeExisting}
                   onchange={(e) => {
-                    generation.naiEnhanceIncludeExisting = (e.currentTarget as HTMLInputElement).checked;
-                    generation.saveSettings();
+                    enhanceChat.includeExisting = (e.currentTarget as HTMLInputElement).checked;
                   }}
                 />
                 {locale.t("prompt_assistant.nai_include_existing")}

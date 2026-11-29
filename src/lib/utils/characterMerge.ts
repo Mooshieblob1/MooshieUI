@@ -5,6 +5,7 @@
  */
 
 import { READ_MEMORY_RULE } from "./characterMemory.js";
+import { stripEmptyPlaceholder } from "./emptyPlaceholder.js";
 
 export interface CharacterMergeInput {
   /** Current positive prompt (the base prompt on NovelAI). */
@@ -137,14 +138,19 @@ export function parseCharacterMerge(
 ): CharacterMergeResult | null {
   const obj = jsonObject(text);
   if (!obj) return null;
-  const prompt = str(obj.prompt);
+  const prompt = stripEmptyPlaceholder(str(obj.prompt) ?? "");
   if (!prompt) return null;
-  const character = boxMode ? str(obj.character) : "";
+  const character = boxMode ? stripEmptyPlaceholder(str(obj.character) ?? "") : "";
   if (boxMode && !character) return null;
   return {
     prompt,
-    negative: str(obj.negative) ?? fallbackNegative.trim(),
-    character: character ?? "",
-    characterNegative: boxMode ? (str(obj.character_negative) ?? "") : "",
+    negative:
+      typeof obj.negative === "string"
+        ? stripEmptyPlaceholder(obj.negative)
+        : stripEmptyPlaceholder(fallbackNegative),
+    character,
+    characterNegative: boxMode
+      ? (typeof obj.character_negative === "string" ? stripEmptyPlaceholder(obj.character_negative) : "")
+      : "",
   };
 }

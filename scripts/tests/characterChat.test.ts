@@ -112,4 +112,19 @@ MEMORY:
   assert.equal(jsonParsed.reply, "Trimmed her hair.");
   assert.equal(jsonParsed.proposal?.prompt, "girl, short blonde hair, blue eyes");
   assert.equal(jsonParsed.proposal?.negative, "");
+
+  const placeholderNeg = parseCharacterChatResponse(
+    `<reply>Updated card.</reply>\nVARIANT: N/A\nPROMPT: girl, short hair\nNEGATIVE: no negative prompt`,
+    "Ani",
+    "(none)",
+  );
+  assert.equal(placeholderNeg.proposal?.variant, "");
+  assert.equal(placeholderNeg.proposal?.negative, "");
+
+  const placeholderPrompt = parseCharacterChatResponse(
+    `<reply>Just a reply.</reply>\nPROMPT: (empty)`,
+    "Ani",
+    "",
+  );
+  assert.equal(placeholderPrompt.proposal, null);
 });

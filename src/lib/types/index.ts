@@ -1116,6 +1116,11 @@ export interface PromptAssistantOpts {
   character_notes?: string;
   /** User-defined Enhance concept recipes rendered for the system prompt. */
   recipes?: string;
+  /**
+   * Non-empty live prompt currently sitting in the main editor, passed as loose
+   * context when "Include current prompt" is unticked.
+   */
+  live_prompt?: string;
   /** From the Enhance chat: the answer may start with a `<reply>` block for the user. */
   chat?: boolean;
 }

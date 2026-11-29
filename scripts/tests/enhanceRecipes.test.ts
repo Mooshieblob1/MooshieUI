@@ -492,7 +492,26 @@ test("parseGeneralAdaptedPrompt parses JSON objects and rejects invalid output",
     { positive: "1girl, rim light", negative: "" },
   );
   assert.equal(parseGeneralAdaptedPrompt('{"positive":"   ","negative":"lowres"}'), null);
+  assert.equal(parseGeneralAdaptedPrompt('{"positive":"(empty)","negative":"lowres"}'), null);
+  assert.deepEqual(
+    parseGeneralAdaptedPrompt('{"positive":"1girl, rim light","negative":"N/A"}'),
+    { positive: "1girl, rim light", negative: "" },
+  );
   assert.equal(parseGeneralAdaptedPrompt("not json"), null);
+
+  const draft = parseRecipeDraft(
+    JSON.stringify({
+      name: "Rim Light",
+      intent: "Add rim lighting",
+      include: "backlit, rim light",
+      avoid: "none needed",
+      neverUc: "[empty]",
+      context: "—",
+    }),
+  );
+  assert.equal(draft?.avoid, "");
+  assert.equal(draft?.neverUc, "");
+  assert.equal(draft?.context, "");
 });
 
 test("authoring and refining system prompts include anti-over-negation and real-tag guardrails", () => {

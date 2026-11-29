@@ -1,13 +1,25 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { CHAT_CLAUSE, joinReply, splitReply } from "../../src/lib/utils/enhanceChat.ts";
+import {
+  CHAT_CLAUSE,
+  formatLivePromptForNai,
+  hasLivePromptContent,
+  joinReply,
+  livePromptFingerprint,
+  shouldAutoIncludeCurrent,
+  splitReply,
+} from "../../src/lib/utils/enhanceChat.ts";
 import {
   emptySessions,
   hasAnyTurns,
   MAX_SESSION_TURNS,
   parseStoredTabSessions,
   pruneTabSessions,
+  withChatSessionClause,
 } from "../../src/lib/utils/enhancerSession.ts";
+import { isEmptyPlaceholder, stripEmptyPlaceholder } from "../../src/lib/utils/emptyPlaceholder.ts";
+import { h3LivePromptBlock } from "../../src/lib/utils/h3Prompt.ts";
+import { parseNaiEnvelope, parseNaiResponse } from "../../src/lib/utils/naiParse.ts";
 
 test("a reply before the prompt is split off", () => {
   assert.deepEqual(splitReply("<reply>Made it rainy.</reply>\n1girl, rain, night"), {
@@ -87,4 +99,143 @@ test("pruneTabSessions keeps open parked non-empty tabs and drops closed or acti
   const pruned = pruneTabSessions(parked, ["tab-active", "tab-parked", "tab-empty"], "tab-active");
   assert.deepEqual(Object.keys(pruned), ["tab-parked"]);
   assert.deepEqual(pruned["tab-parked"].enhance, [turn(2)]);
+});
+
+test("live prompt snapshot helpers detect content, fingerprint hand-edits, and omit empty fields", () => {
+  const empty = { base: "  ", uc: "", characters: ["  "], characterUcs: [""] };
+  assert.equal(hasLivePromptContent("nai", empty), false);
+  assert.equal(hasLivePromptContent("general", { ...empty, uc: "lowres", characters: ["girl"] }), false);
+  assert.equal(hasLivePromptContent("character", { ...empty, base: "girl" }), false);
+
+  const naiSnap = { base: "1girl, cafe", uc: "", characters: ["girl, blue hair", "  "], characterUcs: ["", "red eyes"] };
+  assert.equal(hasLivePromptContent("nai", naiSnap), true);
+  const fpA = livePromptFingerprint("nai", naiSnap);
+  assert.equal(shouldAutoIncludeCurrent(null, fpA), false);
+  assert.equal(shouldAutoIncludeCurrent(fpA, fpA), false);
+  assert.equal(shouldAutoIncludeCurrent(fpA, ""), false);
+  assert.equal(
+    shouldAutoIncludeCurrent(
+      fpA,
+      livePromptFingerprint("nai", { ...naiSnap, base: "1girl, rainy cafe" }),
+    ),
+    true,
+  );
+
+  const formatted = formatLivePromptForNai(naiSnap);
+  assert.match(formatted, /BASE:\n1girl, cafe/);
+  assert.match(formatted, /CHAR 1:\ngirl, blue hair/);
+  assert.match(formatted, /CHAR 2 UC:\nred eyes/);
+  assert.equal(formatted.includes("(empty)"), false);
+  assert.equal(formatted.includes("UC:\n\n"), false);
+});
+
+test("withChatSessionClause distinguishes explicit edit vs loose revision and fresh start", () => {
+  assert.equal(withChatSessionClause("SYS", 0, false, true), "SYS");
+  const revision = withChatSessionClause("SYS", 2, false, true);
+  assert.match(revision, /newest prompt answer as the working prompt/);
+  assert.match(revision, /live prompt shown in context reflects their real boxes/);
+  assert.match(revision, /clearly asks for a different, unrelated scene/);
+  assert.equal(/[–—]/.test(revision), false);
+
+  const explicit = withChatSessionClause("SYS", 2, true, false);
+  assert.match(explicit, /authoritative and wins over your earlier answers/);
+});
+
+test("h3LivePromptBlock formats loose context and caps oversized text", () => {
+  assert.equal(h3LivePromptBlock("   "), "");
+  const block = h3LivePromptBlock("A knight sits by a campfire.");
+  assert.match(block, /CURRENT VIDEO PROMPT BOX \(loose context only\):/);
+  assert.match(block, /A knight sits by a campfire\./);
+  assert.match(block, /girl standing up in a rainy street/);
+  const capped = h3LivePromptBlock("x".repeat(5000));
+  assert.equal(capped.includes("x".repeat(4001)), false);
+  assert.ok(capped.length < 5000);
+});
+
+test("emptyPlaceholder catches common LLM placeholders while protecting real prompt tags", () => {
+  for (const placeholder of [
+    "",
+    "   ",
+    "(empty)",
+    "(none)",
+    "none",
+    "N/A",
+    "[empty]",
+    "<none>",
+    "{blank}",
+    "—",
+    "–",
+    "-",
+    "...",
+    "null",
+    "nothing",
+    "none needed",
+    "not applicable",
+    "leave empty",
+    "no custom uc",
+    "no undesired content",
+    "no negative prompt",
+    "**(empty)**",
+    '"N/A."',
+  ]) {
+    assert.equal(isEmptyPlaceholder(placeholder), true, `expected placeholder: ${placeholder}`);
+    assert.equal(stripEmptyPlaceholder(placeholder), "");
+  }
+
+  for (const real of [
+    "unchanged",
+    "same",
+    "keep",
+    "no changes",
+    "empty room",
+    "blank stare",
+    "no humans",
+    "1girl, blue eyes",
+  ]) {
+    assert.equal(isEmptyPlaceholder(real), false, `expected real value: ${real}`);
+    assert.equal(stripEmptyPlaceholder(real), real);
+  }
+});
+
+test("parseNaiResponse and parseNaiEnvelope strip placeholders from base UC, character UCs, and optional fields", () => {
+  const labelled = parseNaiResponse(
+    `BASE:\n1girl, park\n\nUC:\n(empty)\n\nCHAR 1:\ngirl, blue hair\n\nCHAR 1 UC:\nno custom UC\n\nCHAR 2:\n[none]\n\nNOTE:\nN/A`,
+  );
+  assert.equal(labelled.base, "1girl, park");
+  assert.equal(labelled.uc, "");
+  assert.deepEqual(labelled.characters, ["girl, blue hair"]);
+  assert.deepEqual(labelled.characterUcs, [""]);
+  assert.equal(labelled.note, "");
+
+  const emptyBase = parseNaiResponse("BASE:\n(empty)\n\nUC:\n—");
+  assert.equal(emptyBase.base, "");
+  assert.equal(emptyBase.uc, "");
+
+  const keptUnchanged = parseNaiResponse("BASE:\n1girl\n\nUC:\nlowres\n\nCHAR 1:\nunchanged");
+  assert.deepEqual(keptUnchanged.characters, ["unchanged"]);
+
+  const jsonEnv = parseNaiEnvelope(
+    JSON.stringify({
+      base_tags: "1girl, cafe",
+      base_prose: "She reads by the window.",
+      text: "N/A",
+      uc: "(empty)",
+      characters: [
+        { prompt: "girl, glasses", uc: "none needed" },
+        { prompt: "(empty)", uc: "" },
+      ],
+      note: "none",
+      canon: ["(none)", "Canon hair is longer"],
+      memory: ["—"],
+      reply: "Updated.",
+    }),
+    true,
+  );
+  assert.equal(jsonEnv.parsed.base, "1girl, cafe\n\nShe reads by the window.");
+  assert.equal(jsonEnv.parsed.uc, "");
+  assert.deepEqual(jsonEnv.parsed.characters, ["girl, glasses"]);
+  assert.deepEqual(jsonEnv.parsed.characterUcs, [""]);
+  assert.equal(jsonEnv.parsed.note, "");
+  assert.deepEqual(jsonEnv.parsed.canon, ["Canon hair is longer"]);
+  assert.deepEqual(jsonEnv.parsed.memory, []);
 });

@@ -12,6 +12,7 @@ import {
   type MemoryChange,
 } from "./characterMemory.js";
 import { normalizeTag, promptTags } from "./galleryCharacters.js";
+import { stripEmptyPlaceholder } from "./emptyPlaceholder.js";
 
 /** One character as the LLM returned it, before it is saved. */
 export interface ExtractedCharacter {
@@ -406,11 +407,11 @@ export function parseExtractedCharacters(text: string): ExtractedCharacter[] | n
     if (!item || typeof item !== "object") continue;
     const raw = item as Record<string, unknown>;
     if (typeof raw.name !== "string" || typeof raw.prompt !== "string") continue;
-    const name = raw.name.trim().slice(0, MAX_NAME_LENGTH);
-    const prompt = cleanField(raw.prompt);
-    const negative = typeof raw.negative === "string" ? cleanField(raw.negative) : "";
-    const sameAs = typeof raw.same_as === "string" ? raw.same_as.trim().slice(0, MAX_NAME_LENGTH) : "";
-    const variant = typeof raw.variant === "string" ? raw.variant.trim().slice(0, 40) : "";
+    const name = stripEmptyPlaceholder(raw.name).slice(0, MAX_NAME_LENGTH);
+    const prompt = stripEmptyPlaceholder(cleanField(raw.prompt));
+    const negative = typeof raw.negative === "string" ? stripEmptyPlaceholder(cleanField(raw.negative)) : "";
+    const sameAs = typeof raw.same_as === "string" ? stripEmptyPlaceholder(raw.same_as).slice(0, MAX_NAME_LENGTH) : "";
+    const variant = typeof raw.variant === "string" ? stripEmptyPlaceholder(raw.variant).slice(0, 40) : "";
     if (!name || !prompt) continue;
     const key = name.toLowerCase();
     if (seen.has(key)) continue;
@@ -604,9 +605,12 @@ export function parseCharacterUpdate(
   const obj = value as Record<string, unknown>;
   if (obj.found === false) return "missing";
   if (typeof obj.prompt !== "string") return null;
-  const prompt = cleanField(obj.prompt);
+  const prompt = stripEmptyPlaceholder(cleanField(obj.prompt));
   if (!prompt) return null;
-  const negative = typeof obj.negative === "string" ? cleanField(obj.negative) : savedNegative.trim();
+  const negative =
+    typeof obj.negative === "string"
+      ? stripEmptyPlaceholder(cleanField(obj.negative))
+      : stripEmptyPlaceholder(savedNegative);
   if (!memory) return { prompt, negative };
   // A malformed memory list costs the suggestions, not the update.
   return { prompt, negative, memory: memoryChangesFrom(obj.memory, memory) ?? [] };

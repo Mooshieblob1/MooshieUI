@@ -21,7 +21,13 @@ import { NAI_VARIANT_BUDGET } from "../utils/naiPrompt.js";
 import { parseNaiResponse } from "../utils/naiParse.js";
 import type { NaiParsedResponse } from "../utils/naiParse.js";
 import type { EnhancerFlow, SessionTurn } from "../utils/enhancerSession.js";
-import { splitReply } from "../utils/enhanceChat.js";
+import {
+  hasLivePromptContent,
+  livePromptFingerprint,
+  shouldAutoIncludeCurrent,
+  splitReply,
+  type LivePromptSnapshot,
+} from "../utils/enhanceChat.js";
 import { resolveNaiLanguage } from "../utils/naiLanguage.js";
 import {
   findOutfitOverlaps,
@@ -293,6 +299,7 @@ export interface GenericiseRequestOptions {
 export interface ChatRequest {
   text: string;
   references: NaiEnhanceReference[];
+  includeExisting?: boolean;
   genericise?: GenericiseRequestOptions;
 }
 
@@ -358,9 +365,17 @@ export interface ChatExchange {
 
 export type EnhanceLength = "short" | "medium" | "detailed";
 
+type LiveAppliedFingerprints = Record<"nai" | "general" | "h3", string | null>;
+
+function emptyAppliedFingerprints(): LiveAppliedFingerprints {
+  return { nai: null, general: null, h3: null };
+}
+
 interface ParkedTabChat {
   input: string;
   references: NaiEnhanceReference[];
+  includeExisting: boolean;
+  lastAppliedFingerprint: LiveAppliedFingerprints;
   error: { flow: EnhanceFlow; text: string } | null;
   meta: Record<number, ChatAnswerMeta>;
 }
@@ -378,7 +393,21 @@ class EnhanceChatStore {
   /** The flow whose answer is on its way, or null when nothing is running. */
   busyFlow = $state<EnhanceFlow | null>(null);
   /** The message on its way, shown in the conversation until its answer lands. */
-  sending = $state<{ flow: EnhanceFlow; tabId: string | null; characterId?: string | null; text: string; references: NaiEnhanceReference[]; restoreInput?: string } | null>(null);
+  sending = $state<{
+    flow: EnhanceFlow;
+    tabId: string | null;
+    characterId?: string | null;
+    text: string;
+    references: NaiEnhanceReference[];
+    restoreInput?: string;
+    restoreIncludeExisting?: boolean;
+  } | null>(null);
+  /**
+   * One-shot composer toggle: sends the live prompt boxes as an explicit
+   * edit target on the next message, then resets. Auto-ticks when hand-edits
+   * are detected after applying an Enhance answer.
+   */
+  includeExisting = $state(false);
   /** Active saved character ID when `flow === "character"`. */
   targetCharacterId = $state<string | null>(null);
   /** Per-character direct edit conversations (capped and stored locally). */
@@ -422,6 +451,7 @@ class EnhanceChatStore {
 
   private openTabIds = new Set<string>();
   private parked = new Map<string, ParkedTabChat>();
+  private lastAppliedFingerprint: LiveAppliedFingerprints = emptyAppliedFingerprints();
   private snapshot: UndoSnapshot | null = null;
   private undoTimer: ReturnType<typeof setTimeout> | null = null;
   /**
@@ -434,11 +464,28 @@ class EnhanceChatStore {
     return this.busyFlow !== null;
   }
 
+  private livePromptSnapshot(): LivePromptSnapshot {
+    const boxes = generation.novelaiSettings.characters;
+    return {
+      base: generation.positivePrompt ?? "",
+      uc: generation.negativePrompt ?? "",
+      characters: boxes.map((c) => c.prompt ?? ""),
+      characterUcs: boxes.map((c) => c.negative_prompt ?? ""),
+    };
+  }
+
+  /** True when the live generation prompt boxes for `flow` hold any text. */
+  hasLivePrompt(flow: EnhanceFlow = this.flow): boolean {
+    return hasLivePromptContent(flow, this.livePromptSnapshot());
+  }
+
   private getOrCreateParked(tabId: string): ParkedTabChat {
     return (
       this.parked.get(tabId) ?? {
         input: "",
         references: [],
+        includeExisting: false,
+        lastAppliedFingerprint: emptyAppliedFingerprints(),
         error: null,
         meta: {},
       }
@@ -455,12 +502,18 @@ class EnhanceChatStore {
       this.parked.set(this.activeTabId, {
         input: this.input,
         references: this.references,
+        includeExisting: this.includeExisting,
+        lastAppliedFingerprint: { ...this.lastAppliedFingerprint },
         error: this.error,
         meta: this.meta,
       });
       const restored = this.parked.get(activeId);
       this.input = restored?.input ?? "";
       this.references = restored?.references ?? [];
+      this.includeExisting = restored?.includeExisting ?? false;
+      this.lastAppliedFingerprint = restored
+        ? { ...restored.lastAppliedFingerprint }
+        : emptyAppliedFingerprints();
       this.error = restored?.error ?? null;
       this.meta = restored?.meta ?? {};
       this.view = "chat";
@@ -490,6 +543,16 @@ class EnhanceChatStore {
       this.curate = false;
       this.canonPriority = "saved";
       this.useMemory = true;
+    }
+    if (flow !== "character") {
+      const currentFp = livePromptFingerprint(flow, this.livePromptSnapshot());
+      if (currentFp === "") {
+        this.includeExisting = false;
+        this.lastAppliedFingerprint[flow] = null;
+      } else if (shouldAutoIncludeCurrent(this.lastAppliedFingerprint[flow], currentFp)) {
+        this.includeExisting = true;
+        this.lastAppliedFingerprint[flow] = currentFp;
+      }
     }
     this.flow = flow;
     this.view = "chat";
@@ -613,11 +676,12 @@ class EnhanceChatStore {
     tabId: string | null = this.activeTabId,
     characterId: string | null = flow === "character" ? this.targetCharacterId : null,
     restoreInput?: string,
+    restoreIncludeExisting?: boolean,
   ): AbortSignal {
     this.cancelRequest();
     this.request = new AbortController();
     this.busyFlow = flow;
-    this.sending = { flow, tabId, characterId, text, references, restoreInput };
+    this.sending = { flow, tabId, characterId, text, references, restoreInput, restoreIncludeExisting };
     if (tabId && this.activeTabId && tabId !== this.activeTabId) {
       const entry = this.parked.get(tabId);
       if (entry?.error?.flow === flow) this.parked.set(tabId, { ...entry, error: null });
@@ -651,6 +715,7 @@ class EnhanceChatStore {
     ) {
       this.input = sent.restoreInput ?? sent.text;
       this.references = sent.references;
+      if (sent.restoreIncludeExisting) this.includeExisting = true;
     }
   }
 
@@ -724,6 +789,7 @@ class EnhanceChatStore {
       if (!entry.input.trim() && entry.references.length === 0) {
         entry.input = request.text;
         entry.references = request.references;
+        if (request.includeExisting) entry.includeExisting = true;
       }
       this.parked.set(tabId, entry);
       return;
@@ -732,6 +798,7 @@ class EnhanceChatStore {
     if (flow === this.flow && !this.input.trim() && this.references.length === 0) {
       this.input = request.text;
       this.references = request.references;
+      if (request.includeExisting) this.includeExisting = true;
     }
   }
 
@@ -805,6 +872,8 @@ class EnhanceChatStore {
     const gone = new Set(enhancerSessions.turns(sessionFlowOf(flow)).map((t) => t.at));
     enhancerSessions.clear(sessionFlowOf(flow));
     this.meta = Object.fromEntries(Object.entries(this.meta).filter(([at]) => !gone.has(Number(at))));
+    this.lastAppliedFingerprint[flow] = null;
+    this.includeExisting = false;
     if (this.error?.flow === flow) this.error = null;
     if (this.view === "review" || this.view === "memory") this.backToChat();
   }
@@ -1086,6 +1155,8 @@ class EnhanceChatStore {
     generation.positivePrompt = how === "append" && current ? `${current}, ${prompt}` : prompt;
     generation.saveSettings();
     const flow: EnhanceFlow = this.flow === "h3" ? "h3" : "general";
+    this.lastAppliedFingerprint[flow] = livePromptFingerprint(flow, this.livePromptSnapshot());
+    this.includeExisting = false;
     if (flow === "general") {
       const appliedIds = new Set((this.meta[at]?.appliedRecipes ?? []).map((r) => r.id));
       const active = enhanceRecipes.activeRecipes;
@@ -1394,6 +1465,8 @@ class EnhanceChatStore {
     // wrote rather than being overwritten by it.
     if (this.curate) generation.applyNovelAiCurate();
     generation.saveSettings();
+    this.lastAppliedFingerprint.nai = livePromptFingerprint("nai", this.livePromptSnapshot());
+    this.includeExisting = false;
 
     if (generation.isNovelAi && generation.supportsNovelAiPreciseReference && this.snapshot && !p.preserveActiveRefs) {
       const byId = new Map(savedCharacters.characters.map((c) => [c.id, c]));
@@ -1514,6 +1587,9 @@ class EnhanceChatStore {
         restoreDirectorReferences(snap.removedCharacterRefs);
       }
       generation.saveSettings();
+    }
+    if (this.undoFlow !== "character") {
+      this.lastAppliedFingerprint[this.undoFlow] = null;
     }
     this.clearUndo();
   }

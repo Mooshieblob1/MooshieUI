@@ -11,7 +11,6 @@ const TABS_KEY = "generation_tabs";
 const SHARED_KEYS = new Set([
   "showNovelaiUsage",
   "naiEnhanceLanguage",
-  "naiEnhanceIncludeExisting",
   "naiEnhanceKeepArtists",
   "naiEnhanceMinorRule",
   "naiEnhanceScaleChoice",

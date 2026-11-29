@@ -622,7 +622,7 @@ Rewrite it so it satisfies that rule, keeping everything else that was already c
 
 /**
  * The user turn when the current prompt comes along with a requested change,
- * from the Enhance modal's "Edit current prompt". The answer replaces the
+ * from the Enhance modal's "Include current prompt". The answer replaces the
  * prompt outright, so the model is told to return all of it.
  */
 export function h3EditUserPrompt(existing: string, instruction: string): string {
@@ -633,6 +633,25 @@ ${existing.trim()}
 Apply the change below to it and return the whole prompt again in the required format. Keep everything the change does not touch, word for word where the wording still works, and add nothing it did not ask for.
 
 ${instruction.trim()}`;
+}
+
+const H3_LIVE_PROMPT_LIMIT = 4_000;
+
+/**
+ * Passive context block showing what is currently sitting in the user's main
+ * video prompt box when "Include current prompt" is not ticked.
+ */
+export function h3LivePromptBlock(livePrompt: string | null | undefined): string {
+  const trimmed = (livePrompt ?? "").trim();
+  if (!trimmed) return "";
+  const capped = trimmed.slice(0, H3_LIVE_PROMPT_LIMIT);
+  return `CURRENT VIDEO PROMPT BOX (loose context only):
+${capped}
+
+This is what is currently in the user's video prompt box (they may have typed or hand-edited it outside chat). Treat it as loose context, not an automatic edit target:
+- If the user asks a question or asks for feedback about their current prompt, answer directly from this live prompt.
+- If the user's message clearly refers to, tweaks, or edits an existing prompt (e.g. "make the camera slowly push in", "replace the character with someone else"), edit from this live prompt (or from your newest unapplied chat answer if they are revising that) and keep untouched details intact.
+- If the user asks for a clearly unrelated new video (e.g. the box describes a boy sitting down and they ask for "a girl standing up in a rainy street"), write a fresh prompt from their message alone and do NOT carry subjects, characters, settings, or motion over from this box.`;
 }
 
 /**

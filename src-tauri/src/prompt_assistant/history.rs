@@ -146,6 +146,40 @@ characters, tags or settings over from them on your own."
     )
 }
 
+/// Chat-session continuation clause for General Enhance chat. Follow-ups revise
+/// the newest answer (or the authoritative live prompt when `is_explicit_edit`
+/// is true), while clearly unrelated requests start fresh.
+pub fn with_chat_session_clause(
+    system: &str,
+    history: &[ChatMessage],
+    is_explicit_edit: bool,
+    has_live_prompt: bool,
+) -> String {
+    if history.is_empty() {
+        return system.to_string();
+    }
+    if is_explicit_edit {
+        return format!(
+            "{system}\n\nEarlier messages are previous requests in this session and your answers to them. \
+The user's current prompt given in the newest message below is authoritative and wins over your earlier answers \
+(they may have edited it by hand). Apply their requested change to it, keep untouched details intact, \
+and return the complete prompt."
+        );
+    }
+    let live_hint = if has_live_prompt {
+        "If the user refers to or tweaks what is currently in their editor, the live prompt shown in context reflects their real box. "
+    } else {
+        ""
+    };
+    format!(
+        "{system}\n\nEarlier messages are previous requests in this session and your answers to them. \
+When the newest message gives feedback on or asks to change your previous prompt answer, treat your newest prompt \
+answer as the working prompt, keep every detail it does not contradict, and return the complete updated prompt. \
+{live_hint}When the newest message clearly asks for a different, unrelated image, start fresh and never carry \
+subjects, characters, tags, or settings over from earlier turns."
+    )
+}
+
 /// The companions take one text turn, so earlier exchanges are written into it.
 pub fn single_turn_text(history: &[ChatMessage], user: &str) -> String {
     if history.is_empty() {
@@ -276,6 +310,22 @@ mod tests {
         assert!(s.starts_with("sys\n\n"));
         assert!(s.contains("Work only on the newest message"));
         assert!(!s.contains('\u{2014}') && !s.contains('\u{2013}'));
+    }
+
+    #[test]
+    fn chat_session_clause_handles_edit_revision_and_live_prompt() {
+        assert_eq!(with_chat_session_clause("sys", &[], false, true), "sys");
+        let hist = &[user("a"), assistant("b")];
+
+        let explicit = with_chat_session_clause("sys", hist, true, false);
+        assert!(explicit.contains("authoritative and wins over your earlier answers"));
+        assert!(!explicit.contains('\u{2014}') && !explicit.contains('\u{2013}'));
+
+        let rev = with_chat_session_clause("sys", hist, false, true);
+        assert!(rev.contains("treat your newest prompt answer as the working prompt"));
+        assert!(rev.contains("live prompt shown in context"));
+        assert!(rev.contains("different, unrelated image, start fresh"));
+        assert!(!rev.contains('\u{2014}') && !rev.contains('\u{2013}'));
     }
 
     #[test]

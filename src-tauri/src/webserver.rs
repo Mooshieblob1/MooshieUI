@@ -6253,6 +6253,10 @@ async fn dispatch_command(
                 .unwrap_or("")
                 .to_string();
             let recipes = args["opts"]["recipes"].as_str().unwrap_or("").to_string();
+            let live_prompt = args["opts"]["live_prompt"]
+                .as_str()
+                .unwrap_or("")
+                .to_string();
             let chat = args["opts"]["chat"].as_bool().unwrap_or(false);
             let image_data: Option<Vec<String>> = args["imageData"].as_array().map(|a| {
                 a.iter()
@@ -6287,6 +6291,7 @@ async fn dispatch_command(
                                 &labels,
                                 &character_notes,
                                 &recipes,
+                                &live_prompt,
                                 chat,
                                 image_data,
                             ),
@@ -6329,6 +6334,7 @@ async fn dispatch_command(
                         &labels,
                         &character_notes,
                         &recipes,
+                        &live_prompt,
                         chat,
                         image_data,
                     )
@@ -7651,6 +7657,7 @@ pub async fn run_prompt_assistant_headless(
     reference_labels: &[String],
     character_notes: &str,
     recipes: &str,
+    live_prompt: &str,
     chat: bool,
     image_data: Option<Vec<String>>,
 ) -> Result<String, String> {
@@ -7717,19 +7724,33 @@ pub async fn run_prompt_assistant_headless(
     } else {
         String::new()
     };
+    let live_block = grounding::live_prompt_block(live_prompt, mode, chat, &purpose);
+    let has_live = !live_block.is_empty();
     let system = grounding::system_prompt(style, mode, &candidates, include_artists)
         + &grounding::reference_rules(images.len())
         + &notes
         + &grounding::recipes_block(recipes)
+        + &live_block
         + grounding::chat_rules(chat, &purpose);
-    // Mirror the desktop token budget so browser Enhance honors the user's
-    // length pick instead of always generating at the medium default.
-    let max_tokens = grounding::max_tokens(mode, length) + grounding::chat_reply_tokens(chat);
-    let user = grounding::user_turn(mode, input, instruction, &labels);
     let history = crate::prompt_assistant::history::sanitize(
         crate::prompt_assistant::history::for_purpose(&purpose, history),
     );
-    let system = crate::prompt_assistant::history::with_session_clause(&system, &history);
+    let is_chat_nl = chat && purpose == "natural_language";
+    // Mirror the desktop token budget so browser Enhance honors the user's
+    // length pick instead of always generating at the medium default.
+    let max_tokens = grounding::max_tokens_for_turn(mode, length, is_chat_nl, !history.is_empty())
+        + grounding::chat_reply_tokens(chat);
+    let user = grounding::user_turn(mode, input, instruction, &labels);
+    let system = if is_chat_nl {
+        crate::prompt_assistant::history::with_chat_session_clause(
+            &system,
+            &history,
+            mode == grounding::GenMode::Edit,
+            has_live,
+        )
+    } else {
+        crate::prompt_assistant::history::with_session_clause(&system, &history)
+    };
     let raw = chat_any_headless(
         state,
         &system,
