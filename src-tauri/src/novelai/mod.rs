@@ -201,6 +201,19 @@ fn notify_local_pass(sink: &EventSink, prompt_id: &str, status: &str, reason: &s
     );
 }
 
+/// Tell the frontend that the chained NovelAI 2x outpaint upscale fell back
+/// to delivering the already-paid outpainted image untouched.
+fn notify_outpaint_upscale(sink: &EventSink, prompt_id: &str, status: &str, reason: &str) {
+    sink.emit(
+        "novelai:outpaint_upscale",
+        serde_json::json!({
+            "prompt_id": prompt_id,
+            "status": status,
+            "reason": reason,
+        }),
+    );
+}
+
 /// Classify a local-pass error for [`notify_local_pass`].
 ///
 /// ComfyUI rejects a graph that names a file its loaders do not list with
@@ -756,14 +769,51 @@ struct OutpaintPrepared {
     mask_b64: String,
     out_w: u32,
     out_h: u32,
+    composite_w: u32,
+    composite_h: u32,
     req_w: u32,
     req_h: u32,
+    source_crop: Option<(u32, u32, u32, u32)>,
     dilate_blocks: u32,
     feather_px: u32,
 }
 
-/// Build a full-resolution padded RGBA base image plus an 8x8-quantized binary mask
-/// and request PNGs fitted within NovelAI's API resolution ceiling (`1536x2048`).
+fn edge_clamp_pad_rgba(
+    src: &image::RgbaImage,
+    out_w: u32,
+    out_h: u32,
+    offset_x: u32,
+    offset_y: u32,
+) -> image::RgbaImage {
+    let (src_w, src_h) = src.dimensions();
+    let mut padded = image::RgbaImage::from_pixel(out_w, out_h, image::Rgba([128, 128, 128, 255]));
+    for y in 0..out_h {
+        let sy = y.saturating_sub(offset_y).min(src_h.saturating_sub(1));
+        for x in 0..out_w {
+            let sx = x.saturating_sub(offset_x).min(src_w.saturating_sub(1));
+            padded.put_pixel(x, y, *src.get_pixel(sx, sy));
+        }
+    }
+    padded
+}
+
+fn split_snap_margin(extra: u32, pad_near: u32, pad_far: u32) -> u32 {
+    if extra == 0 {
+        return 0;
+    }
+    let total = u64::from(pad_near).saturating_add(u64::from(pad_far));
+    if total == 0 {
+        extra / 2
+    } else {
+        let ratio = (pad_near as f64) / (total as f64);
+        ((f64::from(extra) * ratio).round() as u32).min(extra)
+    }
+}
+
+/// Build a padded RGBA base image plus an 8x8-quantized binary mask and request
+/// PNGs fitted within NovelAI's 3 MP API resolution ceiling (`3,145,728` px)
+/// using a single uniform source scale so the input image is never stretched.
+#[allow(clippy::too_many_arguments)]
 fn build_outpaint_for_novelai(
     bytes: &[u8],
     top: u32,
@@ -771,8 +821,10 @@ fn build_outpaint_for_novelai(
     left: u32,
     right: u32,
     feather: u32,
+    max_resolution: bool,
+    composite_at_request_size: bool,
 ) -> Result<OutpaintPrepared, AppError> {
-    use image::{Luma, RgbaImage};
+    use image::{imageops, Luma, RgbaImage};
     let mut src = image::load_from_memory(bytes)
         .map_err(|e| AppError::Other(format!("could not decode the image: {e}")))?
         .to_rgba8();
@@ -790,71 +842,119 @@ fn build_outpaint_for_novelai(
             "Outpaint canvas {out_w}x{out_h} exceeds maximum supported size ({MAX_OUTPAINT_CANVAS_SIDE}px per side)."
         )));
     }
-    let (req_w, req_h) = infill::fit_infill_dimensions(out_w, out_h);
+    let (req_w, req_h) = if max_resolution {
+        infill::max_resolution_for_aspect(out_w, out_h, infill::MAX_INFILL_PIXELS)
+    } else {
+        infill::fit_infill_dimensions(out_w, out_h)
+    };
 
-    let mut padded = RgbaImage::from_pixel(out_w, out_h, image::Rgba([128, 128, 128, 255]));
-    for y in 0..out_h {
-        let sy = y.saturating_sub(top).min(src_h.saturating_sub(1));
-        for x in 0..out_w {
-            let sx = x.saturating_sub(left).min(src_w.saturating_sub(1));
-            padded.put_pixel(x, y, *src.get_pixel(sx, sy));
-        }
-    }
+    // Scale uniformly by a single scalar so the source image is never distorted
+    // when fitting or snapping onto NovelAI's 64px grid.
+    let scale = (f64::from(req_w) / f64::from(out_w)).min(f64::from(req_h) / f64::from(out_h));
+    let used_w = ((f64::from(out_w) * scale).round() as u32).clamp(1, req_w);
+    let used_h = ((f64::from(out_h) * scale).round() as u32).clamp(1, req_h);
+    let extra_x = req_w.saturating_sub(used_w);
+    let extra_y = req_h.saturating_sub(used_h);
+    let extra_left = split_snap_margin(extra_x, left, right);
+    let extra_top = split_snap_margin(extra_y, top, bottom);
 
-    // Extend the binary mask slightly inward along padded edges when feather > 0
-    // so NovelAI blends across the transition band inside the original border
-    // without leaving smeared edge-clamp pixels in the outpainted area.
+    let placed_w = ((f64::from(src_w) * scale).round() as u32).clamp(1, used_w);
+    let placed_h = ((f64::from(src_h) * scale).round() as u32).clamp(1, used_h);
+    let placed_left_in_used = if left == 0 && right > 0 {
+        0
+    } else if right == 0 && left > 0 {
+        used_w - placed_w
+    } else {
+        ((f64::from(left) * scale).round() as u32).min(used_w - placed_w)
+    };
+    let placed_top_in_used = if top == 0 && bottom > 0 {
+        0
+    } else if bottom == 0 && top > 0 {
+        used_h - placed_h
+    } else {
+        ((f64::from(top) * scale).round() as u32).min(used_h - placed_h)
+    };
+    let placed_left = extra_left + placed_left_in_used;
+    let placed_top = extra_top + placed_top_in_used;
+
+    let placed_src_cow;
+    let placed_src: &RgbaImage = if placed_w != src_w || placed_h != src_h {
+        placed_src_cow = imageops::resize(&src, placed_w, placed_h, imageops::FilterType::Lanczos3);
+        &placed_src_cow
+    } else {
+        &src
+    };
+    let req_padded = edge_clamp_pad_rgba(placed_src, req_w, req_h, placed_left, placed_top);
+
+    let composite_at_req =
+        composite_at_request_size || (max_resolution && (req_w > out_w || req_h > out_h));
+
+    let eff_left = placed_left;
+    let eff_right = req_w.saturating_sub(placed_left.saturating_add(placed_w));
+    let eff_top = placed_top;
+    let eff_bottom = req_h.saturating_sub(placed_top.saturating_add(placed_h));
+
     let overlap_x = if feather > 0 {
-        (feather / 2).min(src_w / 4)
+        ((f64::from(feather) * 0.5 * scale).round() as u32).min(placed_w / 4)
     } else {
         0
     };
     let overlap_y = if feather > 0 {
-        (feather / 2).min(src_h / 4)
+        ((f64::from(feather) * 0.5 * scale).round() as u32).min(placed_h / 4)
     } else {
         0
     };
-    let mut mask = image::GrayImage::new(out_w, out_h);
-    for y in 0..out_h {
-        for x in 0..out_w {
-            let in_left = left > 0 && x < left + overlap_x;
-            let in_right = right > 0 && x >= left + src_w - overlap_x;
-            let in_top = top > 0 && y < top + overlap_y;
-            let in_bottom = bottom > 0 && y >= top + src_h - overlap_y;
+
+    let mask_left = if composite_at_req {
+        eff_left > 0
+    } else {
+        left > 0
+    };
+    let mask_right = if composite_at_req {
+        eff_right > 0
+    } else {
+        right > 0
+    };
+    let mask_top = if composite_at_req {
+        eff_top > 0
+    } else {
+        top > 0
+    };
+    let mask_bottom = if composite_at_req {
+        eff_bottom > 0
+    } else {
+        bottom > 0
+    };
+
+    let mut req_mask = image::GrayImage::new(req_w, req_h);
+    for y in 0..req_h {
+        for x in 0..req_w {
+            let in_left = mask_left && x < placed_left + overlap_x;
+            let in_right = mask_right && x >= placed_left + placed_w - overlap_x;
+            let in_top = mask_top && y < placed_top + overlap_y;
+            let in_bottom = mask_bottom && y >= placed_top + placed_h - overlap_y;
             let val = if in_left || in_right || in_top || in_bottom {
                 255
             } else {
                 0
             };
-            mask.put_pixel(x, y, Luma([val]));
+            req_mask.put_pixel(x, y, Luma([val]));
         }
     }
 
-    let req_rgba_cow;
-    let req_rgba: &RgbaImage = if out_w != req_w || out_h != req_h {
-        req_rgba_cow =
-            image::imageops::resize(&padded, req_w, req_h, image::imageops::FilterType::Lanczos3);
-        &req_rgba_cow
-    } else {
-        &padded
-    };
-    let (low_mask, full_mask) = infill::quantize_mask_to_latent_grid(&mask, req_w, req_h);
-
-    let img_buf = infill::encode_infill_image_png(req_rgba).map_err(AppError::Other)?;
-
+    let (low_mask, full_mask) = infill::quantize_mask_to_latent_grid(&req_mask, req_w, req_h);
+    let img_buf = infill::encode_infill_image_png(&req_padded).map_err(AppError::Other)?;
     let mask_buf = infill::encode_binary_mask_png(&full_mask).map_err(AppError::Other)?;
 
     // Ensure the two-pass box-blur feather radius never pulls composite weight below
     // 1.0 over the edge-clamped padding zone itself, even after bilinear upscaling
-    // back to full outpaint canvas resolution.
+    // back to the composite target resolution.
     let (dilate_blocks, feather_px) = if feather == 0 {
         (0, 0)
     } else {
-        let scale_x = f64::from(req_w) / f64::from(out_w.max(1));
-        let scale_y = f64::from(req_h) / f64::from(out_h.max(1));
         let min_overlap = [
-            (left > 0 || right > 0).then_some((f64::from(overlap_x) * scale_x).floor() as u32),
-            (top > 0 || bottom > 0).then_some((f64::from(overlap_y) * scale_y).floor() as u32),
+            (mask_left || mask_right).then_some(overlap_x),
+            (mask_top || mask_bottom).then_some(overlap_y),
         ]
         .into_iter()
         .flatten()
@@ -864,16 +964,30 @@ fn build_outpaint_for_novelai(
         (1, feather.clamp(2, 16).min(max_safe_r))
     };
 
+    let (padded_rgba, composite_w, composite_h, source_crop) = if composite_at_req {
+        (req_padded, req_w, req_h, None)
+    } else if out_w == req_w && out_h == req_h {
+        (req_padded, out_w, out_h, None)
+    } else {
+        let padded_full = edge_clamp_pad_rgba(&src, out_w, out_h, left, top);
+        let crop_rect =
+            (used_w < req_w || used_h < req_h).then_some((extra_left, extra_top, used_w, used_h));
+        (padded_full, out_w, out_h, crop_rect)
+    };
+
     let engine = base64::engine::general_purpose::STANDARD;
     Ok(OutpaintPrepared {
-        padded_rgba: padded,
+        padded_rgba,
         padded_b64: engine.encode(&img_buf),
         low_mask,
         mask_b64: engine.encode(&mask_buf),
         out_w,
         out_h,
+        composite_w,
+        composite_h,
         req_w,
         req_h,
+        source_crop,
         dilate_blocks,
         feather_px,
     })
@@ -930,9 +1044,26 @@ async fn resolve_upload_images(
         let left = params.outpaint_left;
         let right = params.outpaint_right;
         let feather = params.outpaint_feather;
+        let max_resolution = params
+            .novelai
+            .as_ref()
+            .is_some_and(|n| n.outpaint_max_resolution);
+        let outpaint_upscale = params
+            .novelai
+            .as_ref()
+            .is_some_and(|n| n.outpaint_upscale_2x);
         let preserve_opaque_alpha = !transparency_requested(params);
         let prepared = tokio::task::spawn_blocking(move || {
-            build_outpaint_for_novelai(&bytes, top, bottom, left, right, feather)
+            build_outpaint_for_novelai(
+                &bytes,
+                top,
+                bottom,
+                left,
+                right,
+                feather,
+                max_resolution,
+                outpaint_upscale,
+            )
         })
         .await
         .map_err(|e| AppError::Other(format!("outpaint encoding task failed: {e}")))??;
@@ -943,11 +1074,12 @@ async fn resolve_upload_images(
         target.mask_image = Some(prepared.mask_b64);
         if (prepared.req_w, prepared.req_h) != (prepared.out_w, prepared.out_h) {
             log::info!(
-                "NovelAI outpaint: fitted {}x{} canvas -> {}x{} request",
+                "NovelAI outpaint: fitted {}x{} canvas -> {}x{} request (max_res={})",
                 prepared.out_w,
                 prepared.out_h,
                 prepared.req_w,
-                prepared.req_h
+                prepared.req_h,
+                max_resolution
             );
         }
         let keep_outside = target
@@ -966,8 +1098,8 @@ async fn resolve_upload_images(
                 crop: infill::FocusedCropPlan {
                     x: 0,
                     y: 0,
-                    w: prepared.out_w,
-                    h: prepared.out_h,
+                    w: prepared.composite_w,
+                    h: prepared.composite_h,
                     req_w: prepared.req_w,
                     req_h: prepared.req_h,
                 },
@@ -975,6 +1107,7 @@ async fn resolve_upload_images(
                 dilate_blocks: prepared.dilate_blocks,
                 feather_px: prepared.feather_px,
                 preserve_opaque_alpha,
+                source_crop: prepared.source_crop,
             })
         });
         return Ok((Some(target), composite_plan));
@@ -1076,6 +1209,7 @@ async fn resolve_upload_images(
                             dilate_blocks: infill::DEFAULT_DILATE_BLOCKS,
                             feather_px: infill::DEFAULT_FEATHER_PX,
                             preserve_opaque_alpha,
+                            source_crop: None,
                         })),
                     ))
                 } else {
@@ -1121,6 +1255,7 @@ async fn resolve_upload_images(
                             dilate_blocks: infill::DEFAULT_DILATE_BLOCKS,
                             feather_px: infill::DEFAULT_FEATHER_PX,
                             preserve_opaque_alpha,
+                            source_crop: None,
                         })
                     });
 
@@ -1373,11 +1508,16 @@ async fn run_inner(
         })
         .await?;
 
-    // A NovelAI character or face pass sends more requests, so the account
-    // stays with this job until then. Otherwise NovelAI is done with it, and
-    // the next queued generation can start while this one finishes locally.
+    // A NovelAI character, outpaint-upscale, or face pass sends more requests,
+    // so the account stays with this job until then. Otherwise NovelAI is done
+    // with it, and the next queued generation can start while this one finishes locally.
     let face_pass = novelai_face_pass_requested(params);
-    if !face_pass && char_pr_plan.is_none() {
+    let outpaint_upscale = params.mode == "outpainting"
+        && params
+            .novelai
+            .as_ref()
+            .is_some_and(|n| n.outpaint_upscale_2x);
+    if !face_pass && char_pr_plan.is_none() && !outpaint_upscale {
         client.release();
     }
 
@@ -1399,6 +1539,56 @@ async fn run_inner(
             composited.push(merged);
         }
         images = composited;
+    }
+    if outpaint_upscale {
+        if let [png] = images.as_slice() {
+            if params.save_pre_upscale_image {
+                deliver_image(sink, prompt_id, png).await;
+            }
+            sink.emit(
+                "comfyui:progress",
+                serde_json::json!({
+                    "prompt_id": prompt_id,
+                    "value": 0,
+                    "max": 1,
+                    "node": "NovelAI Upscale",
+                }),
+            );
+            let b64 = base64::engine::general_purpose::STANDARD.encode(png);
+            match client.upscale(&b64).await {
+                Ok(upscaled) if !upscaled.is_empty() => {
+                    images = upscaled
+                        .into_iter()
+                        .map(|up| crate::metadata::copy_png_text_chunks(png, &up).unwrap_or(up))
+                        .collect();
+                }
+                Ok(_) => {
+                    log::warn!(
+                        "NovelAI {prompt_id}: outpaint 2x upscale returned no images; delivering outpainted image"
+                    );
+                    notify_outpaint_upscale(sink, prompt_id, "failed", "run_failed");
+                }
+                Err(err) => {
+                    log::warn!(
+                        "NovelAI {prompt_id}: outpaint 2x upscale failed ({err}); delivering outpainted image"
+                    );
+                    notify_outpaint_upscale(sink, prompt_id, "failed", "run_failed");
+                }
+            }
+        } else {
+            log::warn!(
+                "NovelAI {prompt_id}: outpaint 2x upscale skipped, it runs on single-image generations only ({} returned)",
+                images.len()
+            );
+            notify_outpaint_upscale(sink, prompt_id, "skipped", "batch");
+        }
+        if !face_pass && char_pr_plan.is_none() {
+            client.release();
+        }
+        if state.prompt_queue.is_cancelled(prompt_id) {
+            state.prompt_queue.cleanup_alias(prompt_id);
+            return Ok(RunOutcome::Completed);
+        }
     }
     if let Some(plan) = char_pr_plan {
         if let [png] = images.as_slice() {
@@ -2209,9 +2399,12 @@ mod tests {
         ))
         .write_to(&mut src, ImageFormat::Png)
         .unwrap();
-        let prep = build_outpaint_for_novelai(&src.into_inner(), 0, 0, 128, 128, 32).unwrap();
+        let prep = build_outpaint_for_novelai(&src.into_inner(), 0, 0, 128, 128, 32, false, false)
+            .unwrap();
         assert_eq!((prep.out_w, prep.out_h), (512, 256));
         assert_eq!((prep.req_w, prep.req_h), (512, 256));
+        assert_eq!((prep.composite_w, prep.composite_h), (512, 256));
+        assert!(prep.source_crop.is_none());
         assert_eq!(prep.padded_rgba.dimensions(), (512, 256));
         assert_eq!(prep.low_mask.dimensions(), (64, 32));
         let engine = base64::engine::general_purpose::STANDARD;
@@ -2228,14 +2421,15 @@ mod tests {
 
         // Every pixel inside the newly padded regions keeps composite weight == 1.0
         // so edge-clamped padding never bleeds into outpainted areas.
-        let crop = infill::FocusedCropPlan::full(prep.out_w, prep.out_h);
-        let weights = infill::build_feather_weights(
+        let crop = infill::FocusedCropPlan::full(prep.composite_w, prep.composite_h);
+        let weights = infill::build_feather_weights_with_crop(
             &prep.low_mask,
             (prep.req_w, prep.req_h),
             prep.dilate_blocks,
             prep.feather_px,
             &crop,
-            (prep.out_w, prep.out_h),
+            (prep.composite_w, prep.composite_h),
+            prep.source_crop,
         );
         for y in 0..prep.out_h {
             for x in 0..128 {
@@ -2260,32 +2454,35 @@ mod tests {
         ))
         .write_to(&mut src, ImageFormat::Png)
         .unwrap();
-        let prep = build_outpaint_for_novelai(&src.into_inner(), 0, 0, 256, 256, 40).unwrap();
+        let prep = build_outpaint_for_novelai(&src.into_inner(), 0, 0, 256, 256, 40, false, false)
+            .unwrap();
         assert_eq!((prep.out_w, prep.out_h), (2176, 2432));
-        assert_eq!((prep.req_w, prep.req_h), (1536, 1728));
+        assert_eq!((prep.req_w, prep.req_h), (1664, 1856));
+        assert_eq!((prep.composite_w, prep.composite_h), (2176, 2432));
         assert_eq!(prep.padded_rgba.dimensions(), (2176, 2432));
 
         let engine = base64::engine::general_purpose::STANDARD;
         let padded = image::load_from_memory(&engine.decode(prep.padded_b64).unwrap()).unwrap();
         let mask = image::load_from_memory(&engine.decode(prep.mask_b64).unwrap()).unwrap();
-        assert_eq!(padded.dimensions(), (1536, 1728));
-        assert_eq!(mask.dimensions(), (1536, 1728));
+        assert_eq!(padded.dimensions(), (1664, 1856));
+        assert_eq!(mask.dimensions(), (1664, 1856));
 
         let crop = infill::FocusedCropPlan {
             x: 0,
             y: 0,
-            w: prep.out_w,
-            h: prep.out_h,
+            w: prep.composite_w,
+            h: prep.composite_h,
             req_w: prep.req_w,
             req_h: prep.req_h,
         };
-        let weights = infill::build_feather_weights(
+        let weights = infill::build_feather_weights_with_crop(
             &prep.low_mask,
             (prep.req_w, prep.req_h),
             prep.dilate_blocks,
             prep.feather_px,
             &crop,
-            (prep.out_w, prep.out_h),
+            (prep.composite_w, prep.composite_h),
+            prep.source_crop,
         );
         for y in 0..prep.out_h {
             for x in 0..256 {
@@ -2301,7 +2498,7 @@ mod tests {
 
         let returned =
             RgbaImage::from_pixel(prep.req_w, prep.req_h, image::Rgba([220, 180, 100, 255]));
-        let out = infill::composite_infill_patch(
+        let out = infill::composite_infill_patch_with_crop(
             &prep.padded_rgba,
             &returned,
             &crop,
@@ -2309,10 +2506,112 @@ mod tests {
             prep.dilate_blocks,
             prep.feather_px,
             true,
+            prep.source_crop,
         );
         assert_eq!(out.dimensions(), (2176, 2432));
         assert_eq!(out.get_pixel(100, 1200).0, [220, 180, 100, 255]);
         assert_eq!(out.get_pixel(2050, 1200).0, [220, 180, 100, 255]);
         assert_eq!(out.get_pixel(1088, 1200).0, [20, 40, 60, 255]);
+    }
+
+    #[test]
+    fn novelai_outpaint_max_resolution_preserves_source_aspect_without_distortion() {
+        use image::{DynamicImage, ImageFormat, RgbaImage};
+        // Source 1216x832 extended horizontally to 3440:1440 ratio (1988x832).
+        let src_img = RgbaImage::from_fn(1216, 832, |x, y| {
+            image::Rgba([((x * 13) % 251) as u8, ((y * 17) % 251) as u8, 140, 255])
+        });
+        let mut src_bytes = std::io::Cursor::new(Vec::new());
+        DynamicImage::ImageRgba8(src_img)
+            .write_to(&mut src_bytes, ImageFormat::Png)
+            .unwrap();
+        let prep =
+            build_outpaint_for_novelai(&src_bytes.into_inner(), 0, 0, 386, 386, 40, true, false)
+                .unwrap();
+        assert_eq!((prep.out_w, prep.out_h), (1988, 832));
+        assert_eq!((prep.req_w, prep.req_h), (2688, 1152));
+        assert_eq!((prep.composite_w, prep.composite_h), (2688, 1152));
+        assert!(prep.source_crop.is_none());
+
+        // Find bounding box of mask == 0 in request coordinates: that region holds
+        // the unmasked source core and must match 1216:832 aspect within 0.5%
+        // (scaled uniformly by 2688/1988 = 1.3521 -> placed size 1644x1125).
+        let engine = base64::engine::general_purpose::STANDARD;
+        let mask = image::load_from_memory(&engine.decode(prep.mask_b64).unwrap())
+            .unwrap()
+            .to_luma8();
+        assert_eq!(mask.dimensions(), (2688, 1152));
+        // Top/bottom edge snap margins (placed_top = 13) are masked so no edge clamp
+        // survives inside the 2688x1152 output.
+        assert_eq!(mask.get_pixel(1344, 0).0[0], 255);
+        assert_eq!(mask.get_pixel(1344, 1151).0[0], 255);
+        // Center of source stays unmasked (0).
+        assert_eq!(mask.get_pixel(1344, 576).0[0], 0);
+    }
+
+    #[test]
+    fn novelai_outpaint_upscale_mode_composites_within_3mp_limit() {
+        use image::{DynamicImage, ImageFormat, RgbaImage};
+        let mut src = std::io::Cursor::new(Vec::new());
+        DynamicImage::ImageRgba8(RgbaImage::from_pixel(
+            832,
+            1216,
+            image::Rgba([25, 50, 75, 255]),
+        ))
+        .write_to(&mut src, ImageFormat::Png)
+        .unwrap();
+        // 832 + 1036 + 1037 = 2905 x 1216 -> >3 MP, matches 3440:1440 ratio -> 2688x1152.
+        let prep = build_outpaint_for_novelai(&src.into_inner(), 0, 0, 1036, 1037, 40, true, true)
+            .unwrap();
+        assert_eq!((prep.req_w, prep.req_h), (2688, 1152));
+        assert_eq!((prep.composite_w, prep.composite_h), (2688, 1152));
+        assert!(u64::from(prep.composite_w) * u64::from(prep.composite_h) <= UPSCALE_MAX_PIXELS);
+        assert!(prep.source_crop.is_none());
+    }
+
+    #[test]
+    fn novelai_outpaint_non_64_canvas_preserves_exact_size_and_unpadded_edges() {
+        use image::{DynamicImage, ImageFormat, RgbaImage};
+        let src_img = RgbaImage::from_fn(1000, 1000, |x, y| {
+            image::Rgba([(x % 250) as u8, (y % 250) as u8, 88, 255])
+        });
+        let mut src_bytes = std::io::Cursor::new(Vec::new());
+        DynamicImage::ImageRgba8(src_img.clone())
+            .write_to(&mut src_bytes, ImageFormat::Png)
+            .unwrap();
+        let prep =
+            build_outpaint_for_novelai(&src_bytes.into_inner(), 0, 0, 200, 200, 40, false, false)
+                .unwrap();
+        assert_eq!((prep.out_w, prep.out_h), (1400, 1000));
+        assert_eq!((prep.req_w, prep.req_h), (1408, 1024));
+        assert_eq!((prep.composite_w, prep.composite_h), (1400, 1000));
+        assert!(prep.source_crop.is_some());
+
+        let crop = infill::FocusedCropPlan {
+            x: 0,
+            y: 0,
+            w: prep.composite_w,
+            h: prep.composite_h,
+            req_w: prep.req_w,
+            req_h: prep.req_h,
+        };
+        let returned =
+            RgbaImage::from_pixel(prep.req_w, prep.req_h, image::Rgba([240, 190, 90, 255]));
+        let out = infill::composite_infill_patch_with_crop(
+            &prep.padded_rgba,
+            &returned,
+            &crop,
+            &prep.low_mask,
+            prep.dilate_blocks,
+            prep.feather_px,
+            true,
+            prep.source_crop,
+        );
+        assert_eq!(out.dimensions(), (1400, 1000));
+        // Padded left/right get outpainted color, while untouched center & unpadded top/bottom keep src pixels.
+        assert_eq!(out.get_pixel(50, 500).0, [240, 190, 90, 255]);
+        assert_eq!(out.get_pixel(1350, 500).0, [240, 190, 90, 255]);
+        assert_eq!(out.get_pixel(700, 0), src_img.get_pixel(500, 0));
+        assert_eq!(out.get_pixel(700, 999), src_img.get_pixel(500, 999));
     }
 }

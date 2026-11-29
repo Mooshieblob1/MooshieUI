@@ -159,6 +159,8 @@ pub fn snapshot(params: &GenerationParams) -> Option<GenerationParams> {
         nai.face_detail.custom_prompt.clear();
         nai.multi_char_pr.enabled = false;
         nai.focused_inpainting = false;
+        nai.outpaint_max_resolution = false;
+        nai.outpaint_upscale_2x = false;
         nai.action = "generate".into();
     }
     p.seed = -1;
@@ -911,6 +913,22 @@ mod tests {
         let mut outpaint_run = p.clone();
         outpaint_run.mode = "outpainting".into();
         assert!(snapshot(&outpaint_run).is_none());
+    }
+
+    #[test]
+    fn snapshot_clears_outpaint_workflow_flags() {
+        let mut p = base();
+        p.checkpoint = "nai-diffusion-4-5-full".into();
+        let mut nai = crate::novelai::params::NovelAiParams::default();
+        nai.focused_inpainting = true;
+        nai.outpaint_max_resolution = true;
+        nai.outpaint_upscale_2x = true;
+        p.novelai = Some(nai);
+        let snap = snapshot(&p).expect("txt2img snapshot");
+        let snapped_nai = snap.novelai.expect("novelai params");
+        assert!(!snapped_nai.focused_inpainting);
+        assert!(!snapped_nai.outpaint_max_resolution);
+        assert!(!snapped_nai.outpaint_upscale_2x);
     }
 
     #[test]

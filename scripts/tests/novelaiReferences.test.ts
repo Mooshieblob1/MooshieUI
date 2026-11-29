@@ -9,13 +9,13 @@ import {
   NAI_REF_CHARACTER_STYLE_ANY_OUTFIT,
   NAI_REF_OUTFIT,
   NAI_REF_STYLE,
-  NOVELAI_MAX_LONG_SIDE,
   NOVELAI_MAX_PIXELS,
-  NOVELAI_MAX_SHORT_SIDE,
+  NOVELAI_MAX_SIDE,
   NOVELAI_MODELS,
   effectiveNovelAiModelForAction,
   findNovelAiModel,
   fitNovelAiInfillDimensions,
+  maxNovelAiResolutionForAspect,
   novelAiActiveDirectorReferenceCount,
   novelAiActiveDirectorReferenceSummary,
   novelAiEffortForcedByPreciseReference,
@@ -203,41 +203,55 @@ test("effectiveNovelAiModelForAction narrows V5 Curated to V4.5 capabilities dur
   assert.equal(effectiveNovelAiModelForAction(v5Full, true), v5Full);
 });
 
-test("fitNovelAiInfillDimensions caps oversized outpaint/infill canvases within 1536x2048", () => {
+test("maxNovelAiResolutionForAspect maximizes area under 3 MP without distortion", () => {
+  assert.deepEqual(maxNovelAiResolutionForAspect(3440, 1440), { width: 2688, height: 1152 });
+  assert.deepEqual(maxNovelAiResolutionForAspect(1440, 3440), { width: 1152, height: 2688 });
+  assert.deepEqual(maxNovelAiResolutionForAspect(21, 9), { width: 2688, height: 1152 });
+  assert.deepEqual(maxNovelAiResolutionForAspect(16, 9), { width: 2304, height: 1280 });
+  assert.deepEqual(maxNovelAiResolutionForAspect(9, 16), { width: 1280, height: 2304 });
+  assert.deepEqual(maxNovelAiResolutionForAspect(1, 1), { width: 1728, height: 1728 });
+  assert.deepEqual(maxNovelAiResolutionForAspect(3, 2), { width: 2112, height: 1408 });
+  assert.deepEqual(maxNovelAiResolutionForAspect(4, 3), { width: 2048, height: 1536 });
+  assert.deepEqual(maxNovelAiResolutionForAspect(2176, 2432), { width: 1664, height: 1856 });
+  assert.deepEqual(maxNovelAiResolutionForAspect(32, 9), { width: 3200, height: 896 });
+});
+
+test("fitNovelAiInfillDimensions caps oversized outpaint/infill canvases within 3 MP", () => {
   assert.deepEqual(fitNovelAiInfillDimensions(832, 1216), { width: 832, height: 1216 });
   assert.deepEqual(fitNovelAiInfillDimensions(1024, 1536), { width: 1024, height: 1536 });
   assert.deepEqual(fitNovelAiInfillDimensions(1536, 2048), { width: 1536, height: 2048 });
   assert.deepEqual(fitNovelAiInfillDimensions(2048, 1536), { width: 2048, height: 1536 });
+  assert.deepEqual(fitNovelAiInfillDimensions(2688, 1152), { width: 2688, height: 1152 });
   assert.deepEqual(fitNovelAiInfillDimensions(1920, 1080), { width: 1920, height: 1088 });
   assert.deepEqual(fitNovelAiInfillDimensions(1536, 1536), { width: 1536, height: 1536 });
 
-  assert.deepEqual(fitNovelAiInfillDimensions(2176, 2432), { width: 1536, height: 1728 });
-  assert.deepEqual(fitNovelAiInfillDimensions(1664, 2432), { width: 1408, height: 2048 });
-  assert.deepEqual(fitNovelAiInfillDimensions(2048, 2048), { width: 1536, height: 1536 });
-  assert.deepEqual(fitNovelAiInfillDimensions(1984, 1984), { width: 1536, height: 1536 });
-  assert.deepEqual(fitNovelAiInfillDimensions(2432, 1080), { width: 2048, height: 896 });
-  assert.deepEqual(fitNovelAiInfillDimensions(1024, 2560), { width: 832, height: 2048 });
-  assert.deepEqual(fitNovelAiInfillDimensions(2560, 2048), { width: 1920, height: 1536 });
-  assert.deepEqual(fitNovelAiInfillDimensions(6144, 6144), { width: 1536, height: 1536 });
+  assert.deepEqual(fitNovelAiInfillDimensions(2176, 2432), { width: 1664, height: 1856 });
+  assert.deepEqual(fitNovelAiInfillDimensions(1664, 2432), { width: 1472, height: 2112 });
+  assert.deepEqual(fitNovelAiInfillDimensions(2048, 2048), { width: 1728, height: 1728 });
+  assert.deepEqual(fitNovelAiInfillDimensions(3440, 1440), { width: 2688, height: 1152 });
+  assert.deepEqual(fitNovelAiInfillDimensions(3000, 2000), { width: 2112, height: 1408 });
+  assert.deepEqual(fitNovelAiInfillDimensions(6144, 6144), { width: 1728, height: 1728 });
   assert.deepEqual(fitNovelAiInfillDimensions(0, 0), { width: 64, height: 64 });
 
   for (const [w, h] of [
     [1024, 1024],
     [1536, 2048],
     [2048, 1536],
+    [2688, 1152],
     [2048, 2048],
     [2176, 2432],
     [2432, 2176],
     [3072, 4096],
     [4096, 512],
     [512, 4096],
+    [3440, 1440],
     [6000, 3000],
   ]) {
     const fitted = fitNovelAiInfillDimensions(w, h);
     assert.equal(fitted.width % 64, 0);
     assert.equal(fitted.height % 64, 0);
-    assert.ok(Math.min(fitted.width, fitted.height) <= NOVELAI_MAX_SHORT_SIDE);
-    assert.ok(Math.max(fitted.width, fitted.height) <= NOVELAI_MAX_LONG_SIDE);
+    assert.ok(fitted.width <= NOVELAI_MAX_SIDE);
+    assert.ok(fitted.height <= NOVELAI_MAX_SIDE);
     assert.ok(fitted.width * fitted.height <= NOVELAI_MAX_PIXELS);
   }
 });

@@ -73,6 +73,64 @@ export function computeOutpaintDimensions(
 }
 
 /**
+ * Compute distortion-free pixel padding around `(srcWidth, srcHeight)` so the
+ * extended canvas matches `targetW:targetH`.
+ */
+export function computeOutpaintPaddingForAspect(
+  srcWidth: number,
+  srcHeight: number,
+  targetW: number,
+  targetH: number,
+): { top: number; bottom: number; left: number; right: number } {
+  if (
+    !Number.isFinite(srcWidth) ||
+    !Number.isFinite(srcHeight) ||
+    !Number.isFinite(targetW) ||
+    !Number.isFinite(targetH) ||
+    srcWidth <= 0 ||
+    srcHeight <= 0 ||
+    targetW <= 0 ||
+    targetH <= 0
+  ) {
+    return { top: 0, bottom: 0, left: 0, right: 0 };
+  }
+  const srcW = Math.max(1, Math.round(srcWidth));
+  const srcH = Math.max(1, Math.round(srcHeight));
+  const targetRatio = targetW / targetH;
+  const srcRatio = srcW / srcH;
+
+  const splitEven = (total: number): [number, number] => {
+    const a = clampOutpaintPadding(Math.floor(total / 2));
+    const b = clampOutpaintPadding(total - Math.floor(total / 2));
+    return [a, b];
+  };
+
+  if (targetRatio > srcRatio * 1.005) {
+    const padX = Math.max(2, Math.round(srcH * targetRatio) - srcW);
+    const [left, right] = splitEven(padX);
+    return { top: 0, bottom: 0, left, right };
+  }
+  if (targetRatio < srcRatio / 1.005) {
+    const padY = Math.max(2, Math.round(srcW / targetRatio) - srcH);
+    const [top, bottom] = splitEven(padY);
+    return { top, bottom, left: 0, right: 0 };
+  }
+
+  // Same aspect ratio: grow to explicit target WxH when larger than source,
+  // otherwise expand proportionally around all sides.
+  if (targetW > srcW && targetH > srcH) {
+    const [left, right] = splitEven(Math.round(targetW - srcW));
+    const [top, bottom] = splitEven(Math.round(targetH - srcH));
+    return { top, bottom, left, right };
+  }
+  const addW = srcW >= srcH ? Math.round(256 * targetRatio) : 256;
+  const addH = srcW >= srcH ? 256 : Math.round(256 / targetRatio);
+  const [left, right] = splitEven(Math.max(2, addW));
+  const [top, bottom] = splitEven(Math.max(2, addH));
+  return { top, bottom, left, right };
+}
+
+/**
  * Compute mask intensity (0 = keep original, 255 = outpaint) at canvas pixel (x, y).
  * Mirrors ComfyUI's `ImagePadForOutpaint` mask feathering inward from any padded edge.
  */

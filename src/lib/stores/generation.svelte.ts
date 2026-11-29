@@ -187,7 +187,7 @@ const UNKNOWN_MODEL_METADATA = {
  */
 export type NovelAiSettings = Omit<
   NovelAiParams,
-  "model" | "action" | "local_positive_prompt" | "local_negative_prompt"
+  "model" | "action" | "local_positive_prompt" | "local_negative_prompt" | "outpaint_upscale_2x"
 >;
 
 /** NovelAI's own recommended starting point. Mirrors `novelai/params.rs`. */
@@ -213,6 +213,7 @@ export function createDefaultNovelAiSettings(): NovelAiSettings {
     noise: 0,
     inpaint_strength: 1.0,
     focused_inpainting: false,
+    outpaint_max_resolution: false,
     add_original_image: true,
     vibes: [],
     normalize_reference_strength: false,
@@ -3450,6 +3451,7 @@ class GenerationStore {
             ? Math.min(1, Math.max(0.01, merged.inpaint_strength))
             : 1.0,
         focused_inpainting: merged.focused_inpainting ?? false,
+        outpaint_max_resolution: merged.outpaint_max_resolution ?? false,
         // Same shallow-merge problem one level down: a blob written before
         // a face-detail field existed would leave that field undefined.
         face_detail: {
@@ -4116,6 +4118,7 @@ class GenerationStore {
       characters,
       model: this.checkpoint,
       action,
+      outpaint_upscale_2x: false,
       local_positive_prompt: null,
       local_negative_prompt: null,
     };

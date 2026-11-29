@@ -323,6 +323,10 @@ export interface NovelAiParams {
   inpaint_strength: number;
   /** Crop and upscale around the mask to ~1 MP for small edits, then blend back. */
   focused_inpainting: boolean;
+  /** Outpainting: request NovelAI's max allowed resolution (~3 MP) without distorting source aspect. */
+  outpaint_max_resolution: boolean;
+  /** Outpainting: chain NovelAI 2x `/ai/upscale` in the same job after outpainting completes. */
+  outpaint_upscale_2x: boolean;
   /** Infill: keep the unmasked region pixel-identical to the input. */
   add_original_image: boolean;
   vibes: NovelAiVibe[];

@@ -55,6 +55,9 @@ export interface NovelAiCostInput {
  */
 export const PRECISE_REFERENCE_COST = 5;
 
+/** Cost above which chained NovelAI workflows (such as Outpaint + 2x Upscale) ask for confirmation. */
+export const NOVELAI_HIGH_ANLAS_CONFIRM_THRESHOLD = 70;
+
 /** Per-vibe encode charge on V4 and later. Cached `.naiv4vibe` files are free. */
 export const VIBE_ENCODE_COST = 2;
 

@@ -5,6 +5,7 @@ import {
   clampOutpaintPadding,
   computeOutpaintDimensions,
   computeOutpaintMaskValue,
+  computeOutpaintPaddingForAspect,
   hasOutpaintPadding,
 } from "../../src/lib/utils/outpaintCanvas.ts";
 
@@ -43,5 +44,34 @@ describe("outpaintCanvas helpers", () => {
     // Unpadded top and right edges stay preserved (0)
     assert.equal(computeOutpaintMaskValue(300, 0, geom, pad), 0);
     assert.equal(computeOutpaintMaskValue(geom.width - 1, 200, geom, pad), 0);
+  });
+
+  it("computes distortion-free padding for wider, taller, and matching target aspects", () => {
+    // 1216x832 padded to 3440:1440 ultrawide -> horizontal padding only, exact target ratio.
+    const wide = computeOutpaintPaddingForAspect(1216, 832, 3440, 1440);
+    assert.equal(wide.top, 0);
+    assert.equal(wide.bottom, 0);
+    const wideGeom = computeOutpaintDimensions(1216, 832, { ...wide, feather: 40 });
+    assert.ok(Math.abs(wideGeom.width / wideGeom.height - 3440 / 1440) < 0.01);
+
+    // 1216x832 padded to 9:16 portrait -> vertical padding only, exact target ratio.
+    const tall = computeOutpaintPaddingForAspect(1216, 832, 9, 16);
+    assert.equal(tall.left, 0);
+    assert.equal(tall.right, 0);
+    const tallGeom = computeOutpaintDimensions(1216, 832, { ...tall, feather: 40 });
+    assert.ok(Math.abs(tallGeom.width / tallGeom.height - 9 / 16) < 0.01);
+
+    // Same-ratio chip (1:1 on 1024x1024) expands evenly around all sides without distortion.
+    const sameChip = computeOutpaintPaddingForAspect(1024, 1024, 1, 1);
+    assert.equal(sameChip.left, 128);
+    assert.equal(sameChip.right, 128);
+    assert.equal(sameChip.top, 128);
+    assert.equal(sameChip.bottom, 128);
+
+    // Explicit larger same-ratio target grows to requested size.
+    const largerSame = computeOutpaintPaddingForAspect(1024, 1024, 2048, 2048);
+    const largerGeom = computeOutpaintDimensions(1024, 1024, { ...largerSame, feather: 40 });
+    assert.equal(largerGeom.width, 2048);
+    assert.equal(largerGeom.height, 2048);
   });
 });
