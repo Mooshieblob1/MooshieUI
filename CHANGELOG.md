@@ -1,5 +1,16 @@
 # Changelog
 
+## What's New in v2.4.16
+
+### Prompt Assistant & Enhance Chat
+- **Include current prompt & live prompt visibility**: renamed and repurposed **Edit current prompt** in **Enhance** (**Enhance**, **Enhance for V5**, and **Enhance for H3**) to a per-tab one-shot **Include current prompt** toggle that disables on empty boxes, resets after sending, and automatically re-enables whenever you hand-edit the prompt boxes after applying an answer. Even when unticked, Enhance now sees non-empty live prompt boxes as loose context so direct tweaks apply to the current scene while unrelated requests start fresh, with full multi-turn revision parity across General and H3 flows.
+- **No more placeholder text in prompt boxes**: stripped empty-field LLM placeholders such as `(empty)`, `(none)`, `N/A`, `[empty]`, dashes, and `no custom uc` across NovelAI V5, General Enhance, Character Chat, Character Extract/Merge, and Concept Recipes while protecting real tags like `empty room` and `no humans`.
+
+### Precise Reference
+- **Prune unrelated character Precise References automatically**: applying or replacing a prompt in **Enhance** (or inserting a character into a blank prompt from **Characters**) now removes unrelated saved-character **Precise References** regardless of whether they were auto-attached, toggled via a card's **PR** pill, imported, or backfilled, and stops matching replaced or removed characters in requests like "replace A with B" or "without A". Pure **Style** and unlinked **Outfit** references, **Genericise**, **Isolate outfits**, **Append**, and unticked V5 review boxes stay intact, and **Undo** restores any removed references.
+
+---
+
 ## What's New in v2.4.15
 
 ### Artist Gallery & Deep Links
