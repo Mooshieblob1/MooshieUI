@@ -1,3 +1,10 @@
+## What's New in v2.4.15
+
+### Artist Gallery & Deep Links
+- **One-click `mooshieui://` deep links from Anima Style Gallery**: desktop builds now register the `mooshieui://` URI scheme (with single-instance window focusing) so external links from `https://anima.mooshieblob.com` (`mooshieui://artist?tags=...`) can send single artist tags and weighted Style Mixes straight into your positive prompt. Incoming links are strictly draft-only (never auto-generating or changing settings), automatically format tags and weights for either ComfyUI (`@artist`, `(@artist:1.3)`) or NovelAI (`artist`, `1.3::artist::`), and open the native Replace / Add alongside dialog when artist tags are already in the prompt.
+
+---
+
 ## What's New in v2.4.14
 
 ### Prompt Assistant & Precise Reference

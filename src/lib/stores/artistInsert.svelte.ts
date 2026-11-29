@@ -18,12 +18,15 @@ import {
   filterPromptTags,
   isArtistTagToken,
   splitPromptTags,
+  unwrapWeightedArtistToken,
 } from "../utils/artistTag.js";
 
 export type ArtistInsertPending = {
   tag: string;
+  formattedTokens?: string[];
   existingTags: string[];
   duplicate: boolean;
+  onApplied?: (mode: "add" | "replace") => void;
 };
 
 class ArtistInsertStore {
@@ -54,17 +57,61 @@ class ArtistInsertStore {
    * The `tag` may be provided with or without a leading `@`; whichever sigil
    * the current mode wants is applied on the way in.
    */
-  request(tag: string): void {
+  request(
+    tag: string,
+    options?: { onApplied?: (mode: "add" | "replace") => void },
+  ): "added" | "removed" | "pending" {
     const formatted = generation.formatArtistTag(tag);
     const existingArtistTags = this.existingArtistTags();
-    if (existingArtistTags.some((t) => artistTagBodiesMatch(t, formatted))) {
+    if (
+      existingArtistTags.some((t) =>
+        artistTagBodiesMatch(unwrapWeightedArtistToken(t), formatted),
+      )
+    ) {
       this.remove(formatted);
-      return;
+      return "removed";
     } else if (existingArtistTags.length > 0) {
-      this.pending = { tag: formatted, existingTags: existingArtistTags, duplicate: false };
+      this.pending = {
+        tag: formatted,
+        existingTags: existingArtistTags,
+        duplicate: false,
+        onApplied: options?.onApplied,
+      };
+      return "pending";
     } else {
       this.apply(formatted, "add");
+      options?.onApplied?.("add");
+      return "added";
     }
+  }
+
+  /**
+   * Request insertion of one or more pre-formatted (possibly weighted) artist
+   * tokens into the positive prompt, prompting to replace/add when existing
+   * artist tags are already present.
+   */
+  requestMany(
+    formattedTokens: string[],
+    options?: { onApplied?: (mode: "add" | "replace") => void },
+  ): "added" | "pending" {
+    const cleaned = formattedTokens.map((t) => t.trim()).filter(Boolean);
+    if (cleaned.length === 0) return "added";
+
+    const existingArtistTags = this.existingArtistTags();
+    if (existingArtistTags.length > 0) {
+      this.pending = {
+        tag: cleaned.join(", "),
+        formattedTokens: cleaned,
+        existingTags: existingArtistTags,
+        duplicate: false,
+        onApplied: options?.onApplied,
+      };
+      return "pending";
+    }
+
+    this.applyFormatted(cleaned, "add");
+    options?.onApplied?.("add");
+    return "added";
   }
 
   /**
@@ -78,7 +125,9 @@ class ArtistInsertStore {
     if (!existing) return;
     // Layout-preserving: only the lines holding the tag are rewritten, so a
     // NovelAI `Text:` block or prose line survives the toggle untouched.
-    generation.positivePrompt = filterPromptTags(existing, (t) => artistTagBodiesMatch(t, tag));
+    generation.positivePrompt = filterPromptTags(existing, (t) =>
+      artistTagBodiesMatch(unwrapWeightedArtistToken(t), tag),
+    );
     generation.saveSettings();
     this.pending = null;
   }
@@ -87,18 +136,38 @@ class ArtistInsertStore {
     // Defensive: re-run the mode's formatting in case a caller passes a raw
     // danbooru-style tag rather than going through request().
     const cleaned = generation.formatArtistTag(tag);
+    this.applyFormatted([cleaned], mode);
+  }
+
+  applyFormatted(formattedTokens: string[], mode: "add" | "replace"): void {
+    const joined = formattedTokens.map((t) => t.trim()).filter(Boolean).join(", ");
+    if (!joined) {
+      this.pending = null;
+      return;
+    }
     const existing = generation.positivePrompt.trim();
     let newPrompt: string;
     if (mode === "replace") {
       const drop = new Set(this.existingArtistTags());
       const stripped = filterPromptTags(existing, (s) => drop.has(s));
-      newPrompt = stripped ? `${cleaned}, ${stripped}` : cleaned;
+      newPrompt = stripped ? `${joined}, ${stripped}` : joined;
     } else {
-      newPrompt = existing ? `${cleaned}, ${existing}` : cleaned;
+      newPrompt = existing ? `${joined}, ${existing}` : joined;
     }
     generation.positivePrompt = newPrompt;
     generation.saveSettings();
     this.pending = null;
+  }
+
+  applyPending(mode: "add" | "replace"): void {
+    const current = this.pending;
+    if (!current) return;
+    if (current.formattedTokens) {
+      this.applyFormatted(current.formattedTokens, mode);
+    } else {
+      this.apply(current.tag, mode);
+    }
+    current.onApplied?.(mode);
   }
 
   dismiss(): void {

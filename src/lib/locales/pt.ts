@@ -3400,6 +3400,13 @@ const pt: Record<string, string> = {
   "artist_insert.add_alongside": "Add alongside",
   "artist_insert.replace": "Replace",
 
+  "deep_link.source.anima_gallery": "Galeria de Estilos Anima",
+  "deep_link.toast.added_one": "{tag} adicionado",
+  "deep_link.toast.added_one_from": "{tag} adicionado de {source}",
+  "deep_link.toast.added_many": "{count} artistas adicionados",
+  "deep_link.toast.added_many_from": "{count} artistas adicionados de {source}",
+  "deep_link.toast.removed_one": "{tag} removido do prompt",
+
   "metadata.toast.read_failed": "Falha ao ler metadados da imagem",
   "metadata.toast.no_metadata": "Nenhum metadado encontrado na imagem",
   "metadata.toast.applied_all": "Aplicado {fields} dos metadados da imagem",

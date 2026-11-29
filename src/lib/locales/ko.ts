@@ -3399,6 +3399,13 @@ const ko: Record<string, string> = {
   "artist_insert.add_alongside": "Add alongside",
   "artist_insert.replace": "Replace",
 
+  "deep_link.source.anima_gallery": "Anima 스타일 갤러리",
+  "deep_link.toast.added_one": "{tag} 추가됨",
+  "deep_link.toast.added_one_from": "{source}에서 {tag} 추가됨",
+  "deep_link.toast.added_many": "아티스트 {count}명 추가됨",
+  "deep_link.toast.added_many_from": "{source}에서 아티스트 {count}명 추가됨",
+  "deep_link.toast.removed_one": "프롬프트에서 {tag} 제거됨",
+
   "metadata.toast.read_failed": "이미지 메타데이터를 읽지 못했습니다",
   "metadata.toast.no_metadata": "이미지에서 메타데이터를 찾을 수 없습니다",
   "metadata.toast.applied_all": "이미지 메타데이터에서 {fields} 적용됨",

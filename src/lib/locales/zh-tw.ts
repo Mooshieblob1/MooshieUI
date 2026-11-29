@@ -3399,6 +3399,13 @@ const zhTw: Record<string, string> = {
   "artist_insert.add_alongside": "Add alongside",
   "artist_insert.replace": "Replace",
 
+  "deep_link.source.anima_gallery": "Anima 畫風畫廊",
+  "deep_link.toast.added_one": "已新增 {tag}",
+  "deep_link.toast.added_one_from": "已從 {source} 新增 {tag}",
+  "deep_link.toast.added_many": "已新增 {count} 位畫師",
+  "deep_link.toast.added_many_from": "已從 {source} 新增 {count} 位畫師",
+  "deep_link.toast.removed_one": "已從提示詞中移除 {tag}",
+
   "metadata.toast.read_failed": "無法讀取圖像中繼資料",
   "metadata.toast.no_metadata": "圖像中找不到中繼資料",
   "metadata.toast.applied_all": "已從圖像中繼資料套用 {fields}",

@@ -3440,6 +3440,13 @@ const zh: Record<string, string> = {
   "artist_insert.add_alongside": "Add alongside",
   "artist_insert.replace": "Replace",
 
+  "deep_link.source.anima_gallery": "Anima 画风画廊",
+  "deep_link.toast.added_one": "已添加 {tag}",
+  "deep_link.toast.added_one_from": "已从 {source} 添加 {tag}",
+  "deep_link.toast.added_many": "已添加 {count} 位画师",
+  "deep_link.toast.added_many_from": "已从 {source} 添加 {count} 位画师",
+  "deep_link.toast.removed_one": "已从提示词中移除 {tag}",
+
   "metadata.toast.read_failed": "无法读取图像元数据",
   "metadata.toast.no_metadata": "图像中未找到元数据",
   "metadata.toast.applied_all": "已从图像元数据应用 {fields}",

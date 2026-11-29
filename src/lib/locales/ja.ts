@@ -3424,6 +3424,13 @@ const ja: Record<string, string> = {
   "artist_insert.add_alongside": "Add alongside",
   "artist_insert.replace": "Replace",
 
+  "deep_link.source.anima_gallery": "Anima スタイルギャラリー",
+  "deep_link.toast.added_one": "{tag} を追加しました",
+  "deep_link.toast.added_one_from": "{source} から {tag} を追加しました",
+  "deep_link.toast.added_many": "{count} 人のアーティストを追加しました",
+  "deep_link.toast.added_many_from": "{source} から {count} 人のアーティストを追加しました",
+  "deep_link.toast.removed_one": "プロンプトから {tag} を削除しました",
+
   "metadata.toast.read_failed": "画像メタデータの読み取りに失敗しました",
   "metadata.toast.no_metadata": "画像にメタデータが見つかりません",
   "metadata.toast.applied_all": "画像メタデータから {fields} を適用しました",
