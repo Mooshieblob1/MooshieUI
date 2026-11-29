@@ -94,6 +94,74 @@ export function singleArtistSlug(
   return artist.slug || index.get(artistIndexKey(artist.tag))?.slug || null;
 }
 
+const A1111_WEIGHTED_TOKEN_RE = /^\((.+):\s*(-?(?:\d+(?:\.\d+)?|\.\d+))\)$/;
+const NAI_WEIGHTED_TOKEN_RE = /^(-?(?:\d+(?:\.\d+)?|\.\d+))::(.+?)::$/;
+
+function isEscapedChar(s: string, index: number): boolean {
+  let slashes = 0;
+  for (let j = index - 1; j >= 0 && s[j] === "\\"; j--) slashes++;
+  return slashes % 2 === 1;
+}
+
+/**
+ * True when unescaped `(` and `)` in `s` balance cleanly without dropping
+ * below zero (so `(@a:1.2) (@b:1.3)` is not misread as one weighted group).
+ */
+export function hasBalancedUnescapedParens(s: string): boolean {
+  let depth = 0;
+  for (let i = 0; i < s.length; i++) {
+    const ch = s[i];
+    if ((ch === "(" || ch === ")") && !isEscapedChar(s, i)) {
+      if (ch === "(") depth++;
+      else {
+        depth--;
+        if (depth < 0) return false;
+      }
+    }
+  }
+  return depth === 0;
+}
+
+/**
+ * Split an A1111 `(tag:w)` or NovelAI `w::tag::` token into its trimmed inner
+ * body and optional raw weight string. Unweighted or unbalanced tokens return
+ * `{ body: trimmed, weightRaw: null }`, setting `malformed: true` when weight
+ * delimiters wrapped unbalanced or multi-span text.
+ */
+export function splitWeightedToken(token: string): {
+  body: string;
+  weightRaw: string | null;
+  malformed?: boolean;
+} {
+  const trimmed = token.trim();
+  if (!trimmed) return { body: "", weightRaw: null };
+
+  const a1111 = A1111_WEIGHTED_TOKEN_RE.exec(trimmed);
+  if (a1111) {
+    const inner = a1111[1].trim();
+    if (inner && hasBalancedUnescapedParens(inner)) {
+      return { body: inner, weightRaw: a1111[2] };
+    }
+    return { body: trimmed, weightRaw: null, malformed: true };
+  }
+
+  const nai = NAI_WEIGHTED_TOKEN_RE.exec(trimmed);
+  if (nai) {
+    const inner = nai[2].trim().replace(/(\d),\s*$/, "$1");
+    if (inner && !inner.includes("::")) {
+      return { body: inner, weightRaw: nai[1] };
+    }
+    return { body: trimmed, weightRaw: null, malformed: true };
+  }
+
+  return { body: trimmed, weightRaw: null };
+}
+
+/** Extract the inner tag from a weighted A1111 or NovelAI artist token. */
+export function unwrapWeightedArtistToken(token: string): string {
+  return splitWeightedToken(token).body;
+}
+
 /**
  * Is this prompt token an artist tag?
  *
@@ -110,11 +178,12 @@ export function isArtistTagToken(
   prefix: string,
   index?: ArtistTagIndex | null,
 ): boolean {
+  const core = unwrapWeightedArtistToken(token);
   if (prefix) {
-    return token.startsWith(prefix) && !/^@+preset:/i.test(token);
+    return core.startsWith(prefix) && !/^@+(?:preset:|\[)/i.test(core);
   }
   if (!index || index.size === 0) return false;
-  return index.has(artistIndexKey(token));
+  return index.has(artistIndexKey(core));
 }
 
 /**

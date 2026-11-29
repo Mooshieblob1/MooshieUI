@@ -213,6 +213,11 @@ jobs:
           npx esbuild scripts/tests/externalLink.test.ts --bundle --platform=node --format=esm --outfile="$RUNNER_TEMP/externalLink.test.mjs" --log-level=warning
           node --test "$RUNNER_TEMP/externalLink.test.mjs"
 
+      - name: Deep link parser tests
+        run: |
+          npx esbuild scripts/tests/deepLink.test.ts --bundle --platform=node --format=esm --outfile="$RUNNER_TEMP/deepLink.test.mjs" --log-level=warning
+          node --test "$RUNNER_TEMP/deepLink.test.mjs"
+
       - name: PNG metadata reader tests
         run: |
           npx esbuild scripts/tests/pngMetadata.test.ts --bundle --platform=node --format=esm --outfile="$RUNNER_TEMP/pngMetadata.test.mjs" --log-level=warning

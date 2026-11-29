@@ -2178,6 +2178,12 @@ export async function setUiResting(resting: boolean): Promise<void> {
   await ipcInvoke("set_ui_resting", { resting }).catch(() => {});
 }
 
+/** Drain any deep-link URL captured before the frontend mounted (desktop Tauri only). */
+export async function takePendingDeepLink(): Promise<string | null> {
+  if (!isTauri || isBrowserMode) return null;
+  return ipcInvoke<string | null>("take_pending_deep_link").catch(() => null);
+}
+
 export async function getGpuStats(): Promise<GpuStats[]> {
   if (isTauri) {
     return ipcInvoke("get_gpu_stats");

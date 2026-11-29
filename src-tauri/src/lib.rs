@@ -10,6 +10,8 @@ pub mod comfyui_snapshot;
 pub mod comfyui_version;
 pub mod commands;
 pub mod config;
+#[cfg(any(feature = "desktop", test))]
+pub mod deep_link;
 pub mod eagle;
 pub mod error;
 pub mod gallery_index;
@@ -245,6 +247,7 @@ mod thumbnail_pool {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     use tauri::{Manager, RunEvent};
+    use tauri_plugin_deep_link::DeepLinkExt;
 
     // Enable Rust log output in desktop mode. A ring-buffer logger is used
     // (instead of plain env_logger) so the diagnostics export can include
@@ -269,6 +272,11 @@ pub fn run() {
     let app_state = Arc::new(AppState::new(config));
 
     let app = tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
+            deep_link::focus_main_window(app);
+            deep_link::handle_incoming_urls(app, argv.iter().skip(1));
+        }))
+        .plugin(tauri_plugin_deep_link::init())
         .plugin(tauri_plugin_store::Builder::default().build())
         .plugin(tauri_plugin_shell::init())
         .plugin(tauri_plugin_dialog::init())
@@ -278,6 +286,7 @@ pub fn run() {
         .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_notification::init())
         .manage(app_state)
+        .manage(deep_link::PendingDeepLink::new())
         .setup(move |_app| {
             // Last session's export temp files are dead weight.
             commands::video_export::sweep_export_temp_dir();
@@ -390,6 +399,39 @@ pub fn run() {
                     }
                 }
             }
+
+            #[cfg(any(target_os = "linux", all(debug_assertions, windows)))]
+            {
+                if let Err(e) = _app.deep_link().register_all() {
+                    log::warn!("[deep-link] Failed to register URI schemes: {e}");
+                }
+            }
+
+            {
+                let handle = _app.handle().clone();
+                _app.deep_link().on_open_url(move |event| {
+                    let urls: Vec<String> =
+                        event.urls().into_iter().map(|u| u.to_string()).collect();
+                    deep_link::handle_incoming_urls(&handle, urls);
+                });
+            }
+
+            {
+                let mut cold_urls: Vec<String> = _app
+                    .deep_link()
+                    .get_current()
+                    .ok()
+                    .flatten()
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|u| u.to_string())
+                    .collect();
+                if cold_urls.is_empty() {
+                    cold_urls.extend(std::env::args().skip(1));
+                }
+                deep_link::handle_incoming_urls(_app.handle(), cold_urls);
+            }
+
             Ok(())
         })
         .register_asynchronous_uri_scheme_protocol("thumbnail", |ctx, request, responder| {
@@ -890,6 +932,7 @@ pub fn run() {
             commands::api::civitai_bulk_scan,
             commands::api::civitai_bulk_scan_cancel,
             webview_rest::set_ui_resting,
+            deep_link::take_pending_deep_link,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application");

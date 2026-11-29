@@ -3399,6 +3399,13 @@ const ru: Record<string, string> = {
   "artist_insert.add_alongside": "Add alongside",
   "artist_insert.replace": "Replace",
 
+  "deep_link.source.anima_gallery": "Галерея стилей Anima",
+  "deep_link.toast.added_one": "Добавлено: {tag}",
+  "deep_link.toast.added_one_from": "Добавлено {tag} из {source}",
+  "deep_link.toast.added_many": "Добавлено художников: {count}",
+  "deep_link.toast.added_many_from": "Добавлено художников ({count}) из {source}",
+  "deep_link.toast.removed_one": "Удалено из промпта: {tag}",
+
   "metadata.toast.read_failed": "Не удалось прочитать метаданные изображения",
   "metadata.toast.no_metadata": "В изображении не найдены метаданные",
   "metadata.toast.applied_all": "Применено из метаданных изображения: {fields}",

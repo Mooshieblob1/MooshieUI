@@ -37,7 +37,8 @@
   import { needsKrea2RefusalLora } from "./lib/utils/krea2Encoder.js";
   import { notifyKrea2RefusalLoraMissing } from "./lib/utils/krea2UncensoredSetup.js";
   import { BETA57_SCHEDULER } from "./lib/utils/samplingRecommendation.js";
-  import { uploadImageBytes, getConfig, updateConfig, readImageMetadata, getQueue, recoverPromptOutputs, readTempImage, setUiResting } from "./lib/utils/api.js";
+  import { uploadImageBytes, getConfig, updateConfig, readImageMetadata, getQueue, recoverPromptOutputs, readTempImage, setUiResting, takePendingDeepLink } from "./lib/utils/api.js";
+  import { formatDeepLinkArtistToken, parseArtistDeepLink } from "./lib/utils/deepLink.js";
   import {
     loadOutputImageForGenerationInput,
     uploadOutputImageForGenerationInput,
@@ -1385,9 +1386,70 @@
     currentPage = "generate";
   }
 
-  function applyArtistTag(withAt: string, mode: "add" | "replace") {
-    artistInsert.apply(withAt, mode);
+  function applyArtistPending(mode: "add" | "replace") {
+    artistInsert.applyPending(mode);
     currentPage = "generate";
+  }
+
+  function resolveDeepLinkSourceLabel(source: string | null): string | null {
+    if (!source) return null;
+    if (source.toLowerCase() === "anima-gallery") {
+      return locale.t("deep_link.source.anima_gallery");
+    }
+    return source;
+  }
+
+  function showDeepLinkAddedToast(count: number, singleTag: string | null, source: string | null) {
+    const sourceLabel = resolveDeepLinkSourceLabel(source);
+    if (count === 1 && singleTag) {
+      gallery.showToast(
+        sourceLabel
+          ? locale.t("deep_link.toast.added_one_from", { tag: singleTag, source: sourceLabel })
+          : locale.t("deep_link.toast.added_one", { tag: singleTag }),
+        "success",
+      );
+    } else {
+      gallery.showToast(
+        sourceLabel
+          ? locale.t("deep_link.toast.added_many_from", { count, source: sourceLabel })
+          : locale.t("deep_link.toast.added_many", { count }),
+        "success",
+      );
+    }
+  }
+
+  function handleDeepLinkUrl(rawUrl: string) {
+    const parsed = parseArtistDeepLink(rawUrl);
+    if (!parsed) return;
+
+    currentPage = "generate";
+    if (gallery.lightboxOpen) gallery.closeLightbox();
+
+    if (parsed.tokens.length === 1 && parsed.tokens[0].weight === null) {
+      const formattedSingle = generation.formatArtistTag(parsed.tokens[0].tag);
+      const outcome = artistInsert.request(parsed.tokens[0].tag, {
+        onApplied: () => showDeepLinkAddedToast(1, formattedSingle, parsed.source),
+      });
+      if (outcome === "removed") {
+        gallery.showToast(
+          locale.t("deep_link.toast.removed_one", { tag: formattedSingle }),
+          "info",
+        );
+      }
+      return;
+    }
+
+    const formatted = parsed.tokens.map((tok) =>
+      formatDeepLinkArtistToken(tok, (t) => generation.formatArtistTag(t), generation.isNovelAi),
+    );
+    artistInsert.requestMany(formatted, {
+      onApplied: () =>
+        showDeepLinkAddedToast(
+          formatted.length,
+          formatted.length === 1 ? formatted[0] : null,
+          parsed.source,
+        ),
+    });
   }
   let interrogateResult = $state<InterrogationResult | null>(null);
   let interrogateLoading = $state(false);
@@ -2969,6 +3031,10 @@
     }
   }
 
+  let appDestroyed = false;
+  let deepLinksInitialized = false;
+  let unlistenDeepLink: (() => void) | null = null;
+
   async function initApp() {
     // Block interaction until ComfyUI is reachable. Settings load asynchronously,
     // and a save triggered mid-load would persist in-memory defaults over the
@@ -3010,7 +3076,30 @@
     // Pull the user's shared saved data (one copy for desktop and browser
     // mode, merging this mode's old separate copy in on its first start) once
     // local settings have loaded and the auth token is available.
-    void prefsSync.loadAndApply().then(syncManualSaveModeToConfig);
+    const prefsSyncReady = prefsSync.loadAndApply().then(syncManualSaveModeToConfig);
+
+    // Wait for prefsSync to settle before applying cold-start deep links so
+    // server-synced settings do not overwrite the inserted artist tags.
+    if (isTauri && !isBrowserMode && !deepLinksInitialized) {
+      deepLinksInitialized = true;
+      void prefsSyncReady
+        .finally(async () => {
+          if (appDestroyed) return;
+          const unlisten = await ipcListen("mooshieui:deep-link", (event: any) => {
+            if (typeof event.payload === "string") handleDeepLinkUrl(event.payload);
+          });
+          if (appDestroyed) {
+            unlisten();
+            return;
+          }
+          unlistenDeepLink = unlisten;
+          const pendingUrl = await takePendingDeepLink();
+          if (!appDestroyed && pendingUrl) {
+            handleDeepLinkUrl(pendingUrl);
+          }
+        })
+        .catch((err) => console.warn("[deep-link] Failed to initialize deep-link listener:", err));
+    }
 
     // Prompt assistant: detect hardware + pre-select recommended model at launch.
     promptAssistant.init();
@@ -3890,6 +3979,11 @@
   });
 
   onDestroy(() => {
+    appDestroyed = true;
+    if (unlistenDeepLink) {
+      unlistenDeepLink();
+      unlistenDeepLink = null;
+    }
     if (reconcileIntervalId) clearInterval(reconcileIntervalId);
     if (sseReconnectHandler) window.removeEventListener("mooshie:sse-reconnected", sseReconnectHandler);
     if (modelPreviewActionHandler) {
@@ -5362,14 +5456,14 @@
           <button
             type="button"
             class="rounded-md border border-neutral-700 bg-neutral-800 px-3 py-1.5 text-xs text-neutral-200 transition-colors hover:border-indigo-500"
-            onclick={() => applyArtistTag(artistInsertPending!.tag, 'add')}
+            onclick={() => applyArtistPending('add')}
           >
             {locale.t("artist_insert.add_alongside")}
           </button>
           <button
             type="button"
             class="rounded-md bg-indigo-600 px-3 py-1.5 text-xs font-medium text-white transition-colors hover:bg-indigo-500"
-            onclick={() => applyArtistTag(artistInsertPending!.tag, 'replace')}
+            onclick={() => applyArtistPending('replace')}
           >
             {locale.t("artist_insert.replace")}
           </button>
