@@ -21,6 +21,7 @@
   } from "../../stores/savedCharacters.svelte.js";
   import {
     attachCharacterPreciseReferences,
+    pruneUnrelatedAttachedCharacterReferences,
     removeAttachedCharacterReferences,
   } from "../../utils/characterPreciseRef.js";
   import { effectiveCharacterPreciseReferences } from "../../utils/characterPreciseRefLogic.js";
@@ -203,8 +204,11 @@
    * on models that take one. Vibe Transfer and Precise Reference cannot go
    * together, so active vibes stay intact.
    */
-  async function attachReference(character: SavedCharacter) {
+  async function attachReference(character: SavedCharacter, opts?: { pruneUnrelated?: boolean }) {
     if (!canReference) return;
+    if (opts?.pruneUnrelated) {
+      pruneUnrelatedAttachedCharacterReferences(new Set([character.id]));
+    }
     if (!character.usePreciseReference) {
       void removeAttachedCharacterReferences(character.id, {
         legacySources: [character, ...(character.preciseReferences ?? [])],
@@ -1114,6 +1118,9 @@
 
   function insertPlain(character: SavedCharacter) {
     review = null;
+    const wasBlankPrompt =
+      !generation.positivePrompt.trim() &&
+      !generation.novelaiSettings.characters.some((c) => c.prompt.trim() !== "");
     const result = savedCharacters.insert(character);
     const key =
       result === "duplicate"
@@ -1125,7 +1132,7 @@
       locale.t(key, { name: character.name }),
       result === "duplicate" ? "info" : "success",
     );
-    void attachReference(character);
+    void attachReference(character, { pruneUnrelated: wasBlankPrompt });
   }
 
   /**

@@ -23,8 +23,9 @@ import {
   matchCharacterCardsInText,
   matchDirectorRefCandidate,
   normalizeCharacterReferenceDescription,
+  outputCharacterSlotCapacity,
   patchCharacterDirectorReference,
-  pruneAutoAttachedCharacterReferences,
+  pruneUnrelatedCharacterReferences,
   reconcileCharacterDirectorReferences,
   removeCharacterDirectorReferences,
   resolveDirectorReferenceCharacterTargets,
@@ -338,10 +339,28 @@ test("removeCharacterDirectorReferences removes by character id, refId, and lega
   );
 });
 
-test("patchCharacterDirectorReference and pruneAutoAttachedCharacterReferences keep live state aligned", () => {
-  const manual: DirectorRefEntry = {
-    image: "MANUAL",
+test("patchCharacterDirectorReference and pruneUnrelatedCharacterReferences keep live state aligned", () => {
+  const manualStyle: DirectorRefEntry = {
+    image: "MANUAL_STYLE",
     description: NAI_REF_STYLE,
+    strength: 1,
+    fidelity: 1,
+  };
+  const manualOutfit: DirectorRefEntry = {
+    image: "MANUAL_OUTFIT",
+    description: NAI_REF_OUTFIT,
+    strength: 1,
+    fidelity: 1,
+  };
+  const unlinkedChar: DirectorRefEntry = {
+    image: "UNLINKED_CHAR",
+    description: NAI_REF_CHARACTER,
+    strength: 1,
+    fidelity: 1,
+  };
+  const unlinkedCharStyle: DirectorRefEntry = {
+    image: "UNLINKED_CHAR_STYLE",
+    description: NAI_REF_CHARACTER_STYLE,
     strength: 1,
     fidelity: 1,
   };
@@ -354,6 +373,14 @@ test("patchCharacterDirectorReference and pruneAutoAttachedCharacterReferences k
     source_ref_id: "__card__",
     auto_attached: false,
   };
+  const undefinedAutoCharRef: DirectorRefEntry = {
+    image: "CAROL_RECONCILED",
+    description: NAI_REF_CHARACTER,
+    strength: 1,
+    fidelity: 1,
+    source_character_id: "carol",
+    source_ref_id: "__card__",
+  };
   const autoAlice: DirectorRefEntry = {
     image: "ALICE_AUTO",
     description: NAI_REF_CHARACTER,
@@ -364,7 +391,7 @@ test("patchCharacterDirectorReference and pruneAutoAttachedCharacterReferences k
     auto_attached: true,
   };
 
-  const patched = patchCharacterDirectorReference([manual, autoAlice], "alice", "r1", {
+  const patched = patchCharacterDirectorReference([manualStyle, autoAlice], "alice", "r1", {
     description: NAI_REF_CHARACTER_MAIN_OUTFIT,
     strength: 2.5,
   });
@@ -372,15 +399,40 @@ test("patchCharacterDirectorReference and pruneAutoAttachedCharacterReferences k
   assert.equal(patched.next[1].description, NAI_REF_CHARACTER_MAIN_OUTFIT);
   assert.equal(patched.next[1].strength, 2.5);
 
-  const pruned = pruneAutoAttachedCharacterReferences(
-    [manual, manualCharRef, patched.next[1]],
-    new Set(),
-  );
-  assert.equal(pruned.removed.length, 1);
-  assert.equal(pruned.removed[0].image, "ALICE_AUTO");
+  const refs = [
+    manualStyle,
+    manualOutfit,
+    unlinkedChar,
+    unlinkedCharStyle,
+    manualCharRef,
+    undefinedAutoCharRef,
+    patched.next[1],
+  ];
+
+  // Saved character PRs not in keepCharacterIds are pruned regardless of auto_attached,
+  // while unlinked character refs stay by default.
+  const prunedDefault = pruneUnrelatedCharacterReferences(refs, new Set(["alice"]));
   assert.deepEqual(
-    pruned.next.map((r) => r.image),
-    ["MANUAL", "BOB_MANUAL"],
+    prunedDefault.removed.map((r) => r.image),
+    ["BOB_MANUAL", "CAROL_RECONCILED"],
+  );
+  assert.deepEqual(
+    prunedDefault.next.map((r) => r.image),
+    ["MANUAL_STYLE", "MANUAL_OUTFIT", "UNLINKED_CHAR", "UNLINKED_CHAR_STYLE", "ALICE_AUTO"],
+  );
+
+  // When pruneUnlinkedCharacterRefs is true, unlinked character/character&style entries
+  // are removed too, while pure Style and Outfit unlinked refs still stay.
+  const prunedWithUnlinked = pruneUnrelatedCharacterReferences(refs, new Set(), {
+    pruneUnlinkedCharacterRefs: true,
+  });
+  assert.deepEqual(
+    prunedWithUnlinked.removed.map((r) => r.image),
+    ["UNLINKED_CHAR", "UNLINKED_CHAR_STYLE", "BOB_MANUAL", "CAROL_RECONCILED", "ALICE_AUTO"],
+  );
+  assert.deepEqual(
+    prunedWithUnlinked.next.map((r) => r.image),
+    ["MANUAL_STYLE", "MANUAL_OUTFIT"],
   );
 });
 
@@ -976,4 +1028,156 @@ test("effectiveCharacterPreciseReferences preserves thumbnailGalleryFilename onl
   });
   assert.equal(withoutGallery.length, 1);
   assert.equal("galleryFilename" in withoutGallery[0], false);
+});
+
+test("outputCharacterSlotCapacity and matchCharacterCardsInText handle swaps, removals, no humans, and multi-char scenes", () => {
+  assert.equal(outputCharacterSlotCapacity({ base: "landscape, sunset, no humans" }), 0);
+  assert.equal(outputCharacterSlotCapacity({ base: "1girl, solo, cafe" }), 1);
+  assert.equal(outputCharacterSlotCapacity({ base: "solo, blue sky" }), 1);
+  assert.equal(
+    outputCharacterSlotCapacity({ base: "1girl, 1boy, park", characters: ["a", "b"] }),
+    2,
+  );
+  assert.equal(outputCharacterSlotCapacity({ base: "2girls, street", characters: ["only one box"] }), 2);
+  assert.equal(outputCharacterSlotCapacity({ base: "6+girls, crowd, festival" }), null);
+  assert.equal(outputCharacterSlotCapacity({ base: "a peaceful cafe interior" }), null);
+
+  const cards = [
+    {
+      id: "julie",
+      name: "Julie",
+      prompt: "1girl, blonde hair, green eyes, ribbon",
+      parentId: null,
+    },
+    {
+      id: "julie-swim",
+      name: "Julie (swimsuit)",
+      prompt: "1girl, blonde hair, green eyes, striped bikini",
+      parentId: "julie",
+    },
+    {
+      id: "rin",
+      name: "Rin",
+      prompt: "1girl, short black hair, red scarf, yellow eyes",
+      parentId: null,
+    },
+    {
+      id: "sakura",
+      name: "桜",
+      prompt: "1girl, pink kimono, fox ears",
+      parentId: null,
+    },
+    {
+      id: "alice",
+      name: "Alice Evergreen",
+      prompt: "1girl, silver hair, blue eyes, mage hat, wand",
+      parentId: null,
+    },
+    {
+      id: "bob",
+      name: "Bob",
+      prompt: "1boy, short brown hair, amber eyes, leather jacket",
+      parentId: null,
+    },
+  ];
+
+  // Cross-gender and same-gender replacements drop the removed character.
+  assert.deepEqual(
+    matchCharacterCardsInText(cards, ["replace Alice Evergreen with Bob"], {
+      base: "1boy, street",
+      characters: ["1boy, short brown hair, amber eyes, leather jacket"],
+    }).map((c) => c.id),
+    ["bob"],
+  );
+  assert.deepEqual(
+    matchCharacterCardsInText(cards, ["replace Julie with Rin"], {
+      base: "1girl, cafe",
+      characters: ["1girl, short black hair, yellow eyes"],
+    }).map((c) => c.id),
+    ["rin"],
+  );
+  assert.deepEqual(
+    matchCharacterCardsInText(cards, ["swap Julie out for 桜"], {
+      base: "1girl, shrine",
+      characters: ["1girl, pink kimono, fox ears"],
+    }).map((c) => c.id),
+    ["sakura"],
+  );
+  assert.deepEqual(
+    matchCharacterCardsInText(cards, ["change Julie to Rin"], {
+      base: "1girl, park",
+      characters: ["1girl, short black hair, yellow eyes"],
+    }).map((c) => c.id),
+    ["rin"],
+  );
+  assert.deepEqual(
+    matchCharacterCardsInText(cards, ["change Julie to a generic girl with purple hair"], {
+      base: "1girl, purple hair, street",
+      characters: ["1girl, purple hair, hoodie"],
+    }).map((c) => c.id),
+    [],
+  );
+
+  // Explicit removal phrasing drops the excluded character.
+  for (const req of ["remove Julie", "without Julie", "Rin instead of Julie", "Julie -> Rin"]) {
+    const expected = req === "Rin instead of Julie" || req === "Julie -> Rin" ? ["rin"] : [];
+    assert.deepEqual(
+      matchCharacterCardsInText(cards, [req], {
+        base: "1girl, portrait",
+      }).map((c) => c.id),
+      expected,
+      `failed on request: ${req}`,
+    );
+  }
+
+  // Possessive edit keeps the character, and outfit-change requests match the swimsuit variant.
+  assert.deepEqual(
+    matchCharacterCardsInText(cards, ["replace Julie's dress with a swimsuit"], {
+      base: "1girl, beach",
+      characters: ["1girl, blonde hair, green eyes, striped bikini"],
+    }).map((c) => c.id),
+    ["julie-swim"],
+  );
+  assert.deepEqual(
+    matchCharacterCardsInText(cards, ["change Julie to a swimsuit"], {
+      base: "1girl, beach",
+      characters: ["1girl, blonde hair, green eyes, striped bikini"],
+    }).map((c) => c.id),
+    ["julie-swim"],
+  );
+
+  // Replacing a variant with the base card drops the excluded qualifier.
+  assert.deepEqual(
+    matchCharacterCardsInText(cards, ["replace Julie (swimsuit) with Julie"], {
+      base: "1girl, cafe",
+      characters: ["1girl, blue eyes"],
+    }).map((c) => c.id),
+    ["julie"],
+  );
+
+  // Non-English swap when output slots are already filled by confirmed characters drops stale request mention.
+  assert.deepEqual(
+    matchCharacterCardsInText(cards, ["Julieは消してRinにして"], {
+      base: "1girl, cafe",
+      characters: ["1girl, short black hair, yellow eyes, red scarf"],
+    }).map((c) => c.id),
+    ["rin"],
+  );
+
+  // Scenery / no humans output drops all character matches even if request mentions one.
+  assert.deepEqual(
+    matchCharacterCardsInText(cards, ["Draw Julie in a cafe"], {
+      base: "landscape, sunset, no humans",
+    }).map((c) => c.id),
+    [],
+  );
+
+  // Multi-character prompt with room for a second OC keeps both characters when only one matched tags.
+  assert.deepEqual(
+    matchCharacterCardsInText(cards, ["Draw Julie and Rin together"], {
+      base: "2girls, street",
+      characters: ["1girl, blonde hair, green eyes, ribbon", "1girl, smiling"],
+    }).map((c) => c.id),
+    ["julie", "rin"],
+  );
 });

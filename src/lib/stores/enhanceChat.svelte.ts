@@ -11,12 +11,23 @@ import { stripPromptComments } from "../utils/promptComments.js";
 import { joinPromptBoxes } from "../utils/promptSanitize.js";
 import {
   attachCharacterPreciseReferences,
-  pruneUnselectedAutoCharacterReferences,
+  pruneUnrelatedAttachedCharacterReferences,
+  reconcileUntaggedDirectorReferences,
   removeDirectorReferencesByImages,
   restoreDirectorReferences,
 } from "../utils/characterPreciseRef.js";
-import { effectiveCharacterPreciseReferences } from "../utils/characterPreciseRefLogic.js";
-import { NOVELAI_MAX_DIRECTOR_REFERENCES, naiV5Variant, novelAiMaxCharacters } from "../utils/novelaiModels.js";
+import {
+  effectiveCharacterPreciseReferences,
+  matchCharacterCardsInText,
+  outputCharacterSlotCapacity,
+} from "../utils/characterPreciseRefLogic.js";
+import {
+  NAI_REF_STYLE,
+  NOVELAI_MAX_DIRECTOR_REFERENCES,
+  naiV5Variant,
+  novelAiMaxCharacters,
+  novelAiReferenceBaseType,
+} from "../utils/novelaiModels.js";
 import { NAI_VARIANT_BUDGET } from "../utils/naiPrompt.js";
 import { parseNaiResponse } from "../utils/naiParse.js";
 import type { NaiParsedResponse } from "../utils/naiParse.js";
@@ -1094,17 +1105,91 @@ class EnhanceChatStore {
     }
   }
 
+  private buildKeepCharacterIds(
+    at: number | undefined,
+    attachCards: readonly SavedCharacter[],
+    disabledIds: ReadonlySet<string>,
+    untouchedBoxPrompts: readonly string[],
+  ): Set<string> {
+    const keepIds = new Set(attachCards.map((c) => c.id));
+    const attachIdSet = new Set(keepIds);
+    const byId = new Map(savedCharacters.characters.map((c) => [c.id, c]));
+
+    const addMatchedId = (id: string) => {
+      if (disabledIds.has(id)) return;
+      keepIds.add(id);
+      const card = byId.get(id);
+      if (card?.parentId && !attachIdSet.has(id)) {
+        keepIds.add(card.parentId);
+      }
+    };
+
+    if (at !== undefined) {
+      for (const id of this.meta[at]?.matchedCharacterIds ?? []) {
+        addMatchedId(id);
+      }
+    }
+
+    if (untouchedBoxPrompts.length > 0 && savedCharacters.currentCharacters.length > 0) {
+      const hits = matchCharacterCardsInText(savedCharacters.currentCharacters, [], {
+        base: "",
+        characters: untouchedBoxPrompts,
+      });
+      for (const hit of hits) {
+        addMatchedId(hit.id);
+      }
+    }
+
+    return keepIds;
+  }
+
   private async attachPendingCharacterRefs(
     cards: readonly SavedCharacter[],
     snap: UndoSnapshot,
-    pruneStale: boolean,
+    opts: {
+      pruneStale: boolean;
+      keepIds: ReadonlySet<string>;
+      output?: { base: string; characters?: readonly string[] };
+    },
   ): Promise<void> {
-    const keepIds = new Set(cards.map((c) => c.id));
-    const pruned = pruneStale ? pruneUnselectedAutoCharacterReferences(keepIds) : [];
-    if (pruned.length > 0) {
-      snap.removedCharacterRefs = [...(snap.removedCharacterRefs ?? []), ...pruned];
+    let pruned: NovelAiDirectorReference[] = [];
+    if (opts.pruneStale) {
+      const hasUntaggedNonStyle = generation.novelaiSettings.director_references.some(
+        (r) =>
+          Boolean(r.image) &&
+          !r.source_character_id &&
+          novelAiReferenceBaseType(r.description) !== NAI_REF_STYLE,
+      );
+      if (hasUntaggedNonStyle && savedCharacters.characters.length > 0) {
+        await reconcileUntaggedDirectorReferences(
+          savedCharacters.characters,
+          savedCharacters.currentArchitecture,
+        );
+        if (this.snapshot !== snap) return;
+      }
+      const slotCapacity = opts.output ? outputCharacterSlotCapacity(opts.output) : null;
+      const pruneUnlinkedCharacterRefs =
+        slotCapacity === 0 || (cards.length > 0 && slotCapacity !== null && slotCapacity <= cards.length);
+      pruned = pruneUnrelatedAttachedCharacterReferences(opts.keepIds, {
+        pruneUnlinkedCharacterRefs,
+      });
+      if (pruned.length > 0) {
+        snap.removedCharacterRefs = [...(snap.removedCharacterRefs ?? []), ...pruned];
+      }
     }
-    if (cards.length === 0) return;
+
+    if (cards.length === 0) {
+      if (pruned.length > 0) {
+        gallery.showToast(
+          locale.t("characters.references.toast_removed_unrelated", {
+            count: String(pruned.length),
+          }),
+          "info",
+        );
+      }
+      return;
+    }
+
     const res = await attachCharacterPreciseReferences(cards, {
       requireEnabled: true,
       forceReplaceVibes: false,
@@ -1135,6 +1220,13 @@ class EnhanceChatStore {
       gallery.showToast(
         locale.t("generation.novelai.reference.toast_full", {
           max: String(NOVELAI_MAX_DIRECTOR_REFERENCES),
+        }),
+        "info",
+      );
+    } else if (pruned.length > 0) {
+      gallery.showToast(
+        locale.t("characters.references.toast_removed_unrelated", {
+          count: String(pruned.length),
         }),
         "info",
       );
@@ -1175,7 +1267,12 @@ class EnhanceChatStore {
         const disabled = new Set(this.meta[at]?.disabledCharacterRefIds ?? []);
         const refCards = this.matchedPreciseRefCards(at).filter((c) => !disabled.has(c.id));
         if (refCards.length > 0 || how === "replace") {
-          void this.attachPendingCharacterRefs(refCards, snap, how === "replace");
+          const keepIds = this.buildKeepCharacterIds(at, refCards, disabled, []);
+          void this.attachPendingCharacterRefs(refCards, snap, {
+            pruneStale: how === "replace",
+            keepIds,
+            output: { base: generation.positivePrompt ?? "" },
+          });
         }
       }
     }
@@ -1357,6 +1454,7 @@ class EnhanceChatStore {
       canon: [],
       characterRefIds: [],
       selectedCharacterRefIds: [],
+      preserveActiveRefs: true,
       base: { before: base, after: base, selected: false },
       uc: { before: uc, after: uc, selected: false },
       characters: boxes.map((b, i) => ({
@@ -1469,6 +1567,7 @@ class EnhanceChatStore {
     this.includeExisting = false;
 
     if (generation.isNovelAi && generation.supportsNovelAiPreciseReference && this.snapshot && !p.preserveActiveRefs) {
+      const promptChanged = p.base.selected || p.characters.some((c) => c.selected);
       const byId = new Map(savedCharacters.characters.map((c) => [c.id, c]));
       const cards = p.selectedCharacterRefIds
         .map((id) => byId.get(id))
@@ -1480,7 +1579,26 @@ class EnhanceChatStore {
                 effectiveCharacterPreciseReferences(c).length > 0,
             ),
         );
-      void this.attachPendingCharacterRefs(cards, this.snapshot, true);
+      if (cards.length > 0 || promptChanged) {
+        const disabled = new Set(
+          p.characterRefIds.filter((id) => !p.selectedCharacterRefIds.includes(id)),
+        );
+        const untouchedBoxPrompts = p.characters
+          .filter((row) => !row.selected && row.before.trim() !== "")
+          .map((row) => row.before);
+        const keepIds = this.buildKeepCharacterIds(p.answerAt, cards, disabled, untouchedBoxPrompts);
+        const output = {
+          base: generation.positivePrompt ?? "",
+          characters: generation.novelaiSettings.characters
+            .filter((c) => c.enabled !== false && c.prompt.trim() !== "")
+            .map((c) => c.prompt),
+        };
+        void this.attachPendingCharacterRefs(cards, this.snapshot, {
+          pruneStale: promptChanged,
+          keepIds,
+          output,
+        });
+      }
     }
 
     if (p.answerAt !== undefined && p.base.selected && p.uc.selected && p.characters.every((c) => c.selected)) {
