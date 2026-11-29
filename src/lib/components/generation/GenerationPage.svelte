@@ -566,11 +566,15 @@
   // the one exception, because the mask canvas has to be the image's size.
   function applyImageGeometry(width: number, height: number) {
     imageAspect = { w: width, h: height };
-    if (generation.mode !== "inpainting") return;
+    if (generation.mode !== "inpainting" && generation.mode !== "outpainting") return;
     generation.width = width;
     generation.height = height;
 
-    if (canvas.isCanvasMode && (canvas.canvasWidth !== width || canvas.canvasHeight !== height)) {
+    if (
+      generation.mode === "inpainting" &&
+      canvas.isCanvasMode &&
+      (canvas.canvasWidth !== width || canvas.canvasHeight !== height)
+    ) {
       canvas.initCanvas(width, height);
     }
   }

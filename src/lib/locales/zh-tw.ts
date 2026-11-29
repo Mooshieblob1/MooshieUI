@@ -5709,6 +5709,8 @@ const zhTw: Record<string, string> = {
   "generation.outpaint.preset_vertical": "上下",
   "generation.outpaint.preset_all": "四邊 +256",
   "generation.outpaint.preset_reset": "重設",
+  "generation.outpaint.novelai_request_size": "NAI: {width}×{height}",
+  "generation.outpaint.novelai_request_size_tip": "NovelAI 將請求解析度限制在 1536×2048（64 的倍數）以內。MooshieUI 會在此上限內調整擴圖請求，並在保留遮罩外區域時將結果混合回完整畫布。",
   "generation.error_no_outpaint_padding": "請至少將一個方向的擴展像素設為大於 0 px。",
   "generation.toast.loaded_outpaint": "已載入圖片用於擴圖",
   "generation.ctx.outpaint": "擴圖",

@@ -5735,6 +5735,8 @@ const fr: Record<string, string> = {
   "generation.outpaint.preset_vertical": "Haut/Bas",
   "generation.outpaint.preset_all": "Tout +256",
   "generation.outpaint.preset_reset": "Réinitialiser",
+  "generation.outpaint.novelai_request_size": "NAI : {width}×{height}",
+  "generation.outpaint.novelai_request_size_tip": "NovelAI limite les requêtes à 1536×2048 (multiples de 64). MooshieUI ajuste la requête d'outpaint dans cette limite et réapplique le résultat sur le canevas complet lorsque la zone hors du masque est conservée.",
   "generation.error_no_outpaint_padding": "Définissez au moins un côté d'extension supérieur à 0 px.",
   "generation.toast.loaded_outpaint": "Image chargée pour l'outpainting",
   "generation.ctx.outpaint": "Outpaint",

@@ -31,6 +31,11 @@ pub const LATENT_BLOCK: u32 = 8;
 /// NovelAI canvas dimension step (must be multiples of 64).
 pub const DIMENSION_STEP: u32 = 64;
 
+/// NovelAI API hard ceiling on generation/infill dimensions (`1536x2048` or `2048x1536`).
+pub const MAX_INFILL_SHORT_SIDE: u32 = 1536;
+pub const MAX_INFILL_LONG_SIDE: u32 = 2048;
+pub const MAX_INFILL_PIXELS: u64 = (MAX_INFILL_SHORT_SIDE as u64) * (MAX_INFILL_LONG_SIDE as u64);
+
 /// Target pixel budget for Focused Inpainting (matches the 1 MP Opus free window).
 pub const FOCUSED_TARGET_PIXELS: u64 = 1_048_576;
 
@@ -222,6 +227,32 @@ fn snap_down_64(px: u32) -> u32 {
     (px / DIMENSION_STEP).max(1) * DIMENSION_STEP
 }
 
+fn snap_nearest_64(px: u32) -> u32 {
+    let snapped = (px.saturating_add(DIMENSION_STEP / 2) / DIMENSION_STEP) * DIMENSION_STEP;
+    snapped.max(DIMENSION_STEP)
+}
+
+/// Fit a canvas size into NovelAI's API ceiling (`1536x2048` / `2048x1536`,
+/// multiples of 64) while preserving aspect ratio.
+pub fn fit_infill_dimensions(width: u32, height: u32) -> (u32, u32) {
+    let w = width.max(1);
+    let h = height.max(1);
+    let (max_w, max_h) = if w >= h {
+        (MAX_INFILL_LONG_SIDE, MAX_INFILL_SHORT_SIDE)
+    } else {
+        (MAX_INFILL_SHORT_SIDE, MAX_INFILL_LONG_SIDE)
+    };
+    let snapped_w = snap_nearest_64(w);
+    let snapped_h = snap_nearest_64(h);
+    if snapped_w <= max_w && snapped_h <= max_h {
+        return (snapped_w, snapped_h);
+    }
+    let scale = (f64::from(max_w) / f64::from(w)).min(f64::from(max_h) / f64::from(h));
+    let rw = snap_nearest_64((f64::from(w) * scale).round() as u32).clamp(DIMENSION_STEP, max_w);
+    let rh = snap_nearest_64((f64::from(h) * scale).round() as u32).clamp(DIMENSION_STEP, max_h);
+    (rw, rh)
+}
+
 /// Compute a padded crop rectangle around the mask bounding box and a 64-px-snapped
 /// request resolution inside the 1 MP Opus free window.
 ///
@@ -279,6 +310,8 @@ pub fn plan_focused_crop(mask_luma: &GrayImage, img_w: u32, img_h: u32) -> Optio
         && crop_h * 4 >= img_h * 3
         && img_w.is_multiple_of(DIMENSION_STEP)
         && img_h.is_multiple_of(DIMENSION_STEP)
+        && img_w.max(img_h) <= MAX_INFILL_LONG_SIDE
+        && img_w.min(img_h) <= MAX_INFILL_SHORT_SIDE
         && u64::from(img_w) * u64::from(img_h) <= FOCUSED_TARGET_PIXELS
     {
         return Some(FocusedCropPlan::full(img_w, img_h));
@@ -291,13 +324,20 @@ pub fn plan_focused_crop(mask_luma: &GrayImage, img_w: u32, img_h: u32) -> Optio
         && crop_h == img_h
         && crop_w.is_multiple_of(DIMENSION_STEP)
         && crop_h.is_multiple_of(DIMENSION_STEP)
+        && crop_w.max(crop_h) <= MAX_INFILL_LONG_SIDE
+        && crop_w.min(crop_h) <= MAX_INFILL_SHORT_SIDE
         && ((FOCUSED_TARGET_PIXELS * 85) / 100..=FOCUSED_TARGET_PIXELS).contains(&crop_area)
     {
         (crop_w, crop_h)
     } else {
         let scale = (FOCUSED_TARGET_PIXELS as f64 / crop_area.max(1) as f64).sqrt();
-        let mut rw = snap_down_64((f64::from(crop_w) * scale).round() as u32);
-        let mut rh = snap_down_64((f64::from(crop_h) * scale).round() as u32);
+        let (max_rw, max_rh) = if crop_w >= crop_h {
+            (MAX_INFILL_LONG_SIDE, MAX_INFILL_SHORT_SIDE)
+        } else {
+            (MAX_INFILL_SHORT_SIDE, MAX_INFILL_LONG_SIDE)
+        };
+        let mut rw = snap_down_64((f64::from(crop_w) * scale).round() as u32).min(max_rw);
+        let mut rh = snap_down_64((f64::from(crop_h) * scale).round() as u32).min(max_rh);
         while u64::from(rw) * u64::from(rh) > FOCUSED_TARGET_PIXELS
             && (rw > DIMENSION_STEP || rh > DIMENSION_STEP)
         {
@@ -385,30 +425,66 @@ fn box_blur_f32(input: &[f32], width: usize, height: usize, radius: usize) -> Ve
     for y in 0..height {
         let row = &input[y * width..(y + 1) * width];
         let mut sum = 0.0_f32;
+        let mut nonzero = 0usize;
         for d in -(radius as isize)..=(radius as isize) {
             let idx = d.clamp(0, width as isize - 1) as usize;
-            sum += row[idx];
+            let v = row[idx];
+            sum += v;
+            if v != 0.0 {
+                nonzero += 1;
+            }
         }
         for x in 0..width {
-            horiz[y * width + x] = sum / window;
+            if nonzero == 0 {
+                horiz[y * width + x] = 0.0;
+                sum = 0.0;
+            } else {
+                horiz[y * width + x] = sum / window;
+            }
             let add_idx = (x + radius + 1).min(width - 1);
             let sub_idx = x.saturating_sub(radius);
-            sum += row[add_idx] - row[sub_idx];
+            let add_v = row[add_idx];
+            let sub_v = row[sub_idx];
+            sum += add_v - sub_v;
+            if add_v != 0.0 {
+                nonzero += 1;
+            }
+            if sub_v != 0.0 {
+                nonzero -= 1;
+            }
         }
     }
 
     let mut out = vec![0.0_f32; input.len()];
     for x in 0..width {
         let mut sum = 0.0_f32;
+        let mut nonzero = 0usize;
         for d in -(radius as isize)..=(radius as isize) {
             let idx = d.clamp(0, height as isize - 1) as usize;
-            sum += horiz[idx * width + x];
+            let v = horiz[idx * width + x];
+            sum += v;
+            if v != 0.0 {
+                nonzero += 1;
+            }
         }
         for y in 0..height {
-            out[y * width + x] = (sum / window).clamp(0.0, 1.0);
+            if nonzero == 0 {
+                out[y * width + x] = 0.0;
+                sum = 0.0;
+            } else {
+                out[y * width + x] = (sum / window).clamp(0.0, 1.0);
+            }
             let add_idx = (y + radius + 1).min(height - 1);
             let sub_idx = y.saturating_sub(radius);
-            sum += horiz[add_idx * width + x] - horiz[sub_idx * width + x];
+            let add_v = horiz[add_idx * width + x];
+            let sub_v = horiz[sub_idx * width + x];
+            sum += add_v - sub_v;
+            if add_v != 0.0 {
+                nonzero += 1;
+            }
+            if sub_v != 0.0 {
+                nonzero -= 1;
+            }
         }
     }
     out
@@ -917,5 +993,48 @@ mod tests {
             .uncompressed_latin1_text
             .iter()
             .any(|t| t.keyword == "Software" && t.text == "NovelAI"));
+    }
+
+    #[test]
+    fn fit_infill_dimensions_keeps_valid_sizes_and_fits_oversized_canvases() {
+        assert_eq!(fit_infill_dimensions(832, 1216), (832, 1216));
+        assert_eq!(fit_infill_dimensions(1024, 1536), (1024, 1536));
+        assert_eq!(fit_infill_dimensions(1536, 2048), (1536, 2048));
+        assert_eq!(fit_infill_dimensions(2048, 1536), (2048, 1536));
+        assert_eq!(fit_infill_dimensions(1920, 1080), (1920, 1088));
+        assert_eq!(fit_infill_dimensions(1536, 1536), (1536, 1536));
+
+        assert_eq!(fit_infill_dimensions(2176, 2432), (1536, 1728));
+        assert_eq!(fit_infill_dimensions(1664, 2432), (1408, 2048));
+        assert_eq!(fit_infill_dimensions(2048, 2048), (1536, 1536));
+        assert_eq!(fit_infill_dimensions(1984, 1984), (1536, 1536));
+        assert_eq!(fit_infill_dimensions(2432, 1080), (2048, 896));
+        assert_eq!(fit_infill_dimensions(1024, 2560), (832, 2048));
+        assert_eq!(fit_infill_dimensions(2560, 2048), (1920, 1536));
+        assert_eq!(fit_infill_dimensions(6144, 6144), (1536, 1536));
+        assert_eq!(fit_infill_dimensions(0, 0), (64, 64));
+
+        for (w, h) in [
+            (1024, 1024),
+            (1536, 2048),
+            (2048, 1536),
+            (2048, 2048),
+            (2176, 2432),
+            (2432, 2176),
+            (3072, 4096),
+            (4096, 512),
+            (512, 4096),
+            (6000, 3000),
+        ] {
+            let (rw, rh) = fit_infill_dimensions(w, h);
+            assert_eq!(rw % DIMENSION_STEP, 0, "{w}x{h} -> {rw}x{rh}");
+            assert_eq!(rh % DIMENSION_STEP, 0, "{w}x{h} -> {rw}x{rh}");
+            assert!(rw.min(rh) <= MAX_INFILL_SHORT_SIDE, "{w}x{h} -> {rw}x{rh}");
+            assert!(rw.max(rh) <= MAX_INFILL_LONG_SIDE, "{w}x{h} -> {rw}x{rh}");
+            assert!(
+                u64::from(rw) * u64::from(rh) <= MAX_INFILL_PIXELS,
+                "{w}x{h} -> {rw}x{rh}"
+            );
+        }
     }
 }

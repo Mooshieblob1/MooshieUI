@@ -746,19 +746,24 @@ fn encode_upload_for_novelai(
     Ok(base64::engine::general_purpose::STANDARD.encode(&buf))
 }
 
+const MAX_OUTPAINT_CANVAS_SIDE: u32 = 8192;
+const MAX_OUTPAINT_CANVAS_PIXELS: u64 = 40_000_000;
+
 struct OutpaintPrepared {
     padded_rgba: image::RgbaImage,
     padded_b64: String,
     low_mask: image::GrayImage,
     mask_b64: String,
-    snapped_w: u32,
-    snapped_h: u32,
+    out_w: u32,
+    out_h: u32,
+    req_w: u32,
+    req_h: u32,
     dilate_blocks: u32,
     feather_px: u32,
 }
 
-/// Build a padded RGBA image and 8x8-quantized binary mask matching ComfyUI's
-/// `ImagePadForOutpaint`, fitted to NovelAI's snapped 64-px output canvas.
+/// Build a full-resolution padded RGBA base image plus an 8x8-quantized binary mask
+/// and request PNGs fitted within NovelAI's API resolution ceiling (`1536x2048`).
 fn build_outpaint_for_novelai(
     bytes: &[u8],
     top: u32,
@@ -775,7 +780,17 @@ fn build_outpaint_for_novelai(
     let (src_w, src_h) = src.dimensions();
     let out_w = src_w.saturating_add(left).saturating_add(right);
     let out_h = src_h.saturating_add(top).saturating_add(bottom);
-    let (snapped_w, snapped_h) = request_dimensions(out_w, out_h)?;
+    if out_w == 0
+        || out_h == 0
+        || out_w > MAX_OUTPAINT_CANVAS_SIDE
+        || out_h > MAX_OUTPAINT_CANVAS_SIDE
+        || u64::from(out_w) * u64::from(out_h) > MAX_OUTPAINT_CANVAS_PIXELS
+    {
+        return Err(AppError::Other(format!(
+            "Outpaint canvas {out_w}x{out_h} exceeds maximum supported size ({MAX_OUTPAINT_CANVAS_SIDE}px per side)."
+        )));
+    }
+    let (req_w, req_h) = infill::fit_infill_dimensions(out_w, out_h);
 
     let mut padded = RgbaImage::from_pixel(out_w, out_h, image::Rgba([128, 128, 128, 255]));
     for y in 0..out_h {
@@ -815,29 +830,28 @@ fn build_outpaint_for_novelai(
         }
     }
 
-    let padded_rgba = if out_w != snapped_w || out_h != snapped_h {
-        image::imageops::resize(
-            &padded,
-            snapped_w,
-            snapped_h,
-            image::imageops::FilterType::Lanczos3,
-        )
+    let req_rgba_cow;
+    let req_rgba: &RgbaImage = if out_w != req_w || out_h != req_h {
+        req_rgba_cow =
+            image::imageops::resize(&padded, req_w, req_h, image::imageops::FilterType::Lanczos3);
+        &req_rgba_cow
     } else {
-        padded
+        &padded
     };
-    let (low_mask, full_mask) = infill::quantize_mask_to_latent_grid(&mask, snapped_w, snapped_h);
+    let (low_mask, full_mask) = infill::quantize_mask_to_latent_grid(&mask, req_w, req_h);
 
-    let img_buf = infill::encode_infill_image_png(&padded_rgba).map_err(AppError::Other)?;
+    let img_buf = infill::encode_infill_image_png(req_rgba).map_err(AppError::Other)?;
 
     let mask_buf = infill::encode_binary_mask_png(&full_mask).map_err(AppError::Other)?;
 
     // Ensure the two-pass box-blur feather radius never pulls composite weight below
-    // 1.0 over the edge-clamped padding zone itself (2*r <= overlap_snapped + LATENT_BLOCK).
+    // 1.0 over the edge-clamped padding zone itself, even after bilinear upscaling
+    // back to full outpaint canvas resolution.
     let (dilate_blocks, feather_px) = if feather == 0 {
         (0, 0)
     } else {
-        let scale_x = f64::from(snapped_w) / f64::from(out_w.max(1));
-        let scale_y = f64::from(snapped_h) / f64::from(out_h.max(1));
+        let scale_x = f64::from(req_w) / f64::from(out_w.max(1));
+        let scale_y = f64::from(req_h) / f64::from(out_h.max(1));
         let min_overlap = [
             (left > 0 || right > 0).then_some((f64::from(overlap_x) * scale_x).floor() as u32),
             (top > 0 || bottom > 0).then_some((f64::from(overlap_y) * scale_y).floor() as u32),
@@ -846,18 +860,20 @@ fn build_outpaint_for_novelai(
         .flatten()
         .min()
         .unwrap_or(0);
-        let max_safe_r = min_overlap.saturating_add(infill::LATENT_BLOCK) / 2;
+        let max_safe_r = min_overlap.saturating_add(infill::LATENT_BLOCK.saturating_sub(2)) / 2;
         (1, feather.clamp(2, 16).min(max_safe_r))
     };
 
     let engine = base64::engine::general_purpose::STANDARD;
     Ok(OutpaintPrepared {
-        padded_rgba,
+        padded_rgba: padded,
         padded_b64: engine.encode(&img_buf),
         low_mask,
         mask_b64: engine.encode(&mask_buf),
-        snapped_w,
-        snapped_h,
+        out_w,
+        out_h,
+        req_w,
+        req_h,
         dilate_blocks,
         feather_px,
     })
@@ -921,10 +937,19 @@ async fn resolve_upload_images(
         .await
         .map_err(|e| AppError::Other(format!("outpaint encoding task failed: {e}")))??;
         let mut target = params.clone();
-        target.width = prepared.snapped_w;
-        target.height = prepared.snapped_h;
+        target.width = prepared.req_w;
+        target.height = prepared.req_h;
         target.input_image = Some(prepared.padded_b64);
         target.mask_image = Some(prepared.mask_b64);
+        if (prepared.req_w, prepared.req_h) != (prepared.out_w, prepared.out_h) {
+            log::info!(
+                "NovelAI outpaint: fitted {}x{} canvas -> {}x{} request",
+                prepared.out_w,
+                prepared.out_h,
+                prepared.req_w,
+                prepared.req_h
+            );
+        }
         let keep_outside = target
             .novelai
             .as_ref()
@@ -938,7 +963,14 @@ async fn resolve_upload_images(
         let composite_plan = keep_outside.then(|| {
             Arc::new(infill::InfillCompositePlan {
                 base_rgba: prepared.padded_rgba,
-                crop: infill::FocusedCropPlan::full(prepared.snapped_w, prepared.snapped_h),
+                crop: infill::FocusedCropPlan {
+                    x: 0,
+                    y: 0,
+                    w: prepared.out_w,
+                    h: prepared.out_h,
+                    req_w: prepared.req_w,
+                    req_h: prepared.req_h,
+                },
                 quantized_low_mask: prepared.low_mask,
                 dilate_blocks: prepared.dilate_blocks,
                 feather_px: prepared.feather_px,
@@ -974,7 +1006,8 @@ async fn resolve_upload_images(
                 .as_ref()
                 .is_some_and(|n| n.add_original_image);
             let preserve_opaque_alpha = !transparency_requested(params);
-            let req_dims = request_dimensions(params.width, params.height)?;
+            let _ = request_dimensions(params.width, params.height)?;
+            let req_dims = infill::fit_infill_dimensions(params.width, params.height);
 
             let prepared = tokio::task::spawn_blocking(move || -> Result<_, AppError> {
                 let mut base_rgba = image::load_from_memory(&image_bytes)
@@ -1135,6 +1168,15 @@ async fn resolve_upload_images(
                     );
                 } else if keep_outside {
                     nai.add_original_image = false;
+                }
+                if focused_info.is_none() && (req_w, req_h) != (params.width, params.height) {
+                    log::info!(
+                        "NovelAI infill: fitted {}x{} canvas -> {}x{} request",
+                        params.width,
+                        params.height,
+                        req_w,
+                        req_h
+                    );
                 }
             }
             return Ok((Some(target), composite_plan));
@@ -2168,7 +2210,8 @@ mod tests {
         .write_to(&mut src, ImageFormat::Png)
         .unwrap();
         let prep = build_outpaint_for_novelai(&src.into_inner(), 0, 0, 128, 128, 32).unwrap();
-        assert_eq!((prep.snapped_w, prep.snapped_h), (512, 256));
+        assert_eq!((prep.out_w, prep.out_h), (512, 256));
+        assert_eq!((prep.req_w, prep.req_h), (512, 256));
         assert_eq!(prep.padded_rgba.dimensions(), (512, 256));
         assert_eq!(prep.low_mask.dimensions(), (64, 32));
         let engine = base64::engine::general_purpose::STANDARD;
@@ -2185,24 +2228,91 @@ mod tests {
 
         // Every pixel inside the newly padded regions keeps composite weight == 1.0
         // so edge-clamped padding never bleeds into outpainted areas.
-        let crop = infill::FocusedCropPlan::full(prep.snapped_w, prep.snapped_h);
+        let crop = infill::FocusedCropPlan::full(prep.out_w, prep.out_h);
         let weights = infill::build_feather_weights(
             &prep.low_mask,
-            (prep.snapped_w, prep.snapped_h),
+            (prep.req_w, prep.req_h),
             prep.dilate_blocks,
             prep.feather_px,
             &crop,
-            (prep.snapped_w, prep.snapped_h),
+            (prep.out_w, prep.out_h),
         );
-        for y in 0..prep.snapped_h {
+        for y in 0..prep.out_h {
             for x in 0..128 {
-                let w = weights[(y as usize) * (prep.snapped_w as usize) + (x as usize)];
+                let w = weights[(y as usize) * (prep.out_w as usize) + (x as usize)];
                 assert!(w >= 1.0 - 1e-6, "left pad weight dipped to {w} at {x},{y}");
             }
             for x in 384..512 {
-                let w = weights[(y as usize) * (prep.snapped_w as usize) + (x as usize)];
+                let w = weights[(y as usize) * (prep.out_w as usize) + (x as usize)];
                 assert!(w >= 1.0 - 1e-6, "right pad weight dipped to {w} at {x},{y}");
             }
         }
+    }
+
+    #[test]
+    fn novelai_outpaint_fits_oversized_canvas_and_composites_at_full_resolution() {
+        use image::{DynamicImage, GenericImageView, ImageFormat, RgbaImage};
+        let mut src = std::io::Cursor::new(Vec::new());
+        DynamicImage::ImageRgba8(RgbaImage::from_pixel(
+            1664,
+            2432,
+            image::Rgba([20, 40, 60, 255]),
+        ))
+        .write_to(&mut src, ImageFormat::Png)
+        .unwrap();
+        let prep = build_outpaint_for_novelai(&src.into_inner(), 0, 0, 256, 256, 40).unwrap();
+        assert_eq!((prep.out_w, prep.out_h), (2176, 2432));
+        assert_eq!((prep.req_w, prep.req_h), (1536, 1728));
+        assert_eq!(prep.padded_rgba.dimensions(), (2176, 2432));
+
+        let engine = base64::engine::general_purpose::STANDARD;
+        let padded = image::load_from_memory(&engine.decode(prep.padded_b64).unwrap()).unwrap();
+        let mask = image::load_from_memory(&engine.decode(prep.mask_b64).unwrap()).unwrap();
+        assert_eq!(padded.dimensions(), (1536, 1728));
+        assert_eq!(mask.dimensions(), (1536, 1728));
+
+        let crop = infill::FocusedCropPlan {
+            x: 0,
+            y: 0,
+            w: prep.out_w,
+            h: prep.out_h,
+            req_w: prep.req_w,
+            req_h: prep.req_h,
+        };
+        let weights = infill::build_feather_weights(
+            &prep.low_mask,
+            (prep.req_w, prep.req_h),
+            prep.dilate_blocks,
+            prep.feather_px,
+            &crop,
+            (prep.out_w, prep.out_h),
+        );
+        for y in 0..prep.out_h {
+            for x in 0..256 {
+                let w = weights[(y as usize) * (prep.out_w as usize) + (x as usize)];
+                assert!(w >= 1.0 - 1e-6, "left pad weight dipped to {w} at {x},{y}");
+            }
+            for x in 1920..2176 {
+                let w = weights[(y as usize) * (prep.out_w as usize) + (x as usize)];
+                assert!(w >= 1.0 - 1e-6, "right pad weight dipped to {w} at {x},{y}");
+            }
+        }
+        assert_eq!(weights[(1200 * (prep.out_w as usize)) + 1088], 0.0);
+
+        let returned =
+            RgbaImage::from_pixel(prep.req_w, prep.req_h, image::Rgba([220, 180, 100, 255]));
+        let out = infill::composite_infill_patch(
+            &prep.padded_rgba,
+            &returned,
+            &crop,
+            &prep.low_mask,
+            prep.dilate_blocks,
+            prep.feather_px,
+            true,
+        );
+        assert_eq!(out.dimensions(), (2176, 2432));
+        assert_eq!(out.get_pixel(100, 1200).0, [220, 180, 100, 255]);
+        assert_eq!(out.get_pixel(2050, 1200).0, [220, 180, 100, 255]);
+        assert_eq!(out.get_pixel(1088, 1200).0, [20, 40, 60, 255]);
     }
 }

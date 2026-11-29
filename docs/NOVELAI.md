@@ -196,7 +196,11 @@ Vibe transfer does not go through this. Vibes are encoded server-side by
   alpha LSBs (`254..=255`) from opaque images, send `inpaintImg2ImgStrength`
   (default `1.0` via `inpaint_strength`) with `noise: 0.0` and nested
   `img2img: { strength, color_correct: true }` when strength is below `1.0`,
-  and include `straight_alpha: true` on V5 models. Optional **Focused
+  and include `straight_alpha: true` on V5 models. Outpainting and non-focused
+  inpainting automatically fit oversized canvases into NovelAI's `1536x2048`
+  (3,145,728 px) request ceiling (`fit_infill_dimensions`) while compositing
+  the returned infill back onto the full-resolution canvas when keeping the area
+  outside the mask. Optional **Focused
   inpainting** crops around the mask bbox and upscales to ~1 MP with remapped
   character coordinates; **Keep the area outside the mask** uses client-side
   dilated + finite-box-blurred feathered compositing (`composite_infill_patch`)

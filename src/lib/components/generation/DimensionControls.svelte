@@ -130,7 +130,12 @@
     lastAppliedKey = key;
     const { w, h } = suggestedAspect;
     untrack(() => {
-      if (generation.resolutionLocked || generation.mode === "inpainting") return;
+      if (
+        generation.resolutionLocked ||
+        generation.mode === "inpainting" ||
+        generation.mode === "outpainting"
+      )
+        return;
       const inferred = inferAspectFromDimensions(w, h);
       applyPreset(inferred.w, inferred.h);
     });

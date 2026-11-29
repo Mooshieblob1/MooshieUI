@@ -5734,6 +5734,8 @@ const ja: Record<string, string> = {
   "generation.outpaint.preset_vertical": "上下",
   "generation.outpaint.preset_all": "全方向 +256",
   "generation.outpaint.preset_reset": "リセット",
+  "generation.outpaint.novelai_request_size": "NAI: {width}×{height}",
+  "generation.outpaint.novelai_request_size_tip": "NovelAI はリクエスト解像度を 1536×2048（64 の倍数）までに制限しています。MooshieUI はアウトペイントのリクエストをこの上限内に収め、マスク外を維持する設定時は元のキャンバス全体へ合成します。",
   "generation.error_no_outpaint_padding": "少なくとも1辺の拡張量を 0 px より大きくしてください。",
   "generation.toast.loaded_outpaint": "アウトペイント用に画像を読み込みました",
   "generation.ctx.outpaint": "アウトペイント",
