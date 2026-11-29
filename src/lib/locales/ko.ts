@@ -5709,6 +5709,8 @@ const ko: Record<string, string> = {
   "generation.outpaint.preset_vertical": "상하",
   "generation.outpaint.preset_all": "전체 +256",
   "generation.outpaint.preset_reset": "초기화",
+  "generation.outpaint.novelai_request_size": "NAI: {width}×{height}",
+  "generation.outpaint.novelai_request_size_tip": "NovelAI는 요청 해상도를 최대 1536×2048(64의 배수)로 제한합니다. MooshieUI는 아웃페인트 요청을 이 제한에 맞게 조정한 뒤, 마스크 바깥 영역을 유지할 때 전체 캔버스에 다시 합성합니다.",
   "generation.error_no_outpaint_padding": "최소 한 방향의 확장 값을 0 px보다 크게 설정하세요.",
   "generation.toast.loaded_outpaint": "아웃페인트용 이미지 로드됨",
   "generation.ctx.outpaint": "아웃페인트",

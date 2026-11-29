@@ -5663,6 +5663,8 @@ const en: Record<string, string> = {
   "generation.outpaint.preset_vertical": "Top/Bot",
   "generation.outpaint.preset_all": "All +256",
   "generation.outpaint.preset_reset": "Reset",
+  "generation.outpaint.novelai_request_size": "NAI: {width}×{height}",
+  "generation.outpaint.novelai_request_size_tip": "NovelAI caps requests at 1536×2048 (multiples of 64). MooshieUI fits the outpaint request within that limit and blends it back onto the full canvas when keeping the area outside the mask.",
   "generation.error_no_outpaint_padding": "Set at least one outpaint padding side above 0 px.",
   "generation.toast.loaded_outpaint": "Image loaded for outpainting",
   "generation.ctx.outpaint": "Outpaint",

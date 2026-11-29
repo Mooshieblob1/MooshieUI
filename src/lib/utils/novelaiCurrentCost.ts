@@ -20,11 +20,11 @@ import { summarizeMultiCharPrPlan } from "./characterPreciseRefLogic.js";
 import { OPUS_FREE_STEPS, estimateNovelAiCost } from "./novelaiCost.js";
 import {
   NOVELAI_MEDIUM_EFFORT,
+  fitNovelAiInfillDimensions,
   naiV5Variant,
   novelAiActiveDirectorReferenceCount,
   novelAiEffortForcedByPreciseReference,
   novelAiUsesMediumEffort,
-  snapNovelAiDimension,
 } from "./novelaiModels.js";
 
 export function estimateCurrentNovelAiCost(
@@ -129,11 +129,13 @@ export function estimateCurrentNovelAiCost(
   } else if (!forceTxt2ImgStrength && generation.mode === "outpainting") {
     const outW = generation.width + generation.outpaintLeft + generation.outpaintRight;
     const outH = generation.height + generation.outpaintTop + generation.outpaintBottom;
-    estWidth = Math.min(4096, snapNovelAiDimension(outW));
-    estHeight = Math.min(4096, snapNovelAiDimension(outH));
+    const fitted = fitNovelAiInfillDimensions(outW, outH);
+    estWidth = fitted.width;
+    estHeight = fitted.height;
   } else if (!forceTxt2ImgStrength && generation.mode === "inpainting") {
-    estWidth = Math.min(4096, snapNovelAiDimension(generation.width));
-    estHeight = Math.min(4096, snapNovelAiDimension(generation.height));
+    const fitted = fitNovelAiInfillDimensions(generation.width, generation.height);
+    estWidth = fitted.width;
+    estHeight = fitted.height;
   }
   const estStrength = forceTxt2ImgStrength || generation.mode === "txt2img"
     ? 1

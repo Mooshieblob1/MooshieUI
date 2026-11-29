@@ -5748,6 +5748,8 @@ const pl: Record<string, string> = {
   "generation.outpaint.preset_vertical": "Góra/Dół",
   "generation.outpaint.preset_all": "Wszystko +256",
   "generation.outpaint.preset_reset": "Resetuj",
+  "generation.outpaint.novelai_request_size": "NAI: {width}×{height}",
+  "generation.outpaint.novelai_request_size_tip": "NovelAI ogranicza żądania do 1536×2048 (wielokrotności 64). MooshieUI dopasowuje żądanie outpaintingu do tego limitu i łączy wynik z pełnym płótnem, gdy zachowywany jest obszar poza maską.",
   "generation.error_no_outpaint_padding": "Ustaw co najmniej jeden bok rozszerzenia powyżej 0 px.",
   "generation.toast.loaded_outpaint": "Obraz załadowany do outpaintingu",
   "generation.ctx.outpaint": "Outpaint",

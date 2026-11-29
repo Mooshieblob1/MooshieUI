@@ -10,6 +10,7 @@
     OUTPAINT_MAX_FEATHER,
     OUTPAINT_MAX_PAD,
   } from "../../utils/outpaintCanvas.js";
+  import { fitNovelAiInfillDimensions } from "../../utils/novelaiModels.js";
   import EditableValue from "../ui/EditableValue.svelte";
   import InfoTip from "../ui/InfoTip.svelte";
 
@@ -32,6 +33,14 @@
       right: generation.outpaintRight,
       feather: generation.outpaintFeather,
     }),
+  );
+
+  const naiRequestDims = $derived(
+    generation.isNovelAi ? fitNovelAiInfillDimensions(geom.width, geom.height) : null,
+  );
+  const naiRequestScaled = $derived(
+    naiRequestDims !== null &&
+      (naiRequestDims.width !== geom.width || naiRequestDims.height !== geom.height),
   );
 
   // Percentage placement of the original image inside the expanded canvas preview
@@ -186,6 +195,15 @@
         <span class="text-[10px] text-neutral-400 tabular-nums">
           {srcWidth}&times;{srcHeight} &rarr; <span class="text-indigo-300 font-medium">{geom.width}&times;{geom.height}</span>
         </span>
+        {#if naiRequestScaled && naiRequestDims}
+          <span class="inline-flex items-center gap-0.5 text-[10px] text-amber-300/90 tabular-nums">
+            {locale.t("generation.outpaint.novelai_request_size", {
+              width: String(naiRequestDims.width),
+              height: String(naiRequestDims.height),
+            })}
+            <InfoTip text={locale.t("generation.outpaint.novelai_request_size_tip")} />
+          </span>
+        {/if}
       </div>
 
       <!-- Right -->

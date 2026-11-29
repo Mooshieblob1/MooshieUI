@@ -299,12 +299,43 @@ export function naiV5Variant(id: string | null | undefined): "full" | "curated" 
  */
 export const NOVELAI_DIMENSION_STEP = 64;
 
+/** NovelAI API hard ceiling on generation/infill dimensions (1536x2048 or 2048x1536). */
+export const NOVELAI_MAX_SHORT_SIDE = 1536;
+export const NOVELAI_MAX_LONG_SIDE = 2048;
+export const NOVELAI_MAX_PIXELS = NOVELAI_MAX_SHORT_SIDE * NOVELAI_MAX_LONG_SIDE;
+
 /** Round a pixel dimension onto NovelAI's grid, never below one full step. */
 export function snapNovelAiDimension(px: number): number {
   return Math.max(
     NOVELAI_DIMENSION_STEP,
     Math.round(px / NOVELAI_DIMENSION_STEP) * NOVELAI_DIMENSION_STEP,
   );
+}
+
+/**
+ * Fit a canvas size into NovelAI's API ceiling (`1536x2048` / `2048x1536`,
+ * multiples of 64) while preserving aspect ratio.
+ *
+ * Mirrors `infill::fit_infill_dimensions`.
+ */
+export function fitNovelAiInfillDimensions(
+  width: number,
+  height: number,
+): { width: number; height: number } {
+  const w = Math.max(1, Math.round(Number.isFinite(width) ? width : 0));
+  const h = Math.max(1, Math.round(Number.isFinite(height) ? height : 0));
+  const maxW = w >= h ? NOVELAI_MAX_LONG_SIDE : NOVELAI_MAX_SHORT_SIDE;
+  const maxH = w >= h ? NOVELAI_MAX_SHORT_SIDE : NOVELAI_MAX_LONG_SIDE;
+  const snappedW = snapNovelAiDimension(w);
+  const snappedH = snapNovelAiDimension(h);
+  if (snappedW <= maxW && snappedH <= maxH) {
+    return { width: snappedW, height: snappedH };
+  }
+  const scale = Math.min(maxW / w, maxH / h);
+  return {
+    width: Math.min(maxW, snapNovelAiDimension(Math.round(w * scale))),
+    height: Math.min(maxH, snapNovelAiDimension(Math.round(h * scale))),
+  };
 }
 
 /** NovelAI's recommended sampling settings, applied when a NAI model is picked. */

@@ -5709,6 +5709,8 @@ const ru: Record<string, string> = {
   "generation.outpaint.preset_vertical": "Верх/Низ",
   "generation.outpaint.preset_all": "Все +256",
   "generation.outpaint.preset_reset": "Сбросить",
+  "generation.outpaint.novelai_request_size": "NAI: {width}×{height}",
+  "generation.outpaint.novelai_request_size_tip": "NovelAI ограничивает размер запроса до 1536×2048 (кратно 64). MooshieUI подгоняет запрос аутпейнтинга под это ограничение и возвращает результат на полный холст, если область вне маски сохраняется.",
   "generation.error_no_outpaint_padding": "Укажите расширение больше 0 px хотя бы с одной стороны.",
   "generation.toast.loaded_outpaint": "Изображение загружено для аутпейнтинга",
   "generation.ctx.outpaint": "Аутпейнт",
