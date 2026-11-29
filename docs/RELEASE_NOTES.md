@@ -1,3 +1,16 @@
+## What's New in v2.4.14
+
+### Prompt Assistant & Precise Reference
+- **Genericise button in Enhance**: added a **Genericise** button in the **Enhance** composer bar and on individual answer cards (for NovelAI and general image prompts) to strip character identity, appearance, and outfit details while preserving the scene, pose, expression, camera framing, lighting, background, style, artist tags, and `Text:` blocks for swapping **Precise Reference** characters without rewriting the prompt. Genericised turns bypass saved-character injection, memory notes, opposite-outfit UC, and automatic character PR re-attachment, keep currently active Precise References intact on Apply/Replace, and clear omitted V5 character UCs.
+
+### Characters & PNG Export
+- **PNG export for portraits, sheets, and Precise References**: added **Export** buttons across saved character **References**, **Card picture** fallback, the thumbnail menu, the **Portrait** / **Generate reference** dialog header and guide reference list, zoomed reference/character lightboxes, and portrait/reference completion toasts (alongside **Undo**). Exports prefer full-resolution gallery PNG bytes when available, fall back to stored reference or thumbnail image data, and save via the native Save dialog on desktop or browser download in web mode.
+
+### Fixes
+- **External links in desktop mode**: fixed clicking **Open on CivitAI** and other external links (`target="_blank"`) opening two identical browser tabs in the desktop app.
+
+---
+
 ## What's New in v2.4.13
 
 ### NovelAI Inpainting & Outpainting
