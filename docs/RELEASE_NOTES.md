@@ -1,3 +1,16 @@
+## What's New in v2.4.17
+
+### Local Image Tagger
+- **Dedicated Tagger tab**: added a standalone **Tagger** (**Image Tagger**) tab across desktop, mobile, and browser mode (plus **Open in Tagger** in gallery and lightbox menus) with 15 built-in taggers across **WD / PixAI** (5 WD Tagger v3 ONNX models with **WD EVA02 Large v3** default, **EVA02 Canary (2026)**, **PixAI v0.9**, and **PixAI v1.0**), **Animetimm** (**MobileNetV4**, **SwinV2 Base**, **CAFormer B36**, **EVA02 Large**, and **ConvNeXtV2 Huge**), **Camie v2**, and **OppaiOracle X1.1** (`Edu Only`), plus **Custom** WD v3 ONNX models and **Artist Similarity (Kaloscope 3.0)**.
+- **Hybrid ONNX and PyTorch runtime**: 13 taggers and Kaloscope 3.0 run natively via ONNX Runtime with no Python or ComfyUI required, while safetensors-only models (**EVA02 Canary (2026)** and **Animetimm ConvNeXtV2 Huge**) run in a persistent ComfyUI **PyTorch venv** worker with one-click **Install timm**, 180-second idle VRAM auto-unload, and manual **Unload Models**.
+- **Full tagger controls and batch export**: added drag-and-drop, file picker, clipboard paste, and **From Gallery** multi-select queues; **Simple** and **Advanced** per-category thresholds with **Keep my thresholds**; **Output Format** controls (**Booru format**, **Remove underscores**, **Escape parentheses ()**, **Include confidence scores**, **Randomize order**, **Max tags**, **Whitelist**, **Blacklist**, and interactive tag pills); Kaloscope Safebooru/Danbooru artist counts, hover previews, and links; **Send to Positive**, **Append Positive**, **Send to Negative**, and Describe with AI; **Save PNG** with embedded NovelAI-compatible tag chunks; and batch **Export .zip** of `.txt` caption files.
+
+### NovelAI Outpainting & Inpainting
+- **3 MP max-resolution solver and zero-distortion outpainting**: replaced hard `1536x2048` side caps with NovelAI's true 3 MP area ceiling (`<= 3,145,728` px in 64 px multiples), fixing HTTP 400 resolution-limit errors on wide or oversized outpaint and non-focused inpaint canvases while preserving original source aspect ratios and full-resolution compositing of untouched pixels. Added an independent **Target ratio / size** (`W x H` + presets) bar, **Max resolution (~3 MP)** toggle, `NAI: WxH` outgoing resolution readout, and fixed `box_blur_f32` feathering drift.
+- **Single-button Outpaint + 2x Upscale**: added a one-click **Outpaint + 2x Upscale** workflow button that chains NovelAI `/ai/upscale` directly after outpainting, shows the combined Anlas estimate (`~gen + 4 Anlas`), and prompts with an **Are you sure?** confirmation dialog when total cost exceeds 70 Anlas.
+
+---
+
 ## What's New in v2.4.16
 
 ### Prompt Assistant & Enhance Chat
