@@ -20,6 +20,7 @@
   import ScenePage from "../scene/ScenePage.svelte";
   import ComicPage from "../comic/ComicPage.svelte";
   import GalleryPage from "../gallery/GalleryPage.svelte";
+  import TaggerPage from "../tagger/TaggerPage.svelte";
   import { ArtistGalleryPage } from "../../artist-gallery/index.js";
   import ModelHubPage from "../modelhub/ModelHubPage.svelte";
   import DownloadBanner from "../downloads/DownloadBanner.svelte";
@@ -123,6 +124,8 @@
       <ComicPage />
     {:else if page === "gallery"}
       <GalleryPage onSwitchToGenerate={() => (page = "generate")} {onMake3D} />
+    {:else if page === "tagger"}
+      <TaggerPage onSendToGenerate={() => (page = "generate")} onOpenSettings={() => go("settings")} />
     {:else if page === "modelhub" && canUseModelhub}
       <div class="h-full overflow-hidden">
         <ModelHubPage />

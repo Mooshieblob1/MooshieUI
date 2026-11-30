@@ -4702,10 +4702,17 @@
                 onchange={() => { autoSave(); }}
                 class="w-full bg-neutral-800 border border-neutral-700 rounded-lg px-3 py-2 text-sm text-neutral-100 focus:outline-none focus:border-indigo-500 transition-colors"
               >
-                {#each interrogatorModels.filter((m) => !m.is_artist_detector) as m (m.id)}
-                  <option value={m.id}>
-                    {m.label}{m.is_custom ? ' ' + locale.t('settings.interrogator.custom_tag') : ' (' + locale.formatBytes(m.size_bytes) + ')'}
-                  </option>
+                {#each ["wdtagger", "animetimm", "camie", "oppaioracle", "custom"] as grp (grp)}
+                  {@const grpModels = interrogatorModels.filter((m) => !m.is_artist_detector && m.group === grp)}
+                  {#if grpModels.length > 0}
+                    <optgroup label={locale.t(`tagger.groups.${grp}`)}>
+                      {#each grpModels as m (m.id)}
+                        <option value={m.id}>
+                          {m.label}{m.is_custom ? ' ' + locale.t('settings.interrogator.custom_tag') : ' (' + locale.formatBytes(m.size_bytes) + (m.requires_python ? ', PyTorch' : '') + ')'}
+                        </option>
+                      {/each}
+                    </optgroup>
+                  {/if}
                 {/each}
               </select>
               <p class="text-[10px] text-neutral-500 mt-0.5">{locale.t('settings.interrogator.model_desc')}</p>

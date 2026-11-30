@@ -100,6 +100,7 @@
   let checkedArtist = $state<Record<string, boolean>>({});
   let checkedGeneral = $state<Record<string, boolean>>({});
   let checkedCopyright = $state<Record<string, boolean>>({});
+  let checkedMeta = $state<Record<string, boolean>>({});
 
   /** Replace mode: true = replace entire prompt, false = append to existing */
   let replaceMode = $state(true);
@@ -128,6 +129,7 @@
       checkedArtist = Object.fromEntries(artistChoices.map((t) => [t.name, tickArtists]));
       checkedGeneral = Object.fromEntries(result.general_tags.map((t) => [t.name, true]));
       checkedCopyright = Object.fromEntries(result.copyright_tags.map((t) => [t.name, false]));
+      checkedMeta = Object.fromEntries((result.meta_tags ?? []).map((t) => [t.name, false]));
       artistDetectTurnedOn = false;
       extractReview = null;
     }
@@ -384,6 +386,7 @@
       checkedArtist = Object.fromEntries(artistChoices.map((t) => [t.name, true]));
       checkedGeneral = Object.fromEntries(result.general_tags.map((t) => [t.name, true]));
       checkedCopyright = Object.fromEntries(result.copyright_tags.map((t) => [t.name, true]));
+      checkedMeta = Object.fromEntries((result.meta_tags ?? []).map((t) => [t.name, true]));
     }
   }
 
@@ -393,6 +396,7 @@
       checkedArtist = Object.fromEntries(artistChoices.map((t) => [t.name, false]));
       checkedGeneral = Object.fromEntries(result.general_tags.map((t) => [t.name, false]));
       checkedCopyright = Object.fromEntries(result.copyright_tags.map((t) => [t.name, false]));
+      checkedMeta = Object.fromEntries((result.meta_tags ?? []).map((t) => [t.name, false]));
       checkedSaved = {};
       hiddenBy = {};
     }
@@ -404,7 +408,8 @@
       Object.values(checkedCharacter).some(Boolean) ||
       Object.values(checkedArtist).some(Boolean) ||
       Object.values(checkedGeneral).some(Boolean) ||
-      Object.values(checkedCopyright).some(Boolean)
+      Object.values(checkedCopyright).some(Boolean) ||
+      Object.values(checkedMeta).some(Boolean)
     );
   });
 
@@ -465,6 +470,13 @@
     // Collect checked copyright tags
     for (const tag of result.copyright_tags) {
       if (checkedCopyright[tag.name]) {
+        otherTags.push(tag.name.replace(/_/g, " "));
+      }
+    }
+
+    // Collect checked meta tags
+    for (const tag of result.meta_tags ?? []) {
+      if (checkedMeta[tag.name]) {
         otherTags.push(tag.name.replace(/_/g, " "));
       }
     }
@@ -536,6 +548,9 @@
     for (const tag of result.copyright_tags) {
       if (checkedCopyright[tag.name]) allTags.push(tag.name);
     }
+    for (const tag of result.meta_tags ?? []) {
+      if (checkedMeta[tag.name]) allTags.push(tag.name);
+    }
 
     const text = allTags.join(", ");
     if (navigator.clipboard?.writeText) {
@@ -570,6 +585,9 @@
     }
     for (const tag of result.copyright_tags) {
       if (checkedCopyright[tag.name]) allTags.push(tag.name);
+    }
+    for (const tag of result.meta_tags ?? []) {
+      if (checkedMeta[tag.name]) allTags.push(tag.name);
     }
 
     // AIBooru format: each tag uses underscores instead of spaces, tags
@@ -846,6 +864,29 @@
                   <button
                     onclick={() => (checkedCopyright = { ...checkedCopyright, [tag.name]: !checkedCopyright[tag.name] })}
                     class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs transition-colors border {checkedCopyright[tag.name] ? 'bg-neutral-600/30 border-neutral-500/50 text-neutral-200' : 'bg-neutral-800 border-neutral-700 text-neutral-500'}"
+                  >
+                    {tag.name.replace(/_/g, " ")}
+                    <span class="text-[10px] opacity-60">{locale.formatPercent(tag.confidence * 100, 0)}</span>
+                  </button>
+                {/each}
+              </div>
+            {/if}
+          </div>
+        {/if}
+
+        <!-- Meta tags -->
+        {#if (result.meta_tags?.length ?? 0) > 0}
+          <div>
+            <button onclick={() => toggleCollapse("meta")} class="flex items-center gap-1 text-sm font-medium text-amber-400 mb-2 hover:text-amber-300">
+              <svg class="w-3 h-3 transition-transform {collapsedSections['meta'] ? '-rotate-90' : ''}" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="currentColor"><path d="M7 10l5 5 5-5z"/></svg>
+              {locale.t('generation.interrogate.meta_label', { count: result.meta_tags?.length ?? 0 })}
+            </button>
+            {#if !collapsedSections["meta"]}
+              <div class="flex flex-wrap gap-1.5">
+                {#each result.meta_tags ?? [] as tag}
+                  <button
+                    onclick={() => (checkedMeta = { ...checkedMeta, [tag.name]: !checkedMeta[tag.name] })}
+                    class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs transition-colors border {checkedMeta[tag.name] ? 'bg-amber-600/20 border-amber-500/50 text-amber-300' : 'bg-neutral-800 border-neutral-700 text-neutral-500'}"
                   >
                     {tag.name.replace(/_/g, " ")}
                     <span class="text-[10px] opacity-60">{locale.formatPercent(tag.confidence * 100, 0)}</span>

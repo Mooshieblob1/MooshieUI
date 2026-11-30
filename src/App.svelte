@@ -24,6 +24,8 @@
   import GalleryPage from "./lib/components/gallery/GalleryPage.svelte";
   import CompareViewer from "./lib/components/gallery/CompareViewer.svelte";
   import ModelHubPage from "./lib/components/modelhub/ModelHubPage.svelte";
+  import TaggerPage from "./lib/components/tagger/TaggerPage.svelte";
+  import { tagger } from "./lib/stores/tagger.svelte.js";
   import { ArtistGalleryPage } from "./lib/artist-gallery/index.js";
   import { connection } from "./lib/stores/connection.svelte.js";
   import { startup } from "./lib/stores/startup.svelte.js";
@@ -322,7 +324,7 @@
   const FETCH_TIMEOUT_MS = 45_000;
   const GENERATION_DONE_TOAST_VISIBLE_MS = 6_000;
   const GENERATION_DONE_TOAST_EXIT_MS = 220;
-  type PrimaryPage = "generate" | "music" | "model3d" | "scene" | "comic" | "gallery" | "modelhub" | "artists" | "characters" | "settings";
+  type PrimaryPage = "generate" | "music" | "model3d" | "scene" | "comic" | "gallery" | "tagger" | "modelhub" | "artists" | "characters" | "settings";
   type GenerationDoneToast = {
     id: number;
     imageUrl: string;
@@ -1542,6 +1544,7 @@
       if (!url) return [];
       return [
         { label: locale.t("gallery.get_tags"), action: () => void interrogateFromPreviewUrl(url) },
+        { label: locale.t("gallery.open_in_tagger"), action: () => { void tagger.openWithImageUrl(url); currentPage = "tagger"; } },
         { label: "", action: () => {}, separator: true },
         { label: locale.t("gallery.inpaint"), action: () => void inpaintLightboxPreview() },
         { label: locale.t("gallery.edit"), action: () => imageEditor.openUrl(url, `preview_${Date.now()}.png`) },
@@ -1552,6 +1555,7 @@
     }
     const items: ContextMenuItem[] = [
       { label: locale.t("gallery.get_tags"), action: () => interrogateFromGallery(image) },
+      { label: locale.t("gallery.open_in_tagger"), action: () => { void tagger.openWithGalleryImage(image); currentPage = "tagger"; } },
     ];
     if (generation.checkpoint) {
       items.push({
@@ -2026,6 +2030,13 @@
         const cssX = payload.position.x / scaleFactor;
         const cssY = payload.position.y / scaleFactor;
         cancelInterrogateHoverTimer();
+        if (currentPage === "tagger") {
+          const imgPaths = payload.paths.filter((p) => /\.(png|jpe?g|webp|gif|bmp)$/i.test(p));
+          if (imgPaths.length > 0) {
+            void tagger.addFilePaths(imgPaths);
+            return;
+          }
+        }
         // Only claim the drop when it lands on the button or the open quick modal;
         // otherwise leave it to GenerationPage's drop handler.
         if (!isOverButton(cssX, cssY) && !(showInterrogateQuickModal && isOverModal(cssX, cssY))) return;
@@ -4286,6 +4297,18 @@
         /></svg
       >
     </button>
+    <button
+      class="w-8 h-8 rounded-lg flex items-center justify-center transition-colors {currentPage ===
+      'tagger'
+        ? 'bg-indigo-600 text-white'
+        : 'text-neutral-400 hover:bg-neutral-800 hover:text-neutral-200'} mx-auto"
+      onclick={() => (currentPage = "tagger")}
+      title={locale.t("nav.tagger")}
+      aria-label={locale.t("nav.tagger")}
+      aria-current={currentPage === "tagger" ? "page" : undefined}
+    >
+      <svg xmlns="http://www.w3.org/2000/svg" class="w-4.5 h-4.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20.59 13.41l-7.17 7.17a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82z"/><line x1="7" y1="7" x2="7.01" y2="7"/></svg>
+    </button>
     {#if canUseModelhub}
     <button
       class="w-8 h-8 rounded-lg flex items-center justify-center transition-colors {currentPage ===
@@ -4524,6 +4547,8 @@
       <ComicPage />
     {:else if currentPage === "gallery"}
       <GalleryPage onSwitchToGenerate={() => (currentPage = "generate")} onMake3D={model3d.enabled ? (image) => { void model3d.useGalleryImage(image); currentPage = "model3d"; } : undefined} />
+    {:else if currentPage === "tagger"}
+      <TaggerPage onSendToGenerate={() => (currentPage = "generate")} onOpenSettings={() => (currentPage = "settings")} />
     {:else if currentPage === "modelhub"}
       <ModelHubPage />
     {:else if currentPage === "artists"}
@@ -5012,6 +5037,19 @@
           onclick={() => gallery.selectedImage && interrogateFromGallery(gallery.selectedImage)}
         >
           <svg xmlns="http://www.w3.org/2000/svg" class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>
+        </button>
+        <button
+          title={locale.t("gallery.open_in_tagger")}
+          class="flex items-center justify-center w-8 h-8 rounded-lg bg-neutral-800/80 hover:bg-neutral-700 text-neutral-300 hover:text-neutral-100 transition-colors"
+          onclick={() => {
+            if (gallery.selectedImage) {
+              void tagger.openWithGalleryImage(gallery.selectedImage);
+              gallery.closeLightbox();
+              currentPage = "tagger";
+            }
+          }}
+        >
+          <svg xmlns="http://www.w3.org/2000/svg" class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20.59 13.41l-7.17 7.17a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82z"/><line x1="7" y1="7" x2="7.01" y2="7"/></svg>
         </button>
         <button
           title={locale.t("gallery.reuse_settings")}

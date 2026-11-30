@@ -164,6 +164,9 @@ import type {
   GpuStats,
   InterrogationResult,
   InterrogatorModelStatus,
+  TagResult,
+  TaggerPythonStatus,
+  BatchZipEntry,
   LlmCatalogEntry,
   LlmHardware,
   LlmProviderState,
@@ -1759,6 +1762,57 @@ export async function addCustomInterrogatorModel(path: string): Promise<void> {
 /** Remove a custom model registration from config without touching files. */
 export async function removeCustomInterrogatorModel(id: string): Promise<void> {
   return ipcInvoke("remove_custom_interrogator_model", { id });
+}
+
+export async function taggerInterrogate(args: {
+  modelId: string;
+  imageBase64?: string;
+  galleryFilename?: string;
+  filePath?: string;
+  floorThreshold?: number;
+  detectArtists?: boolean;
+  artistTopK?: number;
+}): Promise<InterrogationResult> {
+  return ipcInvoke("tagger_interrogate", args);
+}
+
+export async function taggerDetectArtists(args: {
+  imageBase64?: string;
+  galleryFilename?: string;
+  filePath?: string;
+  topK?: number;
+}): Promise<TagResult[]> {
+  return ipcInvoke("tagger_detect_artists", args);
+}
+
+export async function taggerDownloadModel(modelId: string): Promise<void> {
+  return ipcInvoke("tagger_download_model", { modelId });
+}
+
+export async function taggerUnloadModels(): Promise<void> {
+  return ipcInvoke("tagger_unload_models");
+}
+
+export async function taggerPythonStatus(): Promise<TaggerPythonStatus> {
+  return ipcInvoke("tagger_python_status");
+}
+
+export async function taggerExportBatchZip(entries: BatchZipEntry[]): Promise<string> {
+  return ipcInvoke("tagger_export_batch_zip", { entries });
+}
+
+export async function taggerBooruArtistInfo(
+  names: string[],
+  safebooru: boolean,
+): Promise<Record<string, number>> {
+  return ipcInvoke("tagger_booru_artist_info", { names, safebooru });
+}
+
+export async function taggerBooruArtistPreview(
+  artist: string,
+  safebooru: boolean,
+): Promise<string | null> {
+  return ipcInvoke("tagger_booru_artist_preview", { artist, safebooru });
 }
 
 export async function detectLlmHardware(): Promise<LlmHardware> {
