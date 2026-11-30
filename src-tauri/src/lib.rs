@@ -19,6 +19,12 @@ pub mod http_error;
 pub mod http_range;
 #[cfg(any(feature = "desktop", feature = "server"))]
 pub mod interrogator;
+#[cfg(any(feature = "desktop", feature = "server"))]
+pub mod interrogator_families;
+#[cfg(any(feature = "desktop", feature = "server"))]
+pub mod interrogator_ops;
+#[cfg(any(feature = "desktop", feature = "server"))]
+pub mod interrogator_py;
 pub mod jxl;
 #[cfg(any(feature = "desktop", feature = "server"))]
 pub mod kaloscope;
@@ -842,6 +848,14 @@ pub fn run() {
             commands::interrogator::delete_interrogator_model,
             commands::interrogator::add_custom_interrogator_model,
             commands::interrogator::remove_custom_interrogator_model,
+            commands::interrogator::tagger_interrogate,
+            commands::interrogator::tagger_detect_artists,
+            commands::interrogator::tagger_download_model,
+            commands::interrogator::tagger_unload_models,
+            commands::interrogator::tagger_python_status,
+            commands::interrogator::tagger_export_batch_zip,
+            commands::interrogator::tagger_booru_artist_info,
+            commands::interrogator::tagger_booru_artist_preview,
             commands::prompt_assistant::detect_llm_hardware,
             commands::prompt_assistant::list_llm_catalog,
             commands::prompt_assistant::llm_status,

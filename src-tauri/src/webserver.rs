@@ -631,6 +631,9 @@ const MODERATOR_COMMANDS: &[&str] = &[
     "save_model_sidecar_thumbnail",
     // downloads the shared watermark models (about 65 MB) onto the host
     "prepare_watermark",
+    // explicit tagger downloads and unloading affect host disk / VRAM
+    "tagger_download_model",
+    "tagger_unload_models",
 ];
 
 /// Commands only an admin may run. Each one reads or writes an arbitrary host
@@ -693,7 +696,7 @@ const STAFF_INSTALLABLE_NODE_PACKS: &[(&str, &str)] = &[
 ];
 
 /// Pip specs the UI installs on demand; the only ones a moderator may install.
-const STAFF_INSTALLABLE_PIP_PACKAGES: &[&str] = &["ultralytics==8.4.34"];
+const STAFF_INSTALLABLE_PIP_PACKAGES: &[&str] = &["ultralytics==8.4.34", "timm"];
 
 /// Model Hub commands that require explicit per-user access for regular users.
 const MODELHUB_COMMANDS: &[&str] = &[
@@ -6080,6 +6083,14 @@ async fn dispatch_command(
                     config.interrogator_custom_models.clone(),
                 )
             };
+            let is_python = crate::interrogator::find_model(&model_id)
+                .map(|m| m.family.is_python())
+                .unwrap_or(false);
+            if is_python {
+                if let Ok(mut py_guard) = state.python_tagger.lock() {
+                    py_guard.unload();
+                }
+            }
             crate::interrogator::delete_model_files_at(&root_dir, &model_id, &custom_models)
                 .map_err(|e| e.to_string())?;
             state
@@ -6088,6 +6099,251 @@ async fn dispatch_command(
                 .await
                 .forget_deleted_model(&model_id);
             Ok(serde_json::Value::Null)
+        }
+        "tagger_interrogate" => {
+            #[cfg(not(any(feature = "desktop", feature = "server")))]
+            {
+                return Err("Interrogation is not available in this build".to_string());
+            }
+            #[cfg(any(feature = "desktop", feature = "server"))]
+            {
+                let model_id = args["modelId"]
+                    .as_str()
+                    .ok_or("Missing modelId")?
+                    .to_string();
+                let image_bytes = resolve_webserver_image_bytes(args, caller_is_local, username)?;
+                let floor = args["floorThreshold"]
+                    .as_f64()
+                    .map(|v| v as f32)
+                    .unwrap_or(0.03)
+                    .clamp(0.01, 0.99);
+                let thresholds = crate::interrogator::CategoryThresholds::floor(floor);
+                let detect_artists = args["detectArtists"].as_bool().unwrap_or(false);
+                let artist_top_k = args["artistTopK"]
+                    .as_u64()
+                    .map(|v| v as usize)
+                    .unwrap_or(10)
+                    .clamp(1, 25);
+
+                let (venv_path, custom_models, artist_threshold) = {
+                    let config = state.config.read().await;
+                    (
+                        config.venv_path.clone(),
+                        config.interrogator_custom_models.clone(),
+                        detect_artists.then_some(0.001_f32),
+                    )
+                };
+                let root_dir = { state.interrogator.read().await.root_dir() };
+                let model_dir =
+                    crate::interrogator::resolve_model_dir(&model_id, &root_dir, &custom_models)
+                        .map_err(|e| e.to_string())?;
+                let is_custom = custom_models.iter().any(|m| m.id == model_id);
+                ensure_model_and_runtime_headless(
+                    &state,
+                    &model_id,
+                    &model_dir,
+                    is_custom,
+                    detect_artists,
+                )
+                .await?;
+
+                let image_bytes = Arc::new(image_bytes);
+                let bytes = image_bytes.clone();
+                let state2 = Arc::clone(&state);
+                let mut result = tokio::task::spawn_blocking(move || {
+                    let needs_load = {
+                        let mut guard = state2.interrogator.blocking_write();
+                        guard.set_model(&model_id, model_dir.clone());
+                        guard.needs_load(detect_artists)
+                    };
+                    if needs_load {
+                        let _ = state2.event_tx.send(crate::state::BroadcastEvent {
+                            event: "interrogator:stage".to_string(),
+                            payload: serde_json::json!("loading_model"),
+                        });
+                    }
+                    let _ = state2.event_tx.send(crate::state::BroadcastEvent {
+                        event: "interrogator:stage".to_string(),
+                        payload: serde_json::json!("running_inference"),
+                    });
+                    crate::interrogator_ops::run_hybrid_interrogation_blocking(
+                        &state2,
+                        &venv_path,
+                        &model_id,
+                        model_dir,
+                        &bytes,
+                        thresholds,
+                        artist_threshold,
+                        artist_top_k,
+                    )
+                    .map_err(|e| e.to_string())
+                })
+                .await
+                .map_err(|e| format!("Inference task failed: {}", e))??;
+
+                result.image_token = Some(
+                    state
+                        .interrogate_frames
+                        .insert(crate::prompt_assistant::vision::Frame::Bytes(image_bytes)),
+                );
+                serde_json::to_value(result).map_err(|e| e.to_string())
+            }
+        }
+        "tagger_detect_artists" => {
+            #[cfg(not(any(feature = "desktop", feature = "server")))]
+            {
+                return Err("Artist detection is not available in this build".to_string());
+            }
+            #[cfg(any(feature = "desktop", feature = "server"))]
+            {
+                let image_bytes = resolve_webserver_image_bytes(args, caller_is_local, username)?;
+                let top_k = args["topK"]
+                    .as_u64()
+                    .map(|v| v as usize)
+                    .unwrap_or(10)
+                    .clamp(1, 25);
+                let root_dir = { state.interrogator.read().await.root_dir() };
+                if !crate::kaloscope::is_downloaded_at(&root_dir) {
+                    crate::kaloscope::ensure_downloaded_headless_at(&state.http_client, &root_dir)
+                        .await
+                        .map_err(|e| e.to_string())?;
+                }
+                if !crate::interrogator::is_ort_library_present_at(&root_dir) {
+                    crate::interrogator::ensure_ort_library_headless_at(
+                        &state.http_client,
+                        &root_dir,
+                    )
+                    .await
+                    .map_err(|e| e.to_string())?;
+                }
+                let state2 = Arc::clone(&state);
+                let hits = tokio::task::spawn_blocking(move || {
+                    let _ = state2.event_tx.send(crate::state::BroadcastEvent {
+                        event: "interrogator:stage".to_string(),
+                        payload: serde_json::json!("running_inference"),
+                    });
+                    let mut guard = state2.interrogator.blocking_write();
+                    guard
+                        .detect_artists_only(&image_bytes, top_k, 0.001)
+                        .map_err(|e| e.to_string())
+                })
+                .await
+                .map_err(|e| format!("Artist detection failed: {}", e))??;
+                serde_json::to_value(hits).map_err(|e| e.to_string())
+            }
+        }
+        "tagger_download_model" => {
+            #[cfg(not(any(feature = "desktop", feature = "server")))]
+            {
+                return Err("Interrogator download is not available in this build".to_string());
+            }
+            #[cfg(any(feature = "desktop", feature = "server"))]
+            {
+                let model_id = args["modelId"]
+                    .as_str()
+                    .ok_or("Missing modelId")?
+                    .to_string();
+                let custom_models =
+                    { state.config.read().await.interrogator_custom_models.clone() };
+                if custom_models.iter().any(|m| m.id == model_id) {
+                    return Ok(serde_json::Value::Null);
+                }
+                let root_dir = { state.interrogator.read().await.root_dir() };
+                let model_dir = if model_id == crate::kaloscope::MODEL_ID {
+                    crate::kaloscope::model_dir(&root_dir)
+                } else {
+                    crate::interrogator::resolve_model_dir(&model_id, &root_dir, &custom_models)
+                        .map_err(|e| e.to_string())?
+                };
+                ensure_model_and_runtime_headless(&state, &model_id, &model_dir, false, false)
+                    .await?;
+                Ok(serde_json::Value::Null)
+            }
+        }
+        "tagger_unload_models" => {
+            #[cfg(not(any(feature = "desktop", feature = "server")))]
+            {
+                return Err("Not available in this build".to_string());
+            }
+            #[cfg(any(feature = "desktop", feature = "server"))]
+            {
+                let state2 = Arc::clone(&state);
+                tokio::task::spawn_blocking(move || {
+                    crate::interrogator_ops::unload_all_blocking(&state2);
+                })
+                .await
+                .map_err(|e| format!("Unload failed: {}", e))?;
+                Ok(serde_json::Value::Null)
+            }
+        }
+        "tagger_python_status" => {
+            #[cfg(not(any(feature = "desktop", feature = "server")))]
+            {
+                return Err("Not available in this build".to_string());
+            }
+            #[cfg(any(feature = "desktop", feature = "server"))]
+            {
+                let venv_path = { state.config.read().await.venv_path.clone() };
+                let status = crate::interrogator_py::check_python_status(&venv_path).await;
+                serde_json::to_value(status).map_err(|e| e.to_string())
+            }
+        }
+        "tagger_export_batch_zip" => {
+            #[cfg(not(any(feature = "desktop", feature = "server")))]
+            {
+                return Err("Not available in this build".to_string());
+            }
+            #[cfg(any(feature = "desktop", feature = "server"))]
+            {
+                let entries: Vec<crate::interrogator_ops::BatchZipEntry> =
+                    serde_json::from_value(args["entries"].clone())
+                        .map_err(|e| format!("Invalid entries payload: {}", e))?;
+                let b64 = tokio::task::spawn_blocking(move || {
+                    crate::interrogator_ops::build_batch_txt_zip(entries).map_err(|e| e.to_string())
+                })
+                .await
+                .map_err(|e| format!("ZIP task failed: {}", e))??;
+                Ok(serde_json::Value::String(b64))
+            }
+        }
+        "tagger_booru_artist_info" => {
+            #[cfg(not(any(feature = "desktop", feature = "server")))]
+            {
+                return Err("Not available in this build".to_string());
+            }
+            #[cfg(any(feature = "desktop", feature = "server"))]
+            {
+                let names: Vec<String> = serde_json::from_value(args["names"].clone())
+                    .map_err(|e| format!("Invalid names array: {}", e))?;
+                let safebooru = args["safebooru"].as_bool().unwrap_or(true);
+                let map = crate::interrogator_ops::fetch_booru_artist_counts(
+                    &state.http_client,
+                    &names,
+                    safebooru,
+                )
+                .await
+                .map_err(|e| e.to_string())?;
+                serde_json::to_value(map).map_err(|e| e.to_string())
+            }
+        }
+        "tagger_booru_artist_preview" => {
+            #[cfg(not(any(feature = "desktop", feature = "server")))]
+            {
+                return Err("Not available in this build".to_string());
+            }
+            #[cfg(any(feature = "desktop", feature = "server"))]
+            {
+                let artist = args["artist"].as_str().ok_or("Missing artist")?.to_string();
+                let safebooru = args["safebooru"].as_bool().unwrap_or(true);
+                let data_uri = crate::interrogator_ops::fetch_booru_artist_preview(
+                    &state.http_client,
+                    &artist,
+                    safebooru,
+                )
+                .await
+                .map_err(|e| e.to_string())?;
+                serde_json::to_value(data_uri).map_err(|e| e.to_string())
+            }
         }
         "add_custom_interrogator_model" => {
             let path = args["path"].as_str().ok_or("Missing path")?.to_string();
@@ -7213,6 +7469,87 @@ async fn dispatch_command(
 // Interrogation helper (headless — no AppHandle)
 // ---------------------------------------------------------------------------
 
+#[cfg(any(feature = "desktop", feature = "server"))]
+fn resolve_webserver_image_bytes(
+    args: &serde_json::Value,
+    caller_is_local: bool,
+    username: Option<&str>,
+) -> Result<Vec<u8>, String> {
+    let image_b64 = args["imageBase64"].as_str();
+    let gallery_filename = args["galleryFilename"].as_str();
+    let file_path = args["filePath"].as_str();
+    let count =
+        image_b64.is_some() as u8 + gallery_filename.is_some() as u8 + file_path.is_some() as u8;
+    if count != 1 {
+        return Err(
+            "Provide exactly one image source (imageBase64, galleryFilename, or filePath).".into(),
+        );
+    }
+    if let Some(b64) = image_b64 {
+        use base64::Engine;
+        return base64::engine::general_purpose::STANDARD
+            .decode(b64)
+            .map_err(|e| format!("Invalid base64: {}", e));
+    }
+    if let Some(filename) = gallery_filename {
+        if !is_single_safe_filename(filename) {
+            return Err("Invalid filename".to_string());
+        }
+        let dir = user_gallery_dir(username).ok_or("Cannot find gallery directory")?;
+        return std::fs::read(dir.join(filename)).map_err(|e| e.to_string());
+    }
+    if !caller_is_local {
+        return Err("Reading arbitrary file paths is not available in browser mode.".to_string());
+    }
+    let path = file_path.unwrap_or_default();
+    std::fs::read(path).map_err(|e| format!("Failed to read image: {}", e))
+}
+
+#[cfg(any(feature = "desktop", feature = "server"))]
+async fn ensure_model_and_runtime_headless(
+    state: &Arc<AppState>,
+    model_id: &str,
+    model_dir: &std::path::Path,
+    is_custom: bool,
+    needs_kaloscope: bool,
+) -> Result<(), String> {
+    let root_dir = { state.interrogator.read().await.root_dir() };
+    let needs_ort = needs_kaloscope
+        || is_custom
+        || crate::interrogator::find_model(model_id)
+            .map(|m| !m.family.is_python())
+            .unwrap_or(true);
+
+    if !is_custom {
+        if model_id == crate::kaloscope::MODEL_ID {
+            if !crate::kaloscope::is_downloaded_at(&root_dir) {
+                crate::kaloscope::ensure_downloaded_headless_at(&state.http_client, &root_dir)
+                    .await
+                    .map_err(|e| e.to_string())?;
+            }
+        } else if !crate::interrogator::is_model_id_downloaded_at(model_id, model_dir) {
+            crate::interrogator::ensure_model_downloaded_headless_at(
+                &state.http_client,
+                model_dir,
+                model_id,
+            )
+            .await
+            .map_err(|e| e.to_string())?;
+        }
+    }
+    if needs_ort && !crate::interrogator::is_ort_library_present_at(&root_dir) {
+        crate::interrogator::ensure_ort_library_headless_at(&state.http_client, &root_dir)
+            .await
+            .map_err(|e| e.to_string())?;
+    }
+    if needs_kaloscope && !crate::kaloscope::is_downloaded_at(&root_dir) {
+        crate::kaloscope::ensure_downloaded_headless_at(&state.http_client, &root_dir)
+            .await
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
 /// Run interrogation without AppHandle (browser mode).
 /// Emits progress via the broadcast channel instead of Tauri events.
 #[cfg(any(feature = "desktop", feature = "server"))]
@@ -7220,10 +7557,18 @@ async fn run_interrogation_headless(
     state: &Arc<AppState>,
     image_bytes: Arc<Vec<u8>>,
 ) -> Result<crate::interrogator::InterrogationResult, String> {
-    let (model_id, custom_models, general_threshold, character_threshold, artist_threshold) = {
+    let (
+        model_id,
+        venv_path,
+        custom_models,
+        general_threshold,
+        character_threshold,
+        artist_threshold,
+    ) = {
         let config = state.config.read().await;
         (
             config.interrogator_model.clone(),
+            config.venv_path.clone(),
             config.interrogator_custom_models.clone(),
             config.interrogator_general_threshold,
             config.interrogator_character_threshold,
@@ -7233,68 +7578,56 @@ async fn run_interrogation_headless(
         )
     };
 
-    // Resolve the model root under a brief read lock, then run the
-    // (multi-second, network) downloads WITHOUT holding the guard across await.
     let root_dir = { state.interrogator.read().await.root_dir() };
     let model_dir = crate::interrogator::resolve_model_dir(&model_id, &root_dir, &custom_models)
         .map_err(|e| e.to_string())?;
-
     let is_custom = custom_models.iter().any(|m| m.id == model_id);
-    if !is_custom {
-        if !crate::interrogator::is_model_downloaded_at(&model_dir) {
-            crate::interrogator::ensure_model_downloaded_headless_at(
-                &state.http_client,
-                &model_dir,
-                &model_id,
-            )
-            .await
-            .map_err(|e| e.to_string())?;
-        }
-        if !crate::interrogator::is_ort_library_present_at(&root_dir) {
-            crate::interrogator::ensure_ort_library_headless_at(&state.http_client, &root_dir)
-                .await
-                .map_err(|e| e.to_string())?;
-        }
-    }
-    if artist_threshold.is_some() {
-        if !crate::kaloscope::is_downloaded_at(&root_dir) {
-            crate::kaloscope::ensure_downloaded_headless_at(&state.http_client, &root_dir)
-                .await
-                .map_err(|e| e.to_string())?;
-        }
-        if !crate::interrogator::is_ort_library_present_at(&root_dir) {
-            crate::interrogator::ensure_ort_library_headless_at(&state.http_client, &root_dir)
-                .await
-                .map_err(|e| e.to_string())?;
-        }
-    }
 
-    let event_tx = state.event_tx.clone();
-    let interrogator = state.interrogator.clone();
+    ensure_model_and_runtime_headless(
+        state,
+        &model_id,
+        &model_dir,
+        is_custom,
+        artist_threshold.is_some(),
+    )
+    .await?;
+
+    let state2 = Arc::clone(state);
+    let thresholds = crate::interrogator::CategoryThresholds {
+        general: general_threshold,
+        character: character_threshold,
+        copyright: 0.5,
+        artist: 0.5,
+        meta: general_threshold,
+        rating: 0.0,
+    };
     tokio::task::spawn_blocking(move || {
-        let mut guard = interrogator.blocking_write();
-        // Switching models drops any cached session, so this must precede the
-        // load check or a stale session would be reported as already loaded.
-        guard.set_model(&model_id, model_dir);
-        if guard.needs_load(artist_threshold.is_some()) {
-            let _ = event_tx.send(crate::state::BroadcastEvent {
+        let needs_load = {
+            let mut guard = state2.interrogator.blocking_write();
+            guard.set_model(&model_id, model_dir.clone());
+            guard.needs_load(artist_threshold.is_some())
+        };
+        if needs_load {
+            let _ = state2.event_tx.send(crate::state::BroadcastEvent {
                 event: "interrogator:stage".to_string(),
                 payload: serde_json::json!("loading_model"),
             });
         }
-        guard.load_session().map_err(|e| e.to_string())?;
-        let _ = event_tx.send(crate::state::BroadcastEvent {
+        let _ = state2.event_tx.send(crate::state::BroadcastEvent {
             event: "interrogator:stage".to_string(),
             payload: serde_json::json!("running_inference"),
         });
-        guard
-            .interrogate_bytes(
-                &image_bytes,
-                general_threshold,
-                character_threshold,
-                artist_threshold,
-            )
-            .map_err(|e| e.to_string())
+        crate::interrogator_ops::run_hybrid_interrogation_blocking(
+            &state2,
+            &venv_path,
+            &model_id,
+            model_dir,
+            &image_bytes,
+            thresholds,
+            artist_threshold,
+            crate::kaloscope::MAX_ARTISTS,
+        )
+        .map_err(|e| e.to_string())
     })
     .await
     .map_err(|e| format!("Inference task failed: {}", e))?

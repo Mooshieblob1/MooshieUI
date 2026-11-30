@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -5,33 +6,82 @@ use tauri::{AppHandle, Emitter, State};
 use tauri_plugin_clipboard_manager::ClipboardExt;
 
 use crate::error::AppError;
-use crate::interrogator::{InterrogationResult, InterrogatorModelStatus};
+use crate::interrogator::{
+    CategoryThresholds, InterrogationResult, InterrogatorModelStatus, TagResult,
+};
+use crate::interrogator_ops::{self, BatchZipEntry};
+use crate::interrogator_py::PythonTaggerStatus;
 use crate::prompt_assistant::vision::Frame;
 use crate::state::AppState;
 
-/// Settings for one interrogation run: model id, resolved directory, and thresholds.
+/// Settings for one interrogation run: model id, venv, resolved directory, and thresholds.
 struct RunSettings {
     model_id: String,
+    venv_path: String,
     model_dir: PathBuf,
-    general_threshold: f32,
-    character_threshold: f32,
+    thresholds: CategoryThresholds,
     /// Set when Kaloscope artist detection is enabled.
     artist_threshold: Option<f32>,
+    artist_top_k: usize,
+}
+
+async fn ensure_model_and_runtime(
+    app: &AppHandle,
+    state: &State<'_, Arc<AppState>>,
+    model_id: &str,
+    model_dir: &std::path::Path,
+    is_custom: bool,
+    needs_kaloscope: bool,
+) -> Result<(), AppError> {
+    let root_dir = { state.interrogator.read().await.root_dir() };
+    let needs_ort = needs_kaloscope
+        || is_custom
+        || crate::interrogator::find_model(model_id)
+            .map(|m| !m.family.is_python())
+            .unwrap_or(true);
+
+    if !is_custom {
+        if model_id == crate::kaloscope::MODEL_ID {
+            if !crate::kaloscope::is_downloaded_at(&root_dir) {
+                crate::kaloscope::ensure_downloaded_at(app, &state.http_client, &root_dir).await?;
+            }
+        } else if !crate::interrogator::is_model_id_downloaded_at(model_id, model_dir) {
+            crate::interrogator::ensure_model_downloaded_at(
+                app,
+                &state.http_client,
+                model_dir,
+                model_id,
+            )
+            .await?;
+        }
+    }
+    if needs_ort && !crate::interrogator::is_ort_library_present_at(&root_dir) {
+        crate::interrogator::ensure_ort_library_at(app, &state.http_client, &root_dir).await?;
+    }
+    if needs_kaloscope && !crate::kaloscope::is_downloaded_at(&root_dir) {
+        crate::kaloscope::ensure_downloaded_at(app, &state.http_client, &root_dir).await?;
+    }
+    Ok(())
 }
 
 /// Read the selected model, resolve its directory (custom or built-in), and make
-/// sure the model files and the shared ONNX Runtime library are present.
-///
-/// The interrogator's own lock is only held long enough to clone the root path --
-/// the multi-second network downloads run without a guard held across an await.
+/// sure the model files and runtime dependencies are present.
 async fn prepare_run(
     app: &AppHandle,
     state: &State<'_, Arc<AppState>>,
 ) -> Result<RunSettings, AppError> {
-    let (model_id, custom_models, general_threshold, character_threshold, artist_threshold) = {
+    let (
+        model_id,
+        venv_path,
+        custom_models,
+        general_threshold,
+        character_threshold,
+        artist_threshold,
+    ) = {
         let config = state.config.read().await;
         (
             config.interrogator_model.clone(),
+            config.venv_path.clone(),
             config.interrogator_custom_models.clone(),
             config.interrogator_general_threshold,
             config.interrogator_character_threshold,
@@ -43,42 +93,67 @@ async fn prepare_run(
 
     let root_dir = { state.interrogator.read().await.root_dir() };
     let model_dir = crate::interrogator::resolve_model_dir(&model_id, &root_dir, &custom_models)?;
-
-    // Custom models already have their files on disk; only download for built-in ones.
     let is_custom = custom_models.iter().any(|m| m.id == model_id);
-    if !is_custom {
-        if !crate::interrogator::is_model_downloaded_at(&model_dir) {
-            crate::interrogator::ensure_model_downloaded_at(
-                app,
-                &state.http_client,
-                &model_dir,
-                &model_id,
-            )
-            .await?;
-        }
-        if !crate::interrogator::is_ort_library_present_at(&root_dir) {
-            crate::interrogator::ensure_ort_library_at(app, &state.http_client, &root_dir).await?;
-        }
-    }
-    if artist_threshold.is_some() {
-        if !crate::kaloscope::is_downloaded_at(&root_dir) {
-            crate::kaloscope::ensure_downloaded_at(app, &state.http_client, &root_dir).await?;
-        }
-        if !crate::interrogator::is_ort_library_present_at(&root_dir) {
-            crate::interrogator::ensure_ort_library_at(app, &state.http_client, &root_dir).await?;
-        }
-    }
+
+    ensure_model_and_runtime(
+        app,
+        state,
+        &model_id,
+        &model_dir,
+        is_custom,
+        artist_threshold.is_some(),
+    )
+    .await?;
 
     Ok(RunSettings {
         model_id,
+        venv_path,
         model_dir,
-        general_threshold,
-        character_threshold,
+        thresholds: CategoryThresholds {
+            general: general_threshold,
+            character: character_threshold,
+            copyright: 0.5,
+            artist: 0.5,
+            meta: general_threshold,
+            rating: 0.0,
+        },
         artist_threshold,
+        artist_top_k: crate::kaloscope::MAX_ARTISTS,
     })
 }
 
-/// Shared helper: ensure model downloaded, read thresholds, run inference on blocking thread.
+async fn resolve_desktop_image_bytes(
+    image_base64: Option<String>,
+    gallery_filename: Option<String>,
+    file_path: Option<String>,
+) -> Result<Vec<u8>, AppError> {
+    let sources =
+        image_base64.is_some() as u8 + gallery_filename.is_some() as u8 + file_path.is_some() as u8;
+    if sources != 1 {
+        return Err(AppError::InterrogatorError(
+            "Provide exactly one image source (imageBase64, galleryFilename, or filePath).".into(),
+        ));
+    }
+    if let Some(b64) = image_base64 {
+        use base64::Engine;
+        return base64::engine::general_purpose::STANDARD
+            .decode(&b64)
+            .map_err(|e| AppError::InterrogatorError(format!("Invalid base64: {}", e)));
+    }
+    if let Some(filename) = gallery_filename {
+        if !crate::commands::api::is_single_safe_filename(&filename) {
+            return Err(AppError::Other("Invalid filename".into()));
+        }
+        let dir = crate::config::gallery_dir()
+            .ok_or_else(|| AppError::Other("Cannot find gallery directory".into()))?;
+        return std::fs::read(dir.join(&filename)).map_err(AppError::from);
+    }
+    let path = file_path.unwrap_or_default();
+    std::fs::read(&path)
+        .map_err(|e| AppError::InterrogatorError(format!("Failed to read image file: {}", e)))
+}
+
+/// Shared helper: ensure model downloaded, read thresholds, run hybrid inference.
 async fn run_interrogation(
     app: &AppHandle,
     state: &State<'_, Arc<AppState>>,
@@ -87,24 +162,28 @@ async fn run_interrogation(
     let settings = prepare_run(app, state).await?;
 
     let app2 = app.clone();
-    let interrogator = state.interrogator.clone();
+    let app_state = Arc::clone(state.inner());
     let image_bytes = Arc::new(image_bytes);
     let bytes = image_bytes.clone();
     let mut result = tokio::task::spawn_blocking(move || {
-        let mut guard = interrogator.blocking_write();
-        // Switching models drops any cached session, so this must precede the
-        // load check or a stale session would be reported as already loaded.
-        guard.set_model(&settings.model_id, settings.model_dir);
-        if guard.needs_load(settings.artist_threshold.is_some()) {
+        let needs_load = {
+            let mut guard = app_state.interrogator.blocking_write();
+            guard.set_model(&settings.model_id, settings.model_dir.clone());
+            guard.needs_load(settings.artist_threshold.is_some())
+        };
+        if needs_load {
             app2.emit("interrogator:stage", "loading_model").ok();
         }
-        guard.load_session()?;
         app2.emit("interrogator:stage", "running_inference").ok();
-        guard.interrogate_bytes(
+        interrogator_ops::run_hybrid_interrogation_blocking(
+            &app_state,
+            &settings.venv_path,
+            &settings.model_id,
+            settings.model_dir,
             &bytes,
-            settings.general_threshold,
-            settings.character_threshold,
+            settings.thresholds,
             settings.artist_threshold,
+            settings.artist_top_k,
         )
     })
     .await
@@ -113,31 +192,44 @@ async fn run_interrogation(
     Ok(result)
 }
 
-/// Shared helper that takes a DynamicImage directly (avoids decode round-trip).
+/// Shared helper that takes a DynamicImage directly (clipboard flow).
 async fn run_interrogation_from_image(
     app: &AppHandle,
     state: &State<'_, Arc<AppState>>,
     img: image::DynamicImage,
 ) -> Result<InterrogationResult, AppError> {
     let settings = prepare_run(app, state).await?;
+    let is_python = crate::interrogator::find_model(&settings.model_id)
+        .map(|m| m.family.is_python())
+        .unwrap_or(false);
+
+    if is_python {
+        let mut cursor = std::io::Cursor::new(Vec::new());
+        img.write_to(&mut cursor, image::ImageFormat::Png)
+            .map_err(|e| AppError::InterrogatorError(format!("Failed to encode image: {}", e)))?;
+        return run_interrogation(app, state, cursor.into_inner()).await;
+    }
 
     let app2 = app.clone();
-    let interrogator = state.interrogator.clone();
+    let app_state = Arc::clone(state.inner());
     let img = Arc::new(img);
     let frame = img.clone();
     let mut result = tokio::task::spawn_blocking(move || {
-        let mut guard = interrogator.blocking_write();
+        if let Ok(mut py_guard) = app_state.python_tagger.lock() {
+            py_guard.unload();
+        }
+        let mut guard = app_state.interrogator.blocking_write();
         guard.set_model(&settings.model_id, settings.model_dir);
         if guard.needs_load(settings.artist_threshold.is_some()) {
             app2.emit("interrogator:stage", "loading_model").ok();
         }
         guard.load_session()?;
         app2.emit("interrogator:stage", "running_inference").ok();
-        guard.interrogate(
+        guard.interrogate_with_thresholds(
             (*frame).clone(),
-            settings.general_threshold,
-            settings.character_threshold,
+            settings.thresholds,
             settings.artist_threshold,
+            settings.artist_top_k,
         )
     })
     .await
@@ -250,6 +342,14 @@ pub async fn delete_interrogator_model(
             config.interrogator_custom_models.clone(),
         )
     };
+    let is_python = crate::interrogator::find_model(&model_id)
+        .map(|m| m.family.is_python())
+        .unwrap_or(false);
+    if is_python {
+        if let Ok(mut py_guard) = state.python_tagger.lock() {
+            py_guard.unload();
+        }
+    }
     crate::interrogator::delete_model_files_at(&root_dir, &model_id, &custom_models)?;
 
     state
@@ -336,4 +436,179 @@ pub async fn remove_custom_interrogator_model(
     }
     crate::config::save_config(&config).map_err(AppError::Other)?;
     Ok(())
+}
+
+/// Run interrogation from the dedicated Tagger tab with an explicit model id and
+/// low threshold floor so the frontend can adjust category sliders live.
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub async fn tagger_interrogate(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    model_id: String,
+    image_base64: Option<String>,
+    gallery_filename: Option<String>,
+    file_path: Option<String>,
+    floor_threshold: Option<f32>,
+    detect_artists: Option<bool>,
+    artist_top_k: Option<usize>,
+) -> Result<InterrogationResult, AppError> {
+    let image_bytes =
+        resolve_desktop_image_bytes(image_base64, gallery_filename, file_path).await?;
+    let floor = floor_threshold.unwrap_or(0.03).clamp(0.01, 0.99);
+    let thresholds = CategoryThresholds::floor(floor);
+    let detect_artists = detect_artists.unwrap_or(false);
+    let artist_top_k = artist_top_k.unwrap_or(10).clamp(1, 25);
+
+    let (venv_path, custom_models, artist_threshold) = {
+        let config = state.config.read().await;
+        (
+            config.venv_path.clone(),
+            config.interrogator_custom_models.clone(),
+            detect_artists.then_some(0.001_f32),
+        )
+    };
+    let root_dir = { state.interrogator.read().await.root_dir() };
+    let model_dir = crate::interrogator::resolve_model_dir(&model_id, &root_dir, &custom_models)?;
+    let is_custom = custom_models.iter().any(|m| m.id == model_id);
+
+    ensure_model_and_runtime(
+        &app,
+        &state,
+        &model_id,
+        &model_dir,
+        is_custom,
+        detect_artists,
+    )
+    .await?;
+
+    let app2 = app.clone();
+    let app_state = Arc::clone(state.inner());
+    let image_bytes = Arc::new(image_bytes);
+    let bytes = image_bytes.clone();
+    let mut result = tokio::task::spawn_blocking(move || {
+        let needs_load = {
+            let mut guard = app_state.interrogator.blocking_write();
+            guard.set_model(&model_id, model_dir.clone());
+            guard.needs_load(detect_artists)
+        };
+        if needs_load {
+            app2.emit("interrogator:stage", "loading_model").ok();
+        }
+        app2.emit("interrogator:stage", "running_inference").ok();
+        interrogator_ops::run_hybrid_interrogation_blocking(
+            &app_state,
+            &venv_path,
+            &model_id,
+            model_dir,
+            &bytes,
+            thresholds,
+            artist_threshold,
+            artist_top_k,
+        )
+    })
+    .await
+    .map_err(|e| AppError::InterrogatorError(format!("Inference task failed: {}", e)))??;
+    result.image_token = Some(state.interrogate_frames.insert(Frame::Bytes(image_bytes)));
+    Ok(result)
+}
+
+/// Run Kaloscope 3.0 artist detection standalone and return top `top_k` matches.
+#[tauri::command]
+pub async fn tagger_detect_artists(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    image_base64: Option<String>,
+    gallery_filename: Option<String>,
+    file_path: Option<String>,
+    top_k: Option<usize>,
+) -> Result<Vec<TagResult>, AppError> {
+    let image_bytes =
+        resolve_desktop_image_bytes(image_base64, gallery_filename, file_path).await?;
+    let top_k = top_k.unwrap_or(10).clamp(1, 25);
+
+    let root_dir = { state.interrogator.read().await.root_dir() };
+    if !crate::kaloscope::is_downloaded_at(&root_dir) {
+        crate::kaloscope::ensure_downloaded_at(&app, &state.http_client, &root_dir).await?;
+    }
+    if !crate::interrogator::is_ort_library_present_at(&root_dir) {
+        crate::interrogator::ensure_ort_library_at(&app, &state.http_client, &root_dir).await?;
+    }
+
+    let app2 = app.clone();
+    let interrogator = state.interrogator.clone();
+    tokio::task::spawn_blocking(move || {
+        app2.emit("interrogator:stage", "running_inference").ok();
+        let mut guard = interrogator.blocking_write();
+        guard.detect_artists_only(&image_bytes, top_k, 0.001)
+    })
+    .await
+    .map_err(|e| AppError::InterrogatorError(format!("Artist detection task failed: {}", e)))?
+}
+
+/// Explicitly pre-download a model (or `kaloscope-3`) without running inference.
+#[tauri::command]
+pub async fn tagger_download_model(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    model_id: String,
+) -> Result<(), AppError> {
+    let custom_models = { state.config.read().await.interrogator_custom_models.clone() };
+    if custom_models.iter().any(|m| m.id == model_id) {
+        return Ok(());
+    }
+    let root_dir = { state.interrogator.read().await.root_dir() };
+    let model_dir = if model_id == crate::kaloscope::MODEL_ID {
+        crate::kaloscope::model_dir(&root_dir)
+    } else {
+        crate::interrogator::resolve_model_dir(&model_id, &root_dir, &custom_models)?
+    };
+    ensure_model_and_runtime(&app, &state, &model_id, &model_dir, false, false).await
+}
+
+/// Unload cached ONNX sessions and stop the Python tagger worker to free RAM/VRAM.
+#[tauri::command]
+pub async fn tagger_unload_models(state: State<'_, Arc<AppState>>) -> Result<(), AppError> {
+    let app_state = Arc::clone(state.inner());
+    tokio::task::spawn_blocking(move || interrogator_ops::unload_all_blocking(&app_state))
+        .await
+        .map_err(|e| AppError::InterrogatorError(format!("Unload task failed: {}", e)))?;
+    Ok(())
+}
+
+/// Probe the managed ComfyUI Python venv for torch, timm, safetensors, and GPU support.
+#[tauri::command]
+pub async fn tagger_python_status(
+    state: State<'_, Arc<AppState>>,
+) -> Result<PythonTaggerStatus, AppError> {
+    let venv_path = { state.config.read().await.venv_path.clone() };
+    Ok(crate::interrogator_py::check_python_status(&venv_path).await)
+}
+
+/// Build a base64-encoded ZIP containing sanitized `{stem}.txt` caption files.
+#[tauri::command]
+pub async fn tagger_export_batch_zip(entries: Vec<BatchZipEntry>) -> Result<String, AppError> {
+    tokio::task::spawn_blocking(move || interrogator_ops::build_batch_txt_zip(entries))
+        .await
+        .map_err(|e| AppError::InterrogatorError(format!("ZIP task failed: {}", e)))?
+}
+
+/// Look up Danbooru / Safebooru post counts for artist names.
+#[tauri::command]
+pub async fn tagger_booru_artist_info(
+    state: State<'_, Arc<AppState>>,
+    names: Vec<String>,
+    safebooru: bool,
+) -> Result<HashMap<String, u64>, AppError> {
+    interrogator_ops::fetch_booru_artist_counts(&state.http_client, &names, safebooru).await
+}
+
+/// Fetch one safe preview thumbnail for an artist as a data URI (CSP/CORS safe).
+#[tauri::command]
+pub async fn tagger_booru_artist_preview(
+    state: State<'_, Arc<AppState>>,
+    artist: String,
+    safebooru: bool,
+) -> Result<Option<String>, AppError> {
+    interrogator_ops::fetch_booru_artist_preview(&state.http_client, &artist, safebooru).await
 }

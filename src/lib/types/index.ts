@@ -980,6 +980,15 @@ export interface QueueDisplayItem {
   raw: unknown;
 }
 
+export interface CategoryThresholds {
+  general: number;
+  character: number;
+  copyright: number;
+  artist: number;
+  meta: number;
+  rating: number;
+}
+
 export interface TagResult {
   name: string;
   confidence: number;
@@ -990,6 +999,7 @@ export interface InterrogationResult {
   artist_tags: TagResult[];
   general_tags: TagResult[];
   copyright_tags: TagResult[];
+  meta_tags?: TagResult[];
   rating_tags: TagResult[];
   /** Reaches the interrogated image server-side, for `describeImage`. */
   image_token?: string;
@@ -1006,6 +1016,8 @@ export interface InterrogationResult {
 export interface InterrogatorModelStatus {
   id: string;
   label: string;
+  group: string;
+  description: string;
   repo: string | null;
   size_bytes: number;
   input_size: number;
@@ -1013,6 +1025,26 @@ export interface InterrogatorModelStatus {
   is_custom: boolean;
   /** The Kaloscope artist detector: shown in the downloaded list, never in the tagger picker. */
   is_artist_detector: boolean;
+  recommended: boolean;
+  requires_python: boolean;
+  default_thresholds: CategoryThresholds;
+  supported_categories: string[];
+  license_note?: string | null;
+}
+
+export interface TaggerPythonStatus {
+  python_available: boolean;
+  python_path: string | null;
+  has_torch: boolean;
+  has_timm: boolean;
+  has_safetensors: boolean;
+  has_gpu: boolean;
+  missing_packages: string[];
+}
+
+export interface BatchZipEntry {
+  filename: string;
+  content: string;
 }
 
 export interface GpuWorkerInfo {

@@ -17,6 +17,7 @@ export type MobilePage =
   | "scene"
   | "comic"
   | "gallery"
+  | "tagger"
   | "modelhub"
   | "artists"
   | "characters"
@@ -36,6 +37,7 @@ export function allDestinations(opts: MobileNavOptions): MobileNavId[] {
     "generate",
     "video",
     "gallery",
+    "tagger",
     "music",
     "artists",
     "characters",
@@ -55,6 +57,7 @@ const LABEL_KEYS: Record<MobileNavId, string> = {
   video: "generation.mode.video",
   music: "nav.music",
   gallery: "nav.gallery",
+  tagger: "nav.tagger",
   modelhub: "nav.modelhub",
   artists: "nav.artists",
   characters: "artist_gallery.tab_characters",

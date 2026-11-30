@@ -798,6 +798,8 @@ pub struct AppState {
     #[cfg(any(feature = "desktop", feature = "server"))]
     pub interrogator: Arc<RwLock<InterrogatorState>>,
     #[cfg(any(feature = "desktop", feature = "server"))]
+    pub python_tagger: Arc<std::sync::Mutex<crate::interrogator_py::PythonTaggerWorker>>,
+    #[cfg(any(feature = "desktop", feature = "server"))]
     pub prompt_assistant: Arc<PromptAssistant>,
     /// Interrogated images the prompt assistant can still describe in words.
     #[cfg(any(feature = "desktop", feature = "server"))]
@@ -932,6 +934,10 @@ impl AppState {
             http_client_no_redirect,
             #[cfg(any(feature = "desktop", feature = "server"))]
             interrogator: Arc::new(RwLock::new(InterrogatorState::new())),
+            #[cfg(any(feature = "desktop", feature = "server"))]
+            python_tagger: Arc::new(std::sync::Mutex::new(
+                crate::interrogator_py::PythonTaggerWorker::default(),
+            )),
             #[cfg(any(feature = "desktop", feature = "server"))]
             prompt_assistant,
             #[cfg(any(feature = "desktop", feature = "server"))]

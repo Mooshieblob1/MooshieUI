@@ -169,6 +169,17 @@ impl ArtistDetector {
     /// whatever their score. Callers split them at the user's threshold, so the
     /// near misses can still be offered when nothing clears it.
     pub fn detect(&mut self, img: &image::DynamicImage) -> Result<Vec<TagResult>, AppError> {
+        self.detect_top_k(img, MAX_ARTISTS, 0.0)
+    }
+
+    /// Score `img` and return up to `top_k` best artist matches with softmax
+    /// probability >= `min_prob`, highest first.
+    pub fn detect_top_k(
+        &mut self,
+        img: &image::DynamicImage,
+        top_k: usize,
+        min_prob: f32,
+    ) -> Result<Vec<TagResult>, AppError> {
         let session = self
             .session
             .as_mut()
@@ -206,8 +217,8 @@ impl ArtistDetector {
         Ok(top_artists(
             &softmax(&logits),
             &self.labels,
-            0.0,
-            MAX_ARTISTS,
+            min_prob,
+            top_k,
         ))
     }
 }

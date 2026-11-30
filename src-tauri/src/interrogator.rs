@@ -3,16 +3,21 @@ use std::sync::Mutex;
 use std::time::Instant;
 
 use ort::session::Session;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 #[cfg(feature = "desktop")]
 use tauri::{AppHandle, Emitter};
 
 use crate::config;
 use crate::error::AppError;
+use crate::interrogator_families::{
+    parse_camie_v2_metadata, parse_oppaioracle_csv, parse_pixai_v1_tags_json,
+    partition_probabilities, preprocess_animetimm, preprocess_camie_v2, preprocess_oppaioracle,
+    preprocess_pixai_v09, preprocess_pixai_v10, preprocess_wd_v3, sigmoid, AnimetimmPreprocess,
+};
 #[cfg(feature = "desktop")]
 use crate::setup::DownloadProgress;
 
-/// ONNX Runtime version matching ort-sys 2.0.0-rc.12 pre-built binaries.
+/// ONNX Runtime version matching ort-sys 2.0.0-rc.15 pre-built binaries.
 const ORT_VERSION: &str = "1.24.2";
 
 #[cfg(target_os = "linux")]
@@ -29,20 +34,123 @@ pub const TAGS_FILENAME: &str = "selected_tags.csv";
 /// predate the picker keep their files under this id (see `migrate_legacy_layout`).
 pub const DEFAULT_INTERROGATOR_MODEL: &str = "wd-eva02-large-tagger-v3";
 
-/// A tagger the user can pick in Settings.
-///
-/// Every entry must be a WD v3-family ONNX tagger: identical padded-square
-/// NHWC/BGR preprocessing, identical `selected_tags.csv` schema, and the same
-/// 10861-class sigmoid output. A model that breaks any of those assumptions
-/// needs more than a new row here.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TaggerFamily {
+    WdV3Onnx,
+    PixaiV09Onnx,
+    PixaiV10Onnx,
+    AnimetimmOnnx,
+    CamieV2Onnx,
+    OppaiOracleOnnx,
+    Wd14SafetensorsPy,
+    AnimetimmPy,
+}
+
+impl TaggerFamily {
+    pub const fn is_python(self) -> bool {
+        matches!(self, Self::Wd14SafetensorsPy | Self::AnimetimmPy)
+    }
+
+    pub const fn python_family_key(self) -> Option<&'static str> {
+        match self {
+            Self::Wd14SafetensorsPy => Some("wd14_st"),
+            Self::AnimetimmPy => Some("animetimm"),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct CategoryThresholds {
+    pub general: f32,
+    pub character: f32,
+    pub copyright: f32,
+    pub artist: f32,
+    pub meta: f32,
+    pub rating: f32,
+}
+
+impl CategoryThresholds {
+    pub const fn wd_default() -> Self {
+        Self {
+            general: 0.35,
+            character: 0.85,
+            copyright: 0.35,
+            artist: 0.35,
+            meta: 0.35,
+            rating: 0.0,
+        }
+    }
+
+    pub const fn floor(floor: f32) -> Self {
+        Self {
+            general: floor,
+            character: floor,
+            copyright: floor,
+            artist: floor,
+            meta: floor,
+            rating: 0.0,
+        }
+    }
+}
+
+impl Default for CategoryThresholds {
+    fn default() -> Self {
+        Self::wd_default()
+    }
+}
+
+const CATS_WD: &[&str] = &["general", "character", "rating"];
+const CATS_PIXAI_V09: &[&str] = &["general", "character"];
+const CATS_PIXAI_V10: &[&str] = &[
+    "general",
+    "character",
+    "copyright",
+    "artist",
+    "meta",
+    "rating",
+];
+const CATS_CAMIE: &[&str] = &["general", "character", "copyright", "meta", "rating"];
+const CATS_OPPAI: &[&str] = &[
+    "general",
+    "character",
+    "copyright",
+    "artist",
+    "meta",
+    "rating",
+];
+
+const FILES_WD: &[&str] = &["model.onnx", "selected_tags.csv"];
+const FILES_PIXAI_V10: &[&str] = &["model.onnx", "model.onnx.data", "tags.json"];
+const FILES_ANIMETIMM_ONNX: &[&str] = &["model.onnx", "selected_tags.csv", "preprocess.json"];
+const FILES_CAMIE: &[&str] = &["camie-tagger-v2.onnx", "camie-tagger-v2-metadata.json"];
+const FILES_WD_CANARY_PY: &[&str] = &["model.safetensors", "config.json", "selected_tags.csv"];
+const FILES_ANIMETIMM_PY: &[&str] = &[
+    "model.safetensors",
+    "config.json",
+    "preprocess.json",
+    "selected_tags.csv",
+];
+
+/// A built-in tagger the user can pick in the Tagger tab or Settings.
 #[derive(Debug, Clone, Serialize)]
 pub struct InterrogatorModelInfo {
     pub id: &'static str,
     pub label: &'static str,
+    pub group: &'static str,
+    pub description: &'static str,
+    pub family: TaggerFamily,
     pub repo: &'static str,
-    /// Size of `model.onnx`, shown in Settings before the user commits to a download.
+    pub files: &'static [&'static str],
+    /// Total download size across required files, shown before download.
     pub size_bytes: u64,
     pub input_size: u32,
+    pub recommended: bool,
+    pub requires_python: bool,
+    pub default_thresholds: CategoryThresholds,
+    pub supported_categories: &'static [&'static str],
+    pub license_note: Option<&'static str>,
 }
 
 /// The first entry is the default and the fallback for unknown ids.
@@ -50,55 +158,287 @@ pub const INTERROGATOR_MODELS: &[InterrogatorModelInfo] = &[
     InterrogatorModelInfo {
         id: "wd-eva02-large-tagger-v3",
         label: "WD EVA02 Large v3",
+        group: "wdtagger",
+        description: "Balanced accuracy across anime illustrations",
+        family: TaggerFamily::WdV3Onnx,
         repo: "SmilingWolf/wd-eva02-large-tagger-v3",
+        files: FILES_WD,
         size_bytes: 1_260_435_999,
         input_size: 448,
+        recommended: true,
+        requires_python: false,
+        default_thresholds: CategoryThresholds::wd_default(),
+        supported_categories: CATS_WD,
+        license_note: None,
     },
     InterrogatorModelInfo {
         id: "wd-vit-large-tagger-v3",
         label: "WD ViT Large v3",
+        group: "wdtagger",
+        description: "Strong general ViT v3 backbone",
+        family: TaggerFamily::WdV3Onnx,
         repo: "SmilingWolf/wd-vit-large-tagger-v3",
+        files: FILES_WD,
         size_bytes: 1_260_645_673,
         input_size: 448,
+        recommended: false,
+        requires_python: false,
+        default_thresholds: CategoryThresholds::wd_default(),
+        supported_categories: CATS_WD,
+        license_note: None,
     },
     InterrogatorModelInfo {
         id: "wd-swinv2-tagger-v3",
         label: "WD SwinV2 v3",
+        group: "wdtagger",
+        description: "Fast and balanced SwinV2 WD tagger",
+        family: TaggerFamily::WdV3Onnx,
         repo: "SmilingWolf/wd-swinv2-tagger-v3",
+        files: FILES_WD,
         size_bytes: 467_460_978,
         input_size: 448,
+        recommended: false,
+        requires_python: false,
+        default_thresholds: CategoryThresholds::wd_default(),
+        supported_categories: CATS_WD,
+        license_note: None,
     },
     InterrogatorModelInfo {
         id: "wd-convnext-tagger-v3",
         label: "WD ConvNeXt v3",
+        group: "wdtagger",
+        description: "Lightweight convolutional WD v3 tagger",
+        family: TaggerFamily::WdV3Onnx,
         repo: "SmilingWolf/wd-convnext-tagger-v3",
+        files: FILES_WD,
         size_bytes: 394_990_732,
         input_size: 448,
+        recommended: false,
+        requires_python: false,
+        default_thresholds: CategoryThresholds::wd_default(),
+        supported_categories: CATS_WD,
+        license_note: None,
     },
     InterrogatorModelInfo {
         id: "wd-vit-tagger-v3",
         label: "WD ViT v3",
+        group: "wdtagger",
+        description: "Compact ViT WD v3 tagger",
+        family: TaggerFamily::WdV3Onnx,
         repo: "SmilingWolf/wd-vit-tagger-v3",
+        files: FILES_WD,
         size_bytes: 378_536_310,
         input_size: 448,
+        recommended: false,
+        requires_python: false,
+        default_thresholds: CategoryThresholds::wd_default(),
+        supported_categories: CATS_WD,
+        license_note: None,
+    },
+    InterrogatorModelInfo {
+        id: "wd-eva02-canary-2026",
+        label: "EVA02 Canary (2026)",
+        group: "wdtagger",
+        description: "WD EVA02 updated to 2026 Danbooru tags",
+        family: TaggerFamily::Wd14SafetensorsPy,
+        repo: "ashen-sensored/wd-eva02-tagger-2026-canary",
+        files: FILES_WD_CANARY_PY,
+        size_bytes: 1_284_273_621,
+        input_size: 448,
+        recommended: true,
+        requires_python: true,
+        default_thresholds: CategoryThresholds {
+            general: 0.55,
+            character: 0.80,
+            copyright: 0.55,
+            artist: 0.55,
+            meta: 0.55,
+            rating: 0.0,
+        },
+        supported_categories: CATS_WD,
+        license_note: None,
+    },
+    InterrogatorModelInfo {
+        id: "pixai-v0.9",
+        label: "PixAI v0.9",
+        group: "wdtagger",
+        description: "EVA02 fine-tune with 13,461 general & character tags",
+        family: TaggerFamily::PixaiV09Onnx,
+        repo: "deepghs/pixai-tagger-v0.9-onnx",
+        files: FILES_WD,
+        size_bytes: 1_271_962_722,
+        input_size: 448,
+        recommended: false,
+        requires_python: false,
+        default_thresholds: CategoryThresholds::wd_default(),
+        supported_categories: CATS_PIXAI_V09,
+        license_note: None,
+    },
+    InterrogatorModelInfo {
+        id: "pixai-v1.0",
+        label: "PixAI v1.0",
+        group: "wdtagger",
+        description: "SAM3-based tagger with 30,877 tags across six categories",
+        family: TaggerFamily::PixaiV10Onnx,
+        repo: "noaione/pixai-tagger-v1.0-onnx",
+        files: FILES_PIXAI_V10,
+        size_bytes: 1_958_572_964,
+        input_size: 1008,
+        recommended: true,
+        requires_python: false,
+        default_thresholds: CategoryThresholds {
+            general: 0.17,
+            character: 0.27,
+            copyright: 0.24,
+            artist: 0.15,
+            meta: 0.17,
+            rating: 0.41,
+        },
+        supported_categories: CATS_PIXAI_V10,
+        license_note: None,
+    },
+    InterrogatorModelInfo {
+        id: "animetimm-mobilenetv4",
+        label: "Animetimm MobileNetV4",
+        group: "animetimm",
+        description: "Ultra-fast compact dbv4 tagger",
+        family: TaggerFamily::AnimetimmOnnx,
+        repo: "Mooshie/mobilenetv4_conv_aa_large.dbv4-full",
+        files: FILES_ANIMETIMM_ONNX,
+        size_bytes: 192_517_631,
+        input_size: 448,
+        recommended: false,
+        requires_python: false,
+        default_thresholds: CategoryThresholds::wd_default(),
+        supported_categories: CATS_WD,
+        license_note: None,
+    },
+    InterrogatorModelInfo {
+        id: "animetimm-swinv2-base",
+        label: "Animetimm SwinV2 Base",
+        group: "animetimm",
+        description: "Fast SwinV2 dbv4 tagger",
+        family: TaggerFamily::AnimetimmOnnx,
+        repo: "Mooshie/swinv2_base_window8_256.dbv4-full",
+        files: FILES_ANIMETIMM_ONNX,
+        size_bytes: 473_332_079,
+        input_size: 448,
+        recommended: false,
+        requires_python: false,
+        default_thresholds: CategoryThresholds::wd_default(),
+        supported_categories: CATS_WD,
+        license_note: None,
+    },
+    InterrogatorModelInfo {
+        id: "animetimm-caformer-b36",
+        label: "Animetimm CAFormer B36",
+        group: "animetimm",
+        description: "Balanced hybrid CNN/Transformer dbv4 tagger",
+        family: TaggerFamily::AnimetimmOnnx,
+        repo: "Mooshie/caformer_b36.dbv4-full",
+        files: FILES_ANIMETIMM_ONNX,
+        size_bytes: 540_374_321,
+        input_size: 384,
+        recommended: false,
+        requires_python: false,
+        default_thresholds: CategoryThresholds::wd_default(),
+        supported_categories: CATS_WD,
+        license_note: None,
+    },
+    InterrogatorModelInfo {
+        id: "animetimm-eva02-large",
+        label: "Animetimm EVA02 Large",
+        group: "animetimm",
+        description: "High-accuracy EVA02 dbv4 tagger",
+        family: TaggerFamily::AnimetimmOnnx,
+        repo: "Mooshie/eva02_large_patch14_448.dbv4-full",
+        files: FILES_ANIMETIMM_ONNX,
+        size_bytes: 1_272_233_889,
+        input_size: 448,
+        recommended: false,
+        requires_python: false,
+        default_thresholds: CategoryThresholds::wd_default(),
+        supported_categories: CATS_WD,
+        license_note: None,
+    },
+    InterrogatorModelInfo {
+        id: "animetimm-convnextv2-huge",
+        label: "Animetimm ConvNeXtV2 Huge",
+        group: "animetimm",
+        description: "Flagship dbv4 tagger (runs via PyTorch GPU venv)",
+        family: TaggerFamily::AnimetimmPy,
+        repo: "Mooshie/convnextv2_huge.dbv4-full",
+        files: FILES_ANIMETIMM_PY,
+        size_bytes: 2_774_172_094,
+        input_size: 512,
+        recommended: true,
+        requires_python: true,
+        default_thresholds: CategoryThresholds::wd_default(),
+        supported_categories: CATS_WD,
+        license_note: None,
+    },
+    InterrogatorModelInfo {
+        id: "camie-v2",
+        label: "Camie v2",
+        group: "camie",
+        description: "70,527 Danbooru tags with refined multi-head predictions",
+        family: TaggerFamily::CamieV2Onnx,
+        repo: "Camais03/camie-tagger-v2",
+        files: FILES_CAMIE,
+        size_bytes: 796_755_507,
+        input_size: 512,
+        recommended: false,
+        requires_python: false,
+        default_thresholds: CategoryThresholds::wd_default(),
+        supported_categories: CATS_CAMIE,
+        license_note: None,
+    },
+    InterrogatorModelInfo {
+        id: "oppaioracle-x1.1",
+        label: "OppaiOracle X1.1",
+        group: "oppaioracle",
+        description: "Experimental ViT trained from scratch (~15k tags, aspect-preserving)",
+        family: TaggerFamily::OppaiOracleOnnx,
+        repo: "Grio43/OppaiOracle-experimental-X1.1",
+        files: FILES_WD,
+        size_bytes: 592_830_663,
+        input_size: 448,
+        recommended: false,
+        requires_python: false,
+        default_thresholds: CategoryThresholds {
+            general: 0.71,
+            character: 0.71,
+            copyright: 0.71,
+            artist: 0.71,
+            meta: 0.71,
+            rating: 0.0,
+        },
+        supported_categories: CATS_OPPAI,
+        license_note: Some("Educational Use Only (non-commercial, attribution required)"),
     },
 ];
 
-/// A registry entry plus whether its files are already on disk. Settings uses
-/// the flag to label a model as downloaded and to offer the delete action.
-/// Custom models are included with `is_custom: true` and `repo: None`.
+/// A registry entry plus whether its files are already on disk.
 #[derive(Debug, Clone, Serialize)]
 pub struct InterrogatorModelStatus {
     pub id: String,
     pub label: String,
+    pub group: String,
+    pub description: String,
     pub repo: Option<String>,
     pub size_bytes: u64,
     pub input_size: u32,
     pub downloaded: bool,
     pub is_custom: bool,
     /// The Kaloscope artist detector: listed so Settings can show and delete
-    /// its download, but never offered as a tagger in the model picker.
+    /// its download, but never offered as a general tagger in the model picker.
     pub is_artist_detector: bool,
+    pub recommended: bool,
+    pub requires_python: bool,
+    pub default_thresholds: CategoryThresholds,
+    pub supported_categories: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub license_note: Option<String>,
 }
 
 /// Status of every selectable model (built-in + custom), given the root that
@@ -112,35 +452,60 @@ pub fn model_statuses_with_custom(
         .map(|info| InterrogatorModelStatus {
             id: info.id.to_string(),
             label: info.label.to_string(),
+            group: info.group.to_string(),
+            description: info.description.to_string(),
             repo: Some(info.repo.to_string()),
             size_bytes: info.size_bytes,
             input_size: info.input_size,
-            downloaded: is_model_downloaded_at(&root_dir.join(info.id)),
+            downloaded: is_builtin_model_downloaded_at(&root_dir.join(info.id), info),
             is_custom: false,
             is_artist_detector: false,
+            recommended: info.recommended,
+            requires_python: info.requires_python,
+            default_thresholds: info.default_thresholds,
+            supported_categories: info
+                .supported_categories
+                .iter()
+                .map(|s| (*s).to_string())
+                .collect(),
+            license_note: info.license_note.map(|s| s.to_string()),
         })
         .collect();
     for custom in custom_models {
         statuses.push(InterrogatorModelStatus {
             id: custom.id.clone(),
             label: custom.label.clone(),
+            group: "custom".to_string(),
+            description: "Local custom WD v3 ONNX tagger".to_string(),
             repo: None,
             size_bytes: 0,
             input_size: 0,
             downloaded: is_model_downloaded_at(&std::path::PathBuf::from(&custom.path)),
             is_custom: true,
             is_artist_detector: false,
+            recommended: false,
+            requires_python: false,
+            default_thresholds: CategoryThresholds::wd_default(),
+            supported_categories: CATS_WD.iter().map(|s| (*s).to_string()).collect(),
+            license_note: None,
         });
     }
     statuses.push(InterrogatorModelStatus {
         id: crate::kaloscope::MODEL_ID.to_string(),
         label: crate::kaloscope::MODEL_LABEL.to_string(),
+        group: "artist".to_string(),
+        description: "DINOv3 44,129-artist similarity classifier".to_string(),
         repo: Some(crate::kaloscope::REPO.to_string()),
         size_bytes: crate::kaloscope::MODEL_SIZE_BYTES,
         input_size: crate::kaloscope::INPUT_SIZE,
         downloaded: crate::kaloscope::is_downloaded_at(root_dir),
         is_custom: false,
         is_artist_detector: true,
+        recommended: true,
+        requires_python: false,
+        default_thresholds: CategoryThresholds::wd_default(),
+        supported_categories: vec!["artist".to_string()],
+        license_note: Some("Meta DINOv3 License".to_string()),
     });
     statuses
 }
@@ -180,18 +545,20 @@ fn file_url(info: &InterrogatorModelInfo, filename: &str) -> String {
     )
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TagResult {
     pub name: String,
     pub confidence: f32,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct InterrogationResult {
     pub character_tags: Vec<TagResult>,
     pub artist_tags: Vec<TagResult>,
     pub general_tags: Vec<TagResult>,
     pub copyright_tags: Vec<TagResult>,
+    #[serde(default)]
+    pub meta_tags: Vec<TagResult>,
     pub rating_tags: Vec<TagResult>,
     /// Reaches the interrogated image in `AppState::interrogate_frames`, so
     /// the prompt assistant can describe it without the client sending it
@@ -205,7 +572,7 @@ pub struct InterrogationResult {
 }
 
 /// What the Kaloscope pass saw beyond the artists it added to `artist_tags`.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ArtistDetection {
     /// The threshold the run used (0-1).
     pub threshold: f32,
@@ -226,12 +593,13 @@ pub struct InterrogatorState {
     /// Holds the shared ONNX Runtime library plus one subdirectory per model.
     root_dir: PathBuf,
     model_id: String,
-    /// The directory holding the active model's ONNX and tag files.
-    /// For custom models this is the user-supplied path; for built-in models it
-    /// is root_dir/model_id. Updated by `set_model`.
+    /// Active family (`WdV3Onnx` for custom models).
+    active_family: TaggerFamily,
+    /// Parsed `preprocess.json["test"]` when `active_family == AnimetimmOnnx`.
+    animetimm_preprocess: Option<AnimetimmPreprocess>,
+    /// The directory holding the active model's files.
     active_model_dir: PathBuf,
-    /// Spatial size detected from the ONNX graph at load time (pixels, square).
-    /// Defaults to 448 (the WD v3 standard) and is overwritten by `load_session`.
+    /// Spatial size detected from the ONNX graph or registry at load time.
     input_size: u32,
     /// Optional Kaloscope artist pass; its files live in root_dir/kaloscope-3.
     artist: crate::kaloscope::ArtistDetector,
@@ -255,6 +623,8 @@ impl InterrogatorState {
             tag_list: Vec::new(),
             root_dir,
             model_id: DEFAULT_INTERROGATOR_MODEL.to_string(),
+            active_family: TaggerFamily::WdV3Onnx,
+            animetimm_preprocess: None,
             active_model_dir: default_dir,
             input_size: 448,
             artist: crate::kaloscope::ArtistDetector::default(),
@@ -277,6 +647,10 @@ impl InterrogatorState {
         &self.model_id
     }
 
+    pub fn active_family(&self) -> TaggerFamily {
+        self.active_family
+    }
+
     /// Select the active tagger and its on-disk directory. Switching drops the
     /// cached session and tag list so the next `load_session` picks up the new
     /// model. Call `resolve_model_dir` to compute `dir` before calling this.
@@ -284,30 +658,49 @@ impl InterrogatorState {
         if id != self.model_id || dir != self.active_model_dir {
             self.session = None;
             self.tag_list = Vec::new();
-            self.input_size = 448;
+            self.animetimm_preprocess = None;
+            let info = find_model(id).ok();
+            self.active_family = info.map(|m| m.family).unwrap_or(TaggerFamily::WdV3Onnx);
+            self.input_size = info.map(|m| m.input_size).unwrap_or(448);
             self.model_id = id.to_string();
             self.active_model_dir = dir;
         }
     }
 
     /// Drop the cached session and tag list without changing the selection.
-    /// Used after the active model's files are deleted, so the next run
-    /// re-downloads instead of inferring against files that are gone.
     pub fn unload_session(&mut self) {
         self.session = None;
         self.tag_list = Vec::new();
+        self.animetimm_preprocess = None;
+    }
+
+    /// Drop both the tagger session and the Kaloscope artist detector.
+    pub fn unload_all(&mut self) {
+        self.unload_session();
+        self.artist.unload();
     }
 
     fn model_path(&self) -> PathBuf {
-        model_path_in(&self.model_dir())
+        match self.active_family {
+            TaggerFamily::CamieV2Onnx => self.model_dir().join("camie-tagger-v2.onnx"),
+            _ => model_path_in(&self.model_dir()),
+        }
     }
 
     fn tags_path(&self) -> PathBuf {
-        tags_path_in(&self.model_dir())
+        match self.active_family {
+            TaggerFamily::PixaiV10Onnx => self.model_dir().join("tags.json"),
+            TaggerFamily::CamieV2Onnx => self.model_dir().join("camie-tagger-v2-metadata.json"),
+            _ => tags_path_in(&self.model_dir()),
+        }
     }
 
     pub fn is_model_downloaded(&self) -> bool {
-        is_model_downloaded_at(&self.model_dir())
+        if let Ok(info) = find_model(&self.model_id) {
+            is_builtin_model_downloaded_at(&self.model_dir(), info)
+        } else {
+            is_model_downloaded_at(&self.model_dir())
+        }
     }
 
     pub fn ort_library_path(&self) -> PathBuf {
@@ -319,14 +712,29 @@ impl InterrogatorState {
     }
 
     /// True when a run would have to load something first: the tagger, or the
-    /// artist detector when `detect_artists` is set. Callers use it to show the
-    /// "loading model" stage.
+    /// artist detector when `detect_artists` is set.
     pub fn needs_load(&self, detect_artists: bool) -> bool {
-        self.session.is_none() || (detect_artists && !self.artist.is_loaded())
+        let tagger_needs = !self.active_family.is_python() && self.session.is_none();
+        tagger_needs || (detect_artists && !self.artist.is_loaded())
     }
 
-    /// Drop whatever cached session reads `model_id`'s files, after those files
-    /// were deleted, so the next run re-downloads instead of failing.
+    /// Ensure the Kaloscope artist detector is loaded and return top `top_k` artists.
+    pub fn detect_artists_only(
+        &mut self,
+        image_bytes: &[u8],
+        top_k: usize,
+        min_prob: f32,
+    ) -> Result<Vec<TagResult>, AppError> {
+        let img = image::load_from_memory(image_bytes)
+            .map_err(|e| AppError::InterrogatorError(format!("Failed to decode image: {}", e)))?;
+        if !self.artist.is_loaded() {
+            let env = self.init_ort()?;
+            self.artist.load(&self.root_dir, &env)?;
+        }
+        self.artist.detect_top_k(&img, top_k, min_prob)
+    }
+
+    /// Drop whatever cached session reads `model_id`'s files.
     pub fn forget_deleted_model(&mut self, model_id: &str) {
         if model_id == crate::kaloscope::MODEL_ID {
             self.artist.unload();
@@ -340,30 +748,45 @@ impl InterrogatorState {
         shared_ort_environment(&self.ort_library_path()).map_err(AppError::InterrogatorError)
     }
 
-    /// Load the ONNX session and tag list, caching for subsequent calls.
-    /// Uses Level1 optimization only (constant folding) — fast even for large models.
+    /// Load the ONNX session and tag list for ONNX families, caching for subsequent calls.
     pub fn load_session(&mut self) -> Result<(), AppError> {
+        if self.active_family.is_python() {
+            return Err(AppError::InterrogatorError(format!(
+                "Model '{}' requires the Python runtime and cannot be loaded as ONNX.",
+                self.model_id
+            )));
+        }
         if self.session.is_some() {
             return Ok(());
         }
 
         let t = Instant::now();
-
-        // Initialize ONNX Runtime from downloaded shared library
         let env = self.init_ort()?;
 
-        // Parse tag CSV
-        self.tag_list = parse_tags_csv(&self.tags_path())?;
+        self.tag_list = match self.active_family {
+            TaggerFamily::WdV3Onnx | TaggerFamily::PixaiV09Onnx | TaggerFamily::AnimetimmOnnx => {
+                parse_tags_csv(&self.tags_path())?
+            }
+            TaggerFamily::PixaiV10Onnx => parse_pixai_v1_tags_json(&self.tags_path())?,
+            TaggerFamily::CamieV2Onnx => parse_camie_v2_metadata(&self.tags_path())?,
+            TaggerFamily::OppaiOracleOnnx => parse_oppaioracle_csv(&self.tags_path())?,
+            TaggerFamily::Wd14SafetensorsPy | TaggerFamily::AnimetimmPy => unreachable!(),
+        };
 
-        // Load ONNX model — Level1 is fast (constant folding only).
-        // Level3 does expensive transformer fusions that can take 10+ min on large models
-        // with negligible inference speedup since intra_threads already parallelizes matmuls.
+        self.animetimm_preprocess = if self.active_family == TaggerFamily::AnimetimmOnnx {
+            let pp_path = self.model_dir().join("preprocess.json");
+            Some(AnimetimmPreprocess::from_file(&pp_path)?)
+        } else {
+            None
+        };
+
         let thread_count = std::thread::available_parallelism()
             .map(|n| n.get())
             .unwrap_or(4);
 
         eprintln!(
-            "[interrogator] Loading model ({:.0} MB, {} threads)...",
+            "[interrogator] Loading model '{}' ({:.0} MB, {} threads)...",
+            self.model_id,
             std::fs::metadata(self.model_path())
                 .map(|m| m.len() as f64 / 1_048_576.0)
                 .unwrap_or(0.0),
@@ -387,12 +810,14 @@ impl InterrogatorState {
 
         eprintln!("[interrogator] Model loaded in {:.1?}", t.elapsed());
 
-        // Validate input shape and detect spatial size from the ONNX graph.
-        // WD v3-family taggers use NHWC layout: [batch, H, W, channels].
+        let fallback_size = find_model(&self.model_id)
+            .map(|m| m.input_size)
+            .unwrap_or(448);
+
         let detected_input_size: u32 = {
             let input_outlet = session.inputs().first().ok_or_else(|| {
                 AppError::InterrogatorError(format!(
-                    "Model '{}' has no inputs; not a valid WD v3-family tagger.",
+                    "Model '{}' has no inputs; not a valid tagger.",
                     self.model_id
                 ))
             })?;
@@ -400,58 +825,67 @@ impl InterrogatorState {
                 ort::value::ValueType::Tensor { shape, .. } => {
                     if shape.len() != 4 {
                         return Err(AppError::InterrogatorError(format!(
-                            "Model '{}' input has rank {} (expected 4 for NHWC); not a supported WD v3-family tagger.",
+                            "Model '{}' input has rank {} (expected 4); not a supported tagger.",
                             self.model_id,
                             shape.len()
                         )));
                     }
-                    let channels = shape[3];
-                    if channels != -1 && channels != 3 {
+                    let (ch_dim, h_dim, w_dim) = match self.active_family {
+                        TaggerFamily::WdV3Onnx => (shape[3], shape[1], shape[2]),
+                        _ => (shape[1], shape[2], shape[3]),
+                    };
+                    if ch_dim != -1 && ch_dim != 3 {
                         return Err(AppError::InterrogatorError(format!(
-                            "Model '{}' expects {} channel(s) at input (expected 3 for BGR); not a supported WD v3-family tagger.",
-                            self.model_id, channels
+                            "Model '{}' expects {} channel(s) at input (expected 3); not a supported tagger.",
+                            self.model_id, ch_dim
                         )));
                     }
-                    let h = shape[1];
-                    let w = shape[2];
-                    if h > 0 && w > 0 && h == w {
-                        h as u32
+                    if h_dim > 0 && w_dim > 0 && h_dim == w_dim {
+                        h_dim as u32
                     } else {
-                        // Dynamic or non-square spatial dims: fall back to registry value.
-                        INTERROGATOR_MODELS
-                            .iter()
-                            .find(|m| m.id == self.model_id)
-                            .map(|m| m.input_size)
-                            .unwrap_or(448)
+                        fallback_size
                     }
                 }
                 _ => {
                     return Err(AppError::InterrogatorError(format!(
-                        "Model '{}' input is not a tensor; not a supported WD v3-family tagger.",
+                        "Model '{}' input is not a tensor; not a supported tagger.",
                         self.model_id
                     )))
                 }
             }
         };
 
-        // Validate that output class count matches the parsed tag list.
-        {
-            let tag_count = self.tag_list.len();
-            if let Some(output_outlet) = session.outputs().first() {
-                if let ort::value::ValueType::Tensor { shape, .. } = output_outlet.dtype() {
-                    if let Some(&dim) = shape.last() {
-                        if dim != -1 && dim as usize != tag_count {
-                            return Err(AppError::InterrogatorError(format!(
-                                "Model '{}': output has {} classes but selected_tags.csv has {} tags. Use matching model.onnx and selected_tags.csv from the same model release.",
-                                self.model_id, dim, tag_count
-                            )));
-                        }
+        // Validate class count when the graph declares a static output class dim.
+        let tag_count = self.tag_list.len();
+        let output_outlet = if self.active_family == TaggerFamily::CamieV2Onnx {
+            session
+                .outputs()
+                .get(1)
+                .or_else(|| session.outputs().first())
+        } else {
+            session.outputs().first()
+        };
+        if let Some(outlet) = output_outlet {
+            if let ort::value::ValueType::Tensor { shape, .. } = outlet.dtype() {
+                if let Some(&dim) = shape.last() {
+                    if dim != -1 && dim as usize != tag_count {
+                        return Err(AppError::InterrogatorError(format!(
+                            "Model '{}': output has {} classes but tag metadata has {} tags. Files do not match.",
+                            self.model_id, dim, tag_count
+                        )));
                     }
                 }
             }
         }
 
-        self.input_size = detected_input_size;
+        self.input_size = match self.active_family {
+            TaggerFamily::AnimetimmOnnx => self
+                .animetimm_preprocess
+                .as_ref()
+                .map(|c| c.crop_size.0)
+                .unwrap_or(detected_input_size),
+            _ => detected_input_size,
+        };
         self.session = Some(session);
         Ok(())
     }
@@ -464,22 +898,39 @@ impl InterrogatorState {
         character_threshold: f32,
         artist_threshold: Option<f32>,
     ) -> Result<InterrogationResult, AppError> {
+        let thresholds = CategoryThresholds {
+            general: general_threshold,
+            character: character_threshold,
+            copyright: 0.5,
+            artist: 0.5,
+            meta: general_threshold,
+            rating: 0.0,
+        };
+        self.interrogate_bytes_with_thresholds(
+            image_bytes,
+            thresholds,
+            artist_threshold,
+            crate::kaloscope::MAX_ARTISTS,
+        )
+    }
+
+    /// Decode `image_bytes`, then run `interrogate_with_thresholds`.
+    pub fn interrogate_bytes_with_thresholds(
+        &mut self,
+        image_bytes: &[u8],
+        thresholds: CategoryThresholds,
+        artist_threshold: Option<f32>,
+        artist_top_k: usize,
+    ) -> Result<InterrogationResult, AppError> {
         let t = Instant::now();
         let img = image::load_from_memory(image_bytes)
             .map_err(|e| AppError::InterrogatorError(format!("Failed to decode image: {}", e)))?;
         eprintln!("[interrogator] Image decoded in {:.1?}", t.elapsed());
-        self.interrogate(
-            img,
-            general_threshold,
-            character_threshold,
-            artist_threshold,
-        )
+        self.interrogate_with_thresholds(img, thresholds, artist_threshold, artist_top_k)
     }
 
     /// Run the tagger and, when `artist_threshold` is set, Kaloscope artist
-    /// detection, merging its artists into `artist_tags`. The tagger session
-    /// must already be loaded (`load_session`); the artist detector loads on
-    /// first use. Its files must already be downloaded.
+    /// detection, merging its artists into `artist_tags`.
     pub fn interrogate(
         &mut self,
         img: image::DynamicImage,
@@ -487,18 +938,44 @@ impl InterrogatorState {
         character_threshold: f32,
         artist_threshold: Option<f32>,
     ) -> Result<InterrogationResult, AppError> {
+        let thresholds = CategoryThresholds {
+            general: general_threshold,
+            character: character_threshold,
+            copyright: 0.5,
+            artist: 0.5,
+            meta: general_threshold,
+            rating: 0.0,
+        };
+        self.interrogate_with_thresholds(
+            img,
+            thresholds,
+            artist_threshold,
+            crate::kaloscope::MAX_ARTISTS,
+        )
+    }
+
+    /// Run the ONNX tagger with full category thresholds and optional Kaloscope artist pass.
+    pub fn interrogate_with_thresholds(
+        &mut self,
+        img: image::DynamicImage,
+        thresholds: CategoryThresholds,
+        artist_threshold: Option<f32>,
+        artist_top_k: usize,
+    ) -> Result<InterrogationResult, AppError> {
         let detection = match artist_threshold {
             Some(threshold) => {
                 if !self.artist.is_loaded() {
                     let env = self.init_ort()?;
                     self.artist.load(&self.root_dir, &env)?;
                 }
-                Some((threshold, self.artist.detect(&img)?))
+                Some((
+                    threshold,
+                    self.artist.detect_top_k(&img, artist_top_k, 0.0)?,
+                ))
             }
             None => None,
         };
-        let mut result =
-            self.run_inference_from_image(img, general_threshold, character_threshold)?;
+        let mut result = self.run_inference_from_image_with_thresholds(img, thresholds)?;
         if let Some((threshold, guesses)) = detection {
             let (artists, below) = split_at_threshold(guesses, threshold);
             merge_artist_tags(&mut result.artist_tags, artists);
@@ -510,213 +987,250 @@ impl InterrogatorState {
         Ok(result)
     }
 
-    /// Run inference on an already-decoded DynamicImage.
+    /// Run inference on an already-decoded DynamicImage using legacy two-threshold signature.
     pub fn run_inference_from_image(
         &mut self,
         img: image::DynamicImage,
         general_threshold: f32,
         character_threshold: f32,
     ) -> Result<InterrogationResult, AppError> {
+        self.run_inference_from_image_with_thresholds(
+            img,
+            CategoryThresholds {
+                general: general_threshold,
+                character: character_threshold,
+                copyright: 0.5,
+                artist: 0.5,
+                meta: general_threshold,
+                rating: 0.0,
+            },
+        )
+    }
+
+    /// Run ONNX inference on `img` with per-category `thresholds`.
+    pub fn run_inference_from_image_with_thresholds(
+        &mut self,
+        img: image::DynamicImage,
+        thresholds: CategoryThresholds,
+    ) -> Result<InterrogationResult, AppError> {
         let input_size = self.input_size;
+        let family = self.active_family;
+        let animetimm_cfg = self.animetimm_preprocess.clone();
 
-        let session = self
-            .session
-            .as_mut()
-            .ok_or_else(|| AppError::InterrogatorError("Model not loaded".into()))?;
+        let t_prep = Instant::now();
+        let probs: Vec<f32> = {
+            let session = self
+                .session
+                .as_mut()
+                .ok_or_else(|| AppError::InterrogatorError("Model not loaded".into()))?;
+            let output_names: Vec<String> = session
+                .outputs()
+                .iter()
+                .map(|o| o.name().to_string())
+                .collect();
 
-        let t = Instant::now();
-        // Pre-downscale large images with fast Nearest filter before quality resize
-        let img = if img.width() > input_size * 3 || img.height() > input_size * 3 {
-            let pre_size = input_size * 2;
-            img.resize(pre_size, pre_size, image::imageops::FilterType::Nearest)
-        } else {
-            img
-        };
+            let (raw_values, apply_sigmoid): (Vec<f32>, bool) = match family {
+                TaggerFamily::WdV3Onnx => {
+                    let data = preprocess_wd_v3(&img, input_size);
+                    eprintln!(
+                        "[interrogator] Image preprocessed in {:.1?}",
+                        t_prep.elapsed()
+                    );
+                    let shape = vec![1_i64, input_size as i64, input_size as i64, 3];
+                    let tensor = ort::value::Tensor::from_array((shape, data)).map_err(|e| {
+                        AppError::InterrogatorError(format!("Failed to create input tensor: {}", e))
+                    })?;
+                    let outputs = session.run(ort::inputs![tensor]).map_err(|e| {
+                        AppError::InterrogatorError(format!("Inference failed: {}", e))
+                    })?;
+                    let out_name = output_names.first().ok_or_else(|| {
+                        AppError::InterrogatorError("No output tensor found".into())
+                    })?;
+                    let (_, slice) = outputs
+                        .get(out_name)
+                        .ok_or_else(|| {
+                            AppError::InterrogatorError("No output tensor found".into())
+                        })?
+                        .try_extract_tensor::<f32>()
+                        .map_err(|e| {
+                            AppError::InterrogatorError(format!("Failed to extract output: {}", e))
+                        })?;
+                    (slice.to_vec(), false)
+                }
+                TaggerFamily::OppaiOracleOnnx => {
+                    let (pixels, mask) = preprocess_oppaioracle(&img, input_size);
+                    eprintln!(
+                        "[interrogator] Image preprocessed in {:.1?}",
+                        t_prep.elapsed()
+                    );
+                    let px_shape = vec![1_i64, 3, input_size as i64, input_size as i64];
+                    let mask_shape = vec![1_i64, input_size as i64, input_size as i64];
+                    let px_tensor =
+                        ort::value::Tensor::from_array((px_shape, pixels)).map_err(|e| {
+                            AppError::InterrogatorError(format!(
+                                "Failed to create pixel_values tensor: {}",
+                                e
+                            ))
+                        })?;
+                    let mask_tensor =
+                        ort::value::Tensor::from_array((mask_shape, mask)).map_err(|e| {
+                            AppError::InterrogatorError(format!(
+                                "Failed to create padding_mask tensor: {}",
+                                e
+                            ))
+                        })?;
+                    let outputs = session
+                        .run(ort::inputs![
+                            "pixel_values" => px_tensor,
+                            "padding_mask" => mask_tensor,
+                        ])
+                        .map_err(|e| {
+                            AppError::InterrogatorError(format!("Inference failed: {}", e))
+                        })?;
+                    let out_name = if output_names.iter().any(|n| n == "probabilities") {
+                        "probabilities"
+                    } else {
+                        output_names.first().map(|s| s.as_str()).ok_or_else(|| {
+                            AppError::InterrogatorError("No output tensor found".into())
+                        })?
+                    };
+                    let (_, slice) = outputs
+                        .get(out_name)
+                        .ok_or_else(|| {
+                            AppError::InterrogatorError("No output tensor found".into())
+                        })?
+                        .try_extract_tensor::<f32>()
+                        .map_err(|e| {
+                            AppError::InterrogatorError(format!("Failed to extract output: {}", e))
+                        })?;
+                    (slice.to_vec(), false)
+                }
+                TaggerFamily::PixaiV09Onnx
+                | TaggerFamily::PixaiV10Onnx
+                | TaggerFamily::AnimetimmOnnx
+                | TaggerFamily::CamieV2Onnx => {
+                    let (data, tensor_size) = match family {
+                        TaggerFamily::PixaiV09Onnx => {
+                            (preprocess_pixai_v09(&img, input_size), input_size)
+                        }
+                        TaggerFamily::PixaiV10Onnx => {
+                            (preprocess_pixai_v10(&img, input_size), input_size)
+                        }
+                        TaggerFamily::AnimetimmOnnx => {
+                            let cfg = animetimm_cfg.unwrap_or_default();
+                            (preprocess_animetimm(&img, &cfg), cfg.crop_size.0)
+                        }
+                        TaggerFamily::CamieV2Onnx => {
+                            (preprocess_camie_v2(&img, input_size), input_size)
+                        }
+                        _ => unreachable!(),
+                    };
+                    eprintln!(
+                        "[interrogator] Image preprocessed in {:.1?}",
+                        t_prep.elapsed()
+                    );
+                    let shape = vec![1_i64, 3, tensor_size as i64, tensor_size as i64];
+                    let tensor = ort::value::Tensor::from_array((shape, data)).map_err(|e| {
+                        AppError::InterrogatorError(format!("Failed to create input tensor: {}", e))
+                    })?;
+                    let outputs = session.run(ort::inputs![tensor]).map_err(|e| {
+                        AppError::InterrogatorError(format!("Inference failed: {}", e))
+                    })?;
 
-        // WD tagger preprocessing: pad to square with white fill, then resize
-        let rgb = img.to_rgb8();
-        let (w, h) = (rgb.width(), rgb.height());
-        let max_dim = w.max(h);
-        let mut padded = image::RgbImage::from_pixel(max_dim, max_dim, image::Rgb([255, 255, 255]));
-        let pad_left = (max_dim - w) / 2;
-        let pad_top = (max_dim - h) / 2;
-        image::imageops::overlay(&mut padded, &rgb, pad_left as i64, pad_top as i64);
+                    let (out_name, needs_sigmoid) = match family {
+                        TaggerFamily::PixaiV09Onnx | TaggerFamily::AnimetimmOnnx => {
+                            if let Some(pred) =
+                                output_names.iter().find(|n| n.as_str() == "prediction")
+                            {
+                                (pred.as_str(), false)
+                            } else if let Some(logits) =
+                                output_names.iter().find(|n| n.as_str() == "logits")
+                            {
+                                (logits.as_str(), true)
+                            } else {
+                                (
+                                    output_names.first().map(|s| s.as_str()).ok_or_else(|| {
+                                        AppError::InterrogatorError("No output tensor found".into())
+                                    })?,
+                                    true,
+                                )
+                            }
+                        }
+                        TaggerFamily::PixaiV10Onnx => (
+                            output_names.first().map(|s| s.as_str()).ok_or_else(|| {
+                                AppError::InterrogatorError("No output tensor found".into())
+                            })?,
+                            true,
+                        ),
+                        TaggerFamily::CamieV2Onnx => (
+                            output_names
+                                .get(1)
+                                .or_else(|| output_names.first())
+                                .map(|s| s.as_str())
+                                .ok_or_else(|| {
+                                    AppError::InterrogatorError("No output tensor found".into())
+                                })?,
+                            true,
+                        ),
+                        _ => unreachable!(),
+                    };
+                    let (_, slice) = outputs
+                        .get(out_name)
+                        .ok_or_else(|| {
+                            AppError::InterrogatorError("No output tensor found".into())
+                        })?
+                        .try_extract_tensor::<f32>()
+                        .map_err(|e| {
+                            AppError::InterrogatorError(format!("Failed to extract output: {}", e))
+                        })?;
+                    (slice.to_vec(), needs_sigmoid)
+                }
+                TaggerFamily::Wd14SafetensorsPy | TaggerFamily::AnimetimmPy => {
+                    return Err(AppError::InterrogatorError(format!(
+                        "Model '{}' runs on the Python runtime, not ONNX.",
+                        self.model_id
+                    )));
+                }
+            };
 
-        let resized = image::imageops::resize(
-            &padded,
-            input_size,
-            input_size,
-            image::imageops::FilterType::CatmullRom,
-        );
-        eprintln!("[interrogator] Image resized in {:.1?}", t.elapsed());
-
-        // Build input tensor: [1, H, W, 3] float32 (NHWC, BGR, 0-255 range)
-        // WD tagger expects raw pixel values, NOT normalized to [0,1]
-        let pixels = (input_size * input_size) as usize;
-        let mut input_data = vec![0.0f32; pixels * 3];
-        for y in 0..input_size {
-            for x in 0..input_size {
-                let pixel = resized.get_pixel(x, y);
-                let idx = (y * input_size + x) as usize;
-                // NHWC: [y * W + x, channel] — BGR order
-                input_data[idx * 3] = pixel[2] as f32; // B
-                input_data[idx * 3 + 1] = pixel[1] as f32; // G
-                input_data[idx * 3 + 2] = pixel[0] as f32; // R
+            if apply_sigmoid {
+                raw_values.into_iter().map(sigmoid).collect()
+            } else {
+                raw_values
             }
-        }
-
-        let input_shape = vec![1_i64, input_size as i64, input_size as i64, 3];
-        let input_tensor =
-            ort::value::Tensor::from_array((input_shape, input_data)).map_err(|e| {
-                AppError::InterrogatorError(format!("Failed to create input tensor: {}", e))
-            })?;
-
-        // Log model input/output info for debugging
-        let input_names: Vec<String> = session
-            .inputs()
-            .iter()
-            .map(|i| i.name().to_string())
-            .collect();
-        let output_names: Vec<String> = session
-            .outputs()
-            .iter()
-            .map(|o| o.name().to_string())
-            .collect();
-        eprintln!("[interrogator] Model inputs: {:?}", input_names);
-        eprintln!("[interrogator] Model outputs: {:?}", output_names);
-
-        // Run inference
-        let t = Instant::now();
-        let outputs = session
-            .run(ort::inputs![input_tensor])
-            .map_err(|e| AppError::InterrogatorError(format!("Inference failed: {}", e)))?;
-        eprintln!(
-            "[interrogator] ONNX inference completed in {:.1?}",
-            t.elapsed()
-        );
-
-        // Extract output probabilities — WD tagger outputs sigmoid probabilities
-        let output_name: String = if let Some(name) = output_names.first() {
-            name.clone()
-        } else {
-            return Err(AppError::InterrogatorError("No output tensor found".into()));
         };
 
-        let output = outputs
-            .get(&output_name)
-            .ok_or_else(|| AppError::InterrogatorError("No output tensor found".into()))?;
-
-        let (_, probs_slice) = output
-            .try_extract_tensor::<f32>()
-            .map_err(|e| AppError::InterrogatorError(format!("Failed to extract output: {}", e)))?;
-
-        let probs: Vec<f32> = probs_slice.to_vec();
-
         eprintln!(
-            "[interrogator] Output '{}': {} probabilities, tag_list: {} tags",
-            output_name,
+            "[interrogator] Inference completed: {} probabilities, tag_list: {} tags",
             probs.len(),
             self.tag_list.len()
         );
-        if let Some(max_prob) = probs.iter().cloned().reduce(f32::max) {
-            let above_threshold = probs.iter().filter(|&&p| p >= general_threshold).count();
-            eprintln!(
-                "[interrogator] Max prob: {:.4}, above general threshold ({:.2}): {}",
-                max_prob, general_threshold, above_threshold
-            );
-        }
 
-        // Require an exact match between model output and tag list lengths.
-        // A mismatch means model.onnx and selected_tags.csv are from different releases.
         if probs.len() != self.tag_list.len() {
             return Err(AppError::InterrogatorError(format!(
-                "Model '{}' output has {} probabilities but selected_tags.csv has {} tags; the files do not match.",
+                "Model '{}' output has {} probabilities but tag metadata has {} tags; the files do not match.",
                 self.model_id,
                 probs.len(),
                 self.tag_list.len(),
             )));
         }
 
-        // Map probabilities to tags with category-specific thresholds
-        let mut character_tags = Vec::new();
-        let mut artist_tags = Vec::new();
-        let mut general_tags = Vec::new();
-        let mut copyright_tags = Vec::new();
-        let mut rating_tags = Vec::new();
-
-        for (i, &prob) in probs.iter().enumerate() {
-            let tag = &self.tag_list[i];
-            let result = TagResult {
-                name: tag.name.clone(),
-                confidence: prob,
-            };
-
-            match tag.category {
-                0 => {
-                    // General tags
-                    if prob >= general_threshold {
-                        general_tags.push(result);
-                    }
-                }
-                1 => {
-                    // Artist tags
-                    if prob >= 0.5 {
-                        artist_tags.push(result);
-                    }
-                }
-                3 => {
-                    // Copyright tags
-                    if prob >= 0.5 {
-                        copyright_tags.push(result);
-                    }
-                }
-                4 => {
-                    // Character tags
-                    if prob >= character_threshold {
-                        character_tags.push(result);
-                    }
-                }
-                9 => {
-                    // Rating tags — always include all with their probs
-                    rating_tags.push(result);
-                }
-                _ => {
-                    // Other categories — treat as general
-                    if prob >= general_threshold {
-                        general_tags.push(result);
-                    }
-                }
-            }
-        }
-
-        // Sort each category by confidence descending
-        character_tags.sort_by(|a, b| b.confidence.partial_cmp(&a.confidence).unwrap());
-        artist_tags.sort_by(|a, b| b.confidence.partial_cmp(&a.confidence).unwrap());
-        general_tags.sort_by(|a, b| b.confidence.partial_cmp(&a.confidence).unwrap());
-        copyright_tags.sort_by(|a, b| b.confidence.partial_cmp(&a.confidence).unwrap());
-        rating_tags.sort_by(|a, b| b.confidence.partial_cmp(&a.confidence).unwrap());
-
-        Ok(InterrogationResult {
-            character_tags,
-            artist_tags,
-            general_tags,
-            copyright_tags,
-            rating_tags,
-            image_token: None,
-            artist_detection: None,
-        })
+        Ok(partition_probabilities(&probs, &self.tag_list, thresholds))
     }
 }
 
 /// Split Kaloscope's guesses into the ones at or above `threshold` and the rest,
 /// keeping their order.
-fn split_at_threshold(guesses: Vec<TagResult>, threshold: f32) -> (Vec<TagResult>, Vec<TagResult>) {
+pub(crate) fn split_at_threshold(
+    guesses: Vec<TagResult>,
+    threshold: f32,
+) -> (Vec<TagResult>, Vec<TagResult>) {
     guesses.into_iter().partition(|t| t.confidence >= threshold)
 }
 
 /// Add detected artists to the tagger's own artist tags (custom taggers may
 /// have an artist category), keeping the higher confidence for duplicates.
-fn merge_artist_tags(tags: &mut Vec<TagResult>, detected: Vec<TagResult>) {
+pub(crate) fn merge_artist_tags(tags: &mut Vec<TagResult>, detected: Vec<TagResult>) {
     for artist in detected {
         match tags.iter_mut().find(|t| t.name == artist.name) {
             Some(existing) => existing.confidence = existing.confidence.max(artist.confidence),
@@ -777,6 +1291,24 @@ pub(crate) fn shared_ort_environment(
 
 pub fn is_model_downloaded_at(model_dir: &std::path::Path) -> bool {
     model_path_in(model_dir).exists() && tags_path_in(model_dir).exists()
+}
+
+pub fn is_builtin_model_downloaded_at(
+    model_dir: &std::path::Path,
+    info: &InterrogatorModelInfo,
+) -> bool {
+    info.files.iter().all(|file| model_dir.join(file).exists())
+}
+
+pub fn is_model_id_downloaded_at(model_id: &str, model_dir: &std::path::Path) -> bool {
+    if model_id == crate::kaloscope::MODEL_ID {
+        return crate::kaloscope::is_downloaded_at(model_dir.parent().unwrap_or(model_dir));
+    }
+    if let Ok(info) = find_model(model_id) {
+        is_builtin_model_downloaded_at(model_dir, info)
+    } else {
+        is_model_downloaded_at(model_dir)
+    }
 }
 
 pub fn is_ort_library_present_at(root_dir: &std::path::Path) -> bool {
@@ -852,13 +1384,17 @@ pub async fn ensure_model_downloaded_at(
 ) -> Result<(), AppError> {
     let info = find_model(model_id)?;
     std::fs::create_dir_all(model_dir)?;
-    if !model_path_in(model_dir).exists() {
-        let url = file_url(info, MODEL_FILENAME);
-        download_with_progress(app, client, &url, &model_path_in(model_dir), info.label).await?;
-    }
-    if !tags_path_in(model_dir).exists() {
-        let url = file_url(info, TAGS_FILENAME);
-        download_with_progress(app, client, &url, &tags_path_in(model_dir), TAGS_FILENAME).await?;
+    for &filename in info.files {
+        let dest = model_dir.join(filename);
+        if !dest.exists() {
+            let url = file_url(info, filename);
+            let label = if info.files.len() > 2 || filename != MODEL_FILENAME {
+                format!("{} ({})", info.label, filename)
+            } else {
+                info.label.to_string()
+            };
+            download_with_progress(app, client, &url, &dest, &label).await?;
+        }
     }
     Ok(())
 }
@@ -890,13 +1426,12 @@ pub async fn ensure_model_downloaded_headless_at(
 ) -> Result<(), AppError> {
     let info = find_model(model_id)?;
     std::fs::create_dir_all(model_dir)?;
-    if !model_path_in(model_dir).exists() {
-        let url = file_url(info, MODEL_FILENAME);
-        download_simple(client, &url, &model_path_in(model_dir)).await?;
-    }
-    if !tags_path_in(model_dir).exists() {
-        let url = file_url(info, TAGS_FILENAME);
-        download_simple(client, &url, &tags_path_in(model_dir)).await?;
+    for &filename in info.files {
+        let dest = model_dir.join(filename);
+        if !dest.exists() {
+            let url = file_url(info, filename);
+            download_simple(client, &url, &dest).await?;
+        }
     }
     Ok(())
 }
@@ -1349,10 +1884,34 @@ mod tests {
 
         for m in INTERROGATOR_MODELS {
             assert!(!m.label.is_empty(), "{} has no label", m.id);
+            assert!(!m.group.is_empty(), "{} has no group", m.id);
+            assert!(!m.description.is_empty(), "{} has no description", m.id);
+            assert!(!m.files.is_empty(), "{} has no files", m.id);
             assert!(m.repo.contains('/'), "{} repo is not owner/name", m.id);
             assert!(m.size_bytes > 0, "{} has no size", m.id);
             assert!(m.input_size > 0, "{} has no input size", m.id);
+            assert_eq!(
+                m.requires_python,
+                m.family.is_python(),
+                "{} python mismatch",
+                m.id
+            );
         }
+    }
+
+    #[test]
+    fn builtin_multifile_download_requires_all_files() {
+        let root = scratch_dir("multifile");
+        let info = find_model("pixai-v1.0").unwrap();
+        let dir = root.join(info.id);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("model.onnx"), b"a").unwrap();
+        assert!(!is_builtin_model_downloaded_at(&dir, info));
+        std::fs::write(dir.join("model.onnx.data"), b"b").unwrap();
+        assert!(!is_builtin_model_downloaded_at(&dir, info));
+        std::fs::write(dir.join("tags.json"), b"{}").unwrap();
+        assert!(is_builtin_model_downloaded_at(&dir, info));
+        std::fs::remove_dir_all(&root).ok();
     }
 
     #[test]
