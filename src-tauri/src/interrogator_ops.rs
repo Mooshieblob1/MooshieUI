@@ -30,11 +30,9 @@ pub struct BatchZipEntry {
 
 /// Sanitize an entry stem into a flat ASCII-safe `.txt` filename with no traversal.
 fn sanitize_txt_stem(raw: &str) -> String {
-    let base = Path::new(raw)
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_default();
-    let stem = Path::new(&base)
+    // Split on both `/` and `\` so Windows client paths stay safe on Linux servers.
+    let tail = raw.rsplit(['/', '\\']).next().unwrap_or(raw);
+    let stem = Path::new(tail)
         .file_stem()
         .map(|s| s.to_string_lossy().into_owned())
         .unwrap_or_default();
