@@ -995,6 +995,11 @@ pub async fn chat_external(
     if !resp.status().is_success() {
         let status = resp.status();
         let detail = error_detail(resp).await;
+        if let Some(mapped) =
+            super::openrouter::map_http_error("", base_url, status, model, &detail)
+        {
+            return Err(mapped);
+        }
         let hint = if status.as_u16() == 404 {
             " (check that the base URL is an OpenAI-compatible API root, e.g. http://localhost:11434/v1)"
         } else {
@@ -1405,7 +1410,7 @@ fn ip_may_quote(ip: std::net::IpAddr) -> bool {
 
 /// Read at most `limit` bytes of a body. The flag reports whether more was
 /// left unread. The request's own timeout still bounds how long this takes.
-async fn read_limited(
+pub(super) async fn read_limited(
     resp: &mut reqwest::Response,
     limit: usize,
 ) -> Result<(Vec<u8>, bool), reqwest::Error> {

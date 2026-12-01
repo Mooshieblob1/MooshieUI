@@ -12,6 +12,11 @@ import { isProviderRefusal, isTextRefusal } from "../../src/lib/utils/contentSaf
 import { h3RewriteSystemPrompt } from "../../src/lib/utils/h3Prompt.ts";
 import { resolveLlmModelTier, supportsExternalJsonMode } from "../../src/lib/utils/llmTier.ts";
 import {
+  classifyOpenRouterError,
+  formatUsd,
+  resolveActiveOpenRouterPreset,
+} from "../../src/lib/utils/openrouterUi.ts";
+import {
   balanceEmphasisBrackets,
   normalizeNaiResponse,
   parseNaiEnvelope,
@@ -201,4 +206,47 @@ test("isProviderRefusal and isTextRefusal identify safety refusals without flagg
   assert.equal(isTextRefusal("I'm sorry, I cannot assist with that request."), true);
   assert.equal(isTextRefusal("BASE:\n1girl, smile\n\nShe stands calmly."), false);
   assert.equal(isTextRefusal('{"base_tags":"1girl"}'), false);
+});
+
+test("openrouterUi classifies 402/429 errors, resolves active preset, and formats USD", () => {
+  assert.equal(
+    classifyOpenRouterError("Prompt assistant error: openrouter_insufficient_credits: HTTP 402"),
+    "insufficient_credits",
+  );
+  assert.equal(
+    classifyOpenRouterError("Prompt assistant error: openrouter_free_rate_limited: HTTP 429"),
+    "rate_limited",
+  );
+  assert.equal(
+    classifyOpenRouterError("External LLM returned 429 Too Many Requests", "openrouter"),
+    "rate_limited",
+  );
+  assert.equal(
+    classifyOpenRouterError("External LLM returned 429 Too Many Requests", "openai"),
+    null,
+  );
+  assert.equal(formatUsd(4.8), "$4.80");
+  assert.equal(formatUsd(-1), "$0.00");
+
+  const manifest = {
+    version: 1,
+    updated_at: "2026-12-01",
+    openrouter: {
+      free: { primary_model: "a/free:free", fallback_models: [], supports_vision: true, supports_reasoning: false, note: "" },
+      balanced: { primary_model: "b/bal", fallback_models: [], supports_vision: true, supports_reasoning: true, note: "" },
+      quality: { primary_model: "c/qual", fallback_models: [], supports_vision: true, supports_reasoning: true, note: "" },
+    },
+  };
+  assert.equal(
+    resolveActiveOpenRouterPreset({ provider: "openrouter", openrouter_preset: "balanced", model: "x" }, manifest),
+    "balanced",
+  );
+  assert.equal(
+    resolveActiveOpenRouterPreset({ provider: "openrouter", openrouter_preset: "", model: "c/qual" }, manifest),
+    "quality",
+  );
+  assert.equal(
+    resolveActiveOpenRouterPreset({ provider: "openrouter", openrouter_preset: "custom", model: "b/bal" }, manifest),
+    "custom",
+  );
 });

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { untrack } from "svelte";
   import { portal } from "../../utils/portal.js";
   import type { AppConfig, InterrogatorModelStatus, LlmProviderState, QueueInfo } from "../../types/index.js";
   import { getConfig, updateConfig, stopComfyui, startComfyui, fetchReleaseNotes, importImageDirectory, exportLogs, exportLogsContent, getGalleryPath, setGalleryPath, setStorageLimit, lanRequest, installAttentionBackend, checkAttentionBackend, clearAllQueues, getQueue, getGpuStats, updateComfyui, getComfyuiSnapshots, rollbackComfyui, listInterrogatorModels, deleteInterrogatorModel, addCustomInterrogatorModel, removeCustomInterrogatorModel, eagleStatus } from "../../utils/api.js";
@@ -15,7 +16,6 @@
   import { DEFAULT_NSFW_KEYWORDS, parseNsfwKeywords } from "../../utils/galleryNsfw.js";
   import { promptAssistant } from "../../stores/promptAssistant.svelte.js";
   import { novelai } from "../../stores/novelai.svelte.js";
-  import PromptAssistantSetupModal from "../generation/PromptAssistantSetupModal.svelte";
   import OpenModelFolders from "./OpenModelFolders.svelte";
   import ModelManagerModal from "./ModelManagerModal.svelte";
   import BackupRestoreModal from "./BackupRestoreModal.svelte";
@@ -138,7 +138,6 @@
       eagleChecking = false;
     }
   }
-  let showPromptAssistantSetup = $state(false);
   async function syncPromptAssistantConfig() {
     try {
       const fresh = await getConfig({ force: true });
@@ -1881,12 +1880,21 @@
     config.llm_external_base_url = next.base_url;
     config.llm_external_model = next.model;
     config.llm_fallback_models = next.fallback_models;
+    config.llm_openrouter_preset = next.openrouter_preset;
     config.llm_external_enabled = next.enabled;
     // Not secret, so unlike the key these do reach the snapshot and would be
     // reverted by a later autosave if they were left unmirrored.
     config.llm_xai_client_id = next.xai_client_id;
     config.llm_xai_scope = next.xai_scope;
   }
+
+  $effect(() => {
+    const next = promptAssistant.provider;
+    if (!next) return;
+    untrack(() => {
+      if (config) onProviderState(next);
+    });
+  });
 
   const resolvedModelTier = $derived(
     resolveLlmModelTier({
@@ -4928,8 +4936,16 @@
 
             <div class="flex flex-wrap gap-2">
               <button
+                type="button"
+                class="rounded-lg border border-indigo-500/50 bg-indigo-500/10 px-3 py-1 text-sm text-indigo-300 hover:bg-indigo-500/20 cursor-pointer"
+                onclick={() => promptAssistant.openSetupModal("choose", () => { void syncPromptAssistantConfig(); })}
+              >
+                {locale.t('prompt_assistant.easy_setup_button')}
+              </button>
+              <button
+                type="button"
                 class="rounded-lg border border-neutral-600 px-3 py-1 text-sm text-neutral-200 hover:bg-neutral-800 cursor-pointer"
-                onclick={() => (showPromptAssistantSetup = true)}
+                onclick={() => promptAssistant.openSetupModal("local", () => { void syncPromptAssistantConfig(); })}
               >
                 {locale.t('settings.prompt_assistant.manage_models')}
               </button>
@@ -6339,11 +6355,4 @@
     </div>
   </div>
 </div>
-{/if}
-
-{#if showPromptAssistantSetup}
-  <PromptAssistantSetupModal
-    onClose={() => (showPromptAssistantSetup = false)}
-    onInstalled={() => { void syncPromptAssistantConfig(); }}
-  />
 {/if}

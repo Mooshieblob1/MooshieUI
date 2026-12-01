@@ -46,6 +46,7 @@
   import CharacterPickerModal from "./CharacterPickerModal.svelte";
   import EnhanceRecipesPanel from "./EnhanceRecipesPanel.svelte";
   import NaiEnhanceReview from "./NaiEnhanceReview.svelte";
+  import OpenRouterRecoveryActions from "./OpenRouterRecoveryActions.svelte";
   import PreciseRefHoverTooltip from "./PreciseRefHoverTooltip.svelte";
   import type { OutputImage } from "../../types/index.js";
 
@@ -942,9 +943,14 @@
           {/if}
 
           {#if error}
-            <div class="flex items-start gap-2 rounded-lg border border-red-500/40 bg-red-500/10 p-2 text-[11px] text-red-200" role="alert">
-              <span class="flex-1">{error.text}</span>
-              <button class="text-red-300 hover:text-white" aria-label={locale.t("common.close")} onclick={() => enhanceChat.dismissError()}>✕</button>
+            <div class="rounded-lg border border-red-500/40 bg-red-500/10 p-2 text-[11px] text-red-200" role="alert">
+              <div class="flex items-start gap-2">
+                <span class="flex-1">{error.text}</span>
+                <button class="text-red-300 hover:text-white" aria-label={locale.t("common.close")} onclick={() => enhanceChat.dismissError()}>✕</button>
+              </div>
+              {#if error.recovery}
+                <OpenRouterRecoveryActions kind={error.recovery} onResolved={() => enhanceChat.dismissError()} />
+              {/if}
             </div>
           {/if}
         </div>

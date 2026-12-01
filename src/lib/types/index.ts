@@ -888,6 +888,8 @@ export interface AppConfig {
    * `setLlmFallbackModels`).
    */
   llm_fallback_models?: string[];
+  /** Selected OpenRouter preset id ("free" | "balanced" | "quality" | "custom"). */
+  llm_openrouter_preset?: string;
   /** Answer with an installed local model when the external provider cannot. */
   llm_fallback_local?: boolean;
   /** "low" (default), "medium", "high", or "default" for each model's own. */
@@ -1208,6 +1210,8 @@ export interface LlmProviderState {
   model: string;
   /** Tried in order when `model` times out, is rate limited or the server fails. */
   fallback_models: string[];
+  /** Selected OpenRouter preset id ("free" | "balanced" | "quality" | "custom"). */
+  openrouter_preset: string;
   /** An installed local model answers when the provider cannot. */
   fallback_local: boolean;
   api_key_configured: boolean;
@@ -1238,6 +1242,33 @@ export interface LlmDeviceCode {
   verification_uri: string;
   /** Pre-filled URL when the server offers one, else the bare page. */
   verification_uri_complete: string;
+}
+
+export type OpenRouterPresetId = "free" | "balanced" | "quality";
+
+export interface OpenRouterPreset {
+  primary_model: string;
+  fallback_models: string[];
+  supports_vision: boolean;
+  supports_reasoning: boolean;
+  note: string;
+}
+
+export interface LlmPresetManifest {
+  version: number;
+  updated_at: string;
+  openrouter: {
+    free: OpenRouterPreset;
+    balanced: OpenRouterPreset;
+    quality: OpenRouterPreset;
+  };
+}
+
+export interface OpenRouterKeyStatus {
+  is_free_tier: boolean;
+  limit: number | null;
+  limit_remaining: number | null;
+  usage: number;
 }
 
 /** Cloud voice and video providers that run on the user's own key. */

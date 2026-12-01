@@ -112,6 +112,7 @@
   import { imageEditor } from "./lib/stores/imageEditor.svelte.js";
   import GlobalErrorModal from "./lib/components/errors/GlobalErrorModal.svelte";
   import EnhanceChatModal from "./lib/components/generation/EnhanceChatModal.svelte";
+  import PromptAssistantSetupModal from "./lib/components/generation/PromptAssistantSetupModal.svelte";
   import DirectorToolsModal from "./lib/components/generation/DirectorToolsModal.svelte";
   import NaiImageEnhanceModal from "./lib/components/generation/NaiImageEnhanceModal.svelte";
   import StyleCreatorLightbox from "./lib/components/generation/StyleCreatorLightbox.svelte";
@@ -5554,6 +5555,17 @@
      mid-conversation must not discard an answer not yet applied. -->
 <EnhanceChatModal />
 <DirectorToolsModal />
+{#if promptAssistant.setupModalOpen}
+  <PromptAssistantSetupModal
+    onClose={() => promptAssistant.closeSetupModal()}
+    onInstalled={() => promptAssistant.completeSetup()}
+    onOpenSettings={() => {
+      promptAssistant.closeSetupModal();
+      requestedSettingsTab = { key: "prompt_assistant", seq: (requestedSettingsTab?.seq ?? 0) + 1 };
+      currentPage = "settings";
+    }}
+  />
+{/if}
 
 <!-- NovelAI image Enhance. Root-mounted for the same reason Director Tools is:
      it acts on whatever image is open, not on the generation panel. -->

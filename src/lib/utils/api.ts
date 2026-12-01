@@ -2109,6 +2109,28 @@ export async function setLlmXaiClient(
   return ipcInvoke("set_llm_xai_client", { clientId, scope });
 }
 
+export async function getLlmPresets(
+  forceRefresh = false,
+): Promise<import("../types/index.js").LlmPresetManifest> {
+  return ipcInvoke("get_llm_presets", { forceRefresh });
+}
+
+export async function applyOpenrouterPreset(
+  presetId: import("../types/index.js").OpenRouterPresetId,
+): Promise<LlmProviderState> {
+  return ipcInvoke("apply_openrouter_preset", { presetId });
+}
+
+export async function checkOpenrouterKeyStatus(): Promise<
+  import("../types/index.js").OpenRouterKeyStatus
+> {
+  return ipcInvoke("check_openrouter_key_status");
+}
+
+export async function setLlmExternalEnabled(enabled: boolean): Promise<LlmProviderState> {
+  return ipcInvoke("set_llm_external_enabled", { enabled });
+}
+
 
 /**
  * Sampling for one `callExternalLlm` request. `temperature` replaces the

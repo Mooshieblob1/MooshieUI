@@ -740,6 +740,47 @@ pub async fn set_llm_xai_client(
     providers::set_xai_client(&state.config, &client_id, &scope).await
 }
 
+/// Return curated OpenRouter presets from the 24-hour disk cache, remote
+/// static manifest, or compiled-in fallback.
+#[tauri::command]
+pub async fn get_llm_presets(
+    state: State<'_, Arc<AppState>>,
+    force_refresh: Option<bool>,
+) -> Result<crate::prompt_assistant::presets::LlmPresetManifest, AppError> {
+    Ok(crate::prompt_assistant::presets::get_manifest(
+        &state.http_client,
+        force_refresh.unwrap_or(false),
+    )
+    .await)
+}
+
+/// Apply one of the curated OpenRouter presets (`free`, `balanced`, `quality`).
+#[tauri::command]
+pub async fn apply_openrouter_preset(
+    state: State<'_, Arc<AppState>>,
+    preset_id: String,
+) -> Result<providers::LlmProviderState, AppError> {
+    providers::apply_openrouter_preset(&state.http_client, &state.config, &preset_id).await
+}
+
+/// Read-only check of the user's OpenRouter key status via `/api/v1/key`.
+/// Never returns the API key itself.
+#[tauri::command]
+pub async fn check_openrouter_key_status(
+    state: State<'_, Arc<AppState>>,
+) -> Result<crate::prompt_assistant::openrouter::OpenRouterKeyStatus, AppError> {
+    crate::prompt_assistant::openrouter::fetch_key_status(&state.http_client, &state.config).await
+}
+
+/// Enable or disable the external LLM path directly.
+#[tauri::command]
+pub async fn set_llm_external_enabled(
+    state: State<'_, Arc<AppState>>,
+    enabled: bool,
+) -> Result<providers::LlmProviderState, AppError> {
+    providers::set_enabled(&state.config, enabled).await
+}
+
 /// Run one system+user turn through the configured backend and return it raw.
 ///
 /// Deliberately skips the danbooru grounding that `enhance_prompt` applies: the

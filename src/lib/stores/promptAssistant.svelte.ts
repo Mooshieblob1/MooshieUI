@@ -16,6 +16,10 @@ import {
   listExternalLlmModels,
   connectLlmOauth,
   setLlmXaiClient,
+  getLlmPresets,
+  applyOpenrouterPreset,
+  checkOpenrouterKeyStatus,
+  setLlmExternalEnabled,
   callExternalLlm,
   isLlmCancelled,
   describeImage,
@@ -198,8 +202,11 @@ import type {
   LlmDeviceCode,
   LlmHardware,
   LlmCatalogEntry,
+  LlmPresetManifest,
   LlmProviderState,
   LlmStatus,
+  OpenRouterKeyStatus,
+  OpenRouterPresetId,
   PromptAssistantOpts,
 } from "../types/index.js";
 
@@ -226,6 +233,8 @@ class PromptAssistantStore {
   stage = $state<string | null>(null);
 
   setupModalOpen = $state(false);
+  setupModalStep = $state<"choose" | "subscription" | "openrouter" | "local">("choose");
+  private _onSetupDone: (() => void) | null = null;
 
   /**
    * External provider settings as Rust reports them. The API key never crosses
@@ -237,6 +246,12 @@ class PromptAssistantStore {
   /** A provider mutation or model listing is in flight. */
   providerBusy = $state(false);
   oauthBusy = $state(false);
+  /** Curated OpenRouter presets from cache / remote manifest / fallback. */
+  presets = $state<LlmPresetManifest | null>(null);
+  /** Sanitized OpenRouter account/key status from `/api/v1/key`. */
+  openrouterStatus = $state<OpenRouterKeyStatus | null>(null);
+  openrouterStatusLoading = $state(false);
+  openrouterStatusError = $state<string | null>(null);
   /**
    * The code the xAI device sign-in is waiting on, or null when none is live.
    *
@@ -473,15 +488,44 @@ class PromptAssistantStore {
     }
   }
 
+  openSetupModal(
+    step: "choose" | "subscription" | "openrouter" | "local" = "choose",
+    onDone?: () => void,
+  ): void {
+    this.setupModalStep = step;
+    this._onSetupDone = onDone ?? null;
+    this.setupModalOpen = true;
+  }
+
+  closeSetupModal(): void {
+    this.setupModalOpen = false;
+    this.setupModalStep = "choose";
+    this._onSetupDone = null;
+  }
+
+  completeSetup(): void {
+    const cb = this._onSetupDone;
+    this.closeSetupModal();
+    cb?.();
+  }
+
   /** Switching providers clears the stored key server-side; drop the stale list. */
   async selectProvider(id: string): Promise<void> {
     this.externalModels = [];
+    this.openrouterStatus = null;
+    this.openrouterStatusError = null;
     await this.mutateProvider(() => setLlmProvider(id));
   }
 
   /** An empty key clears it and disables the external path. */
   async saveApiKey(apiKey: string): Promise<void> {
     await this.mutateProvider(() => setLlmApiKey(apiKey));
+    if (!apiKey.trim()) {
+      this.openrouterStatus = null;
+      this.openrouterStatusError = null;
+    } else if (this.provider?.provider === "openrouter") {
+      void this.refreshOpenRouterStatus();
+    }
   }
 
   async saveModel(model: string): Promise<void> {
@@ -495,6 +539,46 @@ class PromptAssistantStore {
   async saveBaseUrl(baseUrl: string): Promise<void> {
     this.externalModels = [];
     await this.mutateProvider(() => setLlmBaseUrl(baseUrl));
+  }
+
+  async loadPresets(forceRefresh = false): Promise<LlmPresetManifest | null> {
+    if (this.presets && !forceRefresh) return this.presets;
+    try {
+      const manifest = await getLlmPresets(forceRefresh);
+      this.presets = manifest;
+      return manifest;
+    } catch (e) {
+      console.warn("[promptAssistant] preset load failed", e);
+      return this.presets;
+    }
+  }
+
+  async applyOpenRouterPreset(presetId: OpenRouterPresetId): Promise<void> {
+    await this.mutateProvider(() => applyOpenrouterPreset(presetId));
+    await this.refreshStatus();
+  }
+
+  async setExternalEnabled(enabled: boolean): Promise<void> {
+    await this.mutateProvider(() => setLlmExternalEnabled(enabled));
+    await this.refreshStatus();
+  }
+
+  async refreshOpenRouterStatus(): Promise<void> {
+    if (this.provider?.provider !== "openrouter" || !this.provider?.api_key_configured) {
+      this.openrouterStatus = null;
+      this.openrouterStatusError = null;
+      return;
+    }
+    this.openrouterStatusLoading = true;
+    this.openrouterStatusError = null;
+    try {
+      this.openrouterStatus = await checkOpenrouterKeyStatus();
+    } catch (e) {
+      this.openrouterStatus = null;
+      this.openrouterStatusError = String(e);
+    } finally {
+      this.openrouterStatusLoading = false;
+    }
   }
 
   /**
@@ -515,6 +599,10 @@ class PromptAssistantStore {
     this.oauthBusy = true;
     try {
       await this.mutateProvider(() => connectLlmOauth(id));
+      await this.refreshStatus();
+      if (id === "openrouter") {
+        void this.refreshOpenRouterStatus();
+      }
     } finally {
       unlisten();
       this.deviceCode = null;

@@ -7,6 +7,8 @@ pub mod hardware;
 pub mod history;
 pub mod local_llm;
 pub mod oauth;
+pub mod openrouter;
+pub mod presets;
 pub mod providers;
 pub mod rag;
 pub mod reasoning;
