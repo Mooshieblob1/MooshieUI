@@ -1,5 +1,20 @@
 # Changelog
 
+## What's New in v2.4.18
+
+### NovelAI Face Detailer
+- **Masked inpaint, model controls, and higher-quality blending**: added **Repaint mode** (**img2img (crop)** or **Masked inpaint** using latent-quantized YOLO segmentation masks, with automatic `img2img` fallback on V5 Curated), **Use segmentation mask** blending (soft ellipse fallback for bbox detectors), **Match crop color** border RGB alignment, **Skip large faces** size guard, **Face effort** (**High** / **Medium**), **Disable Variety+ on crops**, and **Keep character reference** (stripping costume/style-only refs and vibes).
+- **Multi-character matching, multi-family taggers, and local parity**: added Hungarian character-to-face assignment when **Custom** positions are off, matched character undesired-content merging, per-face auto prompting on the **Local checkpoint** engine, automatic fallback across all installed ONNX and Python taggers, artist/style tag preservation, and a compact one-click tagger status and **Download** widget under **Auto** in **NovelAI Face Detailer**.
+
+### NovelAI Local Post-Processing & On-Demand Modal
+- **Checkpoint-free refine, overrides, batches, and alpha preservation**: **SeedVR2** restoration and pure pixel upscales (`denoise = 0.00`) now run with no local checkpoint selected. Added **Custom refiner sampling** (Sampler, Scheduler, CFG), **Refiner prompt** (**Scene prompt (translated)**, **Quality tags only**, or **Custom**), **Refiner LoRAs**, **Pass order** (**Local refine -> NovelAI faces** or **NovelAI faces -> Local refine**), **Save pre-face-detail image**, multi-image batch support (`batch_size > 1`), real PNG alpha preservation across ComfyUI passes, and enriched post-processing PNG metadata.
+- **On-demand Local Refine & Detail Faces**: added **Local Refine** and **Detail Faces** tabs to the NovelAI image action modal (alongside **Enhance**, **Upscale 2x**, and **Variations**) plus quick triggers in the preview hover bar, gallery cards, lightbox toolbar, batch tiles, and right-click menu. Local passes run without requiring a NovelAI API key.
+
+### Fixes
+- **Enhance Genericise & Apply sync**: fixed **Genericise** to genericise non-empty composer text directly when **Include current prompt** is unticked (and keep that resolved source on Retry), cleared pending prompt debounce timers when applying Enhance results to character or extra prompt boxes, and moved saved-character `prefs.json` sync outside the `localStorage` quota catch block.
+
+---
+
 ## What's New in v2.4.17
 
 ### Local Image Tagger
