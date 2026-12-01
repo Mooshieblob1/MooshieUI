@@ -1,5 +1,6 @@
 import { locale } from "../stores/locale.svelte.js";
 import { isProviderRefusal, parseBlocked } from "./contentSafety.js";
+export { classifyOpenRouterError, type OpenRouterRecoveryKind } from "./openrouterUi.js";
 
 /**
  * Turn a thrown prompt-assistant error into a toast the user can act on.
@@ -13,6 +14,12 @@ import { isProviderRefusal, parseBlocked } from "./contentSafety.js";
  * toast is the only signal anyone sees.
  */
 export function mapLlmError(msg: string): string {
+  if (msg.includes("openrouter_insufficient_credits"))
+    return locale.t("prompt_assistant.openrouter_insufficient_credits");
+  if (msg.includes("openrouter_free_rate_limited"))
+    return locale.t("prompt_assistant.openrouter_free_rate_limited");
+  if (msg.includes("openrouter_rate_limited"))
+    return locale.t("prompt_assistant.openrouter_rate_limited");
   if (msg.includes("busy_generation")) return locale.t("prompt_assistant.busy_generation");
   if (msg.includes("no_vision_model")) return locale.t("prompt_assistant.no_vision_model");
   if (msg.includes("provider_no_vision")) return locale.t("prompt_assistant.provider_no_vision");

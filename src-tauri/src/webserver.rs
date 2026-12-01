@@ -600,6 +600,10 @@ const MODERATOR_COMMANDS: &[&str] = &[
     "connect_llm_oauth",
     "cancel_llm_oauth",
     "list_external_llm_models",
+    "get_llm_presets",
+    "apply_openrouter_preset",
+    "check_openrouter_key_status",
+    "set_llm_external_enabled",
     // node installs; `install_custom_node` is further limited to the packs
     // the UI offers (see STAFF_INSTALLABLE_NODE_PACKS)
     "install_custom_node",
@@ -6974,6 +6978,44 @@ async fn dispatch_command(
             serde_json::to_value(models).map_err(|e| e.to_string())
         }
         #[cfg(any(feature = "desktop", feature = "server"))]
+        "get_llm_presets" => {
+            let force_refresh = args["forceRefresh"].as_bool().unwrap_or(false);
+            let manifest =
+                crate::prompt_assistant::presets::get_manifest(&state.http_client, force_refresh)
+                    .await;
+            serde_json::to_value(manifest).map_err(|e| e.to_string())
+        }
+        #[cfg(any(feature = "desktop", feature = "server"))]
+        "apply_openrouter_preset" => {
+            let preset_id = args["presetId"].as_str().unwrap_or("").to_string();
+            let s = crate::prompt_assistant::providers::apply_openrouter_preset(
+                &state.http_client,
+                &state.config,
+                &preset_id,
+            )
+            .await
+            .map_err(|e| e.to_string())?;
+            serde_json::to_value(s).map_err(|e| e.to_string())
+        }
+        #[cfg(any(feature = "desktop", feature = "server"))]
+        "check_openrouter_key_status" => {
+            let status = crate::prompt_assistant::openrouter::fetch_key_status(
+                &state.http_client,
+                &state.config,
+            )
+            .await
+            .map_err(|e| e.to_string())?;
+            serde_json::to_value(status).map_err(|e| e.to_string())
+        }
+        #[cfg(any(feature = "desktop", feature = "server"))]
+        "set_llm_external_enabled" => {
+            let enabled = args["enabled"].as_bool().unwrap_or(false);
+            let s = crate::prompt_assistant::providers::set_enabled(&state.config, enabled)
+                .await
+                .map_err(|e| e.to_string())?;
+            serde_json::to_value(s).map_err(|e| e.to_string())
+        }
+        #[cfg(any(feature = "desktop", feature = "server"))]
         "describe_image" => {
             use crate::prompt_assistant::describe;
             let token = args["imageToken"].as_str().unwrap_or("").to_string();
@@ -10710,6 +10752,10 @@ mod lan_access_scope_tests {
             "download_llm_model",
             "delete_llm_model",
             "unload_llm",
+            "get_llm_presets",
+            "apply_openrouter_preset",
+            "check_openrouter_key_status",
+            "set_llm_external_enabled",
             "save_model_sidecar_thumbnail",
         ] {
             assert_eq!(

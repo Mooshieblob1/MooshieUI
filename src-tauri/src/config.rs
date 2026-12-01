@@ -286,6 +286,10 @@ pub struct AppConfig {
     /// cleared on a provider switch, since model names do not carry over.
     #[serde(default)]
     pub llm_fallback_models: Vec<String>,
+    /// Selected OpenRouter preset id (`free`, `balanced`, `quality`, or `custom`
+    /// when overridden manually; empty outside OpenRouter or pre-preset configs).
+    #[serde(default)]
+    pub llm_openrouter_preset: String,
     /// When the external provider (and every fallback model) cannot answer,
     /// answer with an installed bundled natural-language model instead.
     #[serde(default)]
@@ -482,6 +486,7 @@ impl Default for AppConfig {
             llm_external_api_key: String::new(),
             llm_external_model: String::new(),
             llm_fallback_models: Vec::new(),
+            llm_openrouter_preset: String::new(),
             llm_fallback_local: false,
             llm_reasoning_effort: default_llm_reasoning_effort(),
             llm_model_tier: default_llm_model_tier(),
@@ -971,6 +976,9 @@ fn keep_llm_provider_row(incoming: &mut AppConfig, current: &AppConfig) {
     incoming
         .llm_fallback_models
         .clone_from(&current.llm_fallback_models);
+    incoming
+        .llm_openrouter_preset
+        .clone_from(&current.llm_openrouter_preset);
     incoming
         .llm_external_api_key
         .clone_from(&current.llm_external_api_key);
@@ -1540,6 +1548,22 @@ mod secret_handling_tests {
         assert_eq!(incoming.llm_external_base_url, "http://127.0.0.1:1234/v1");
         assert_eq!(incoming.llm_provider, "custom");
         assert_eq!(incoming.llm_external_api_key, LLM_KEY);
+    }
+
+    #[test]
+    fn a_full_config_save_preserves_openrouter_preset() {
+        let current = AppConfig {
+            llm_provider: "openrouter".into(),
+            llm_openrouter_preset: "balanced".into(),
+            ..Default::default()
+        };
+        let mut incoming = AppConfig {
+            llm_provider: "openrouter".into(),
+            llm_openrouter_preset: "free".into(),
+            ..Default::default()
+        };
+        preserve_secrets(&mut incoming, &current);
+        assert_eq!(incoming.llm_openrouter_preset, "balanced");
     }
 
     fn scratch_dir(tag: &str) -> PathBuf {

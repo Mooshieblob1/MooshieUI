@@ -12,8 +12,9 @@
   import { generation } from "../../stores/generation.svelte.js";
   import { locale } from "../../stores/locale.svelte.js";
   import { promptAssistant } from "../../stores/promptAssistant.svelte.js";
-  import { mapLlmError } from "../../utils/llmError.js";
+  import { classifyOpenRouterError, mapLlmError, type OpenRouterRecoveryKind } from "../../utils/llmError.js";
   import type { LlmCatalogEntry } from "../../types/index.js";
+  import OpenRouterRecoveryActions from "./OpenRouterRecoveryActions.svelte";
 
   interface Props {
     imageToken: string;
@@ -30,6 +31,7 @@
   let running = $state(false);
   let text = $state("");
   let error = $state<string | null>(null);
+  let recovery = $state<OpenRouterRecoveryKind | null>(null);
   let needsModel = $state(false);
   let installError = $state<string | null>(null);
   /** Bumped per run, so a reply for an earlier image is dropped. */
@@ -41,6 +43,7 @@
     run++;
     text = "";
     error = null;
+    recovery = null;
     needsModel = false;
     running = false;
   });
@@ -58,6 +61,7 @@
     const mine = ++run;
     running = true;
     error = null;
+    recovery = null;
     needsModel = false;
     try {
       const result = await promptAssistant.describe(imageToken, length);
@@ -66,6 +70,7 @@
     } catch (e) {
       if (mine !== run) return;
       const msg = e instanceof Error ? e.message : String(e);
+      recovery = classifyOpenRouterError(msg, promptAssistant.provider?.provider);
       if (msg.includes("no_vision_model")) {
         needsModel = true;
       } else if (msg.includes("provider_no_vision")) {
@@ -164,7 +169,12 @@
   {/if}
 
   {#if error}
-    <p class="text-xs text-red-400 break-words">{error}</p>
+    <div>
+      <p class="text-xs text-red-400 break-words">{error}</p>
+      {#if recovery}
+        <OpenRouterRecoveryActions kind={recovery} onResolved={() => { error = null; recovery = null; }} />
+      {/if}
+    </div>
   {/if}
 
   {#if showInstall && !running}
