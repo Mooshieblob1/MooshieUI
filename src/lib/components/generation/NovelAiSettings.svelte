@@ -75,7 +75,10 @@
       quality_preset: choice === "light" ? NAI_QUALITY_LIGHT : NAI_QUALITY_STANDARD,
     });
   }
-  const postProcessArmed = $derived(generation.upscaleEnabled || generation.facefixEnabled);
+  const postProcessArmed = $derived(
+    generation.upscaleEnabled ||
+      (nai.face_detail.enabled && nai.face_detail.detailer_engine === "local"),
+  );
 
   /**
    * The local pass loads the image through ComfyUI's `LoadImage`, whose IMAGE

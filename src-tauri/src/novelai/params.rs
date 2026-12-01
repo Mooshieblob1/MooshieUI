@@ -283,6 +283,18 @@ pub struct NovelAiFaceDetail {
     /// malformed face gets painted in confidently.
     #[serde(default = "default_tagger_threshold")]
     pub tagger_threshold: f64,
+    /// Composite using the detector's segmentation mask (soft ellipse fallback
+    /// for bbox-only detectors) instead of a padded square.
+    #[serde(default = "default_true")]
+    pub use_seg_mask: bool,
+    /// Match the repainted crop's RGB mean/std to the original crop border ring
+    /// before blending.
+    #[serde(default = "default_true")]
+    pub color_match: bool,
+    /// Skip faces whose unpadded box covers at least this fraction of the
+    /// image's short side (`0.0` repaints every detected face).
+    #[serde(default)]
+    pub max_face_ratio: f64,
 }
 
 impl Default for NovelAiFaceDetail {
@@ -302,6 +314,9 @@ impl Default for NovelAiFaceDetail {
             custom_prompt: String::new(),
             anlas_policy: default_anlas_policy(),
             tagger_threshold: default_tagger_threshold(),
+            use_seg_mask: true,
+            color_match: true,
+            max_face_ratio: 0.0,
         }
     }
 }

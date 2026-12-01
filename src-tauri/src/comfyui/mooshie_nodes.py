@@ -3,6 +3,7 @@ MooshieUI custom nodes — lightweight face detection + in-memory image output.
 Replaces the heavyweight Impact Pack dependency with a focused implementation.
 """
 
+import base64
 import io
 import json
 import re
@@ -75,7 +76,14 @@ class MooshieFaceDetailer:
                 "bbox_padding": ("FLOAT", {"default": 1.5, "min": 1.0, "max": 4.0, "step": 0.1}),
                 "feather": ("INT", {"default": 20, "min": 0, "max": 100}),
                 "max_faces": ("INT", {"default": 0, "min": 0, "max": 100}),
-            }
+            },
+            "optional": {
+                "use_seg_mask": ("BOOLEAN", {"default": True}),
+                "color_match": ("BOOLEAN", {"default": True}),
+                "max_face_ratio": ("FLOAT", {"default": 0.0, "min": 0.0, "max": 1.0, "step": 0.05}),
+                "fixed_box_json": ("STRING", {"default": ""}),
+                "fixed_mask_b64": ("STRING", {"default": ""}),
+            },
         }
 
     RETURN_TYPES = ("IMAGE",)
@@ -101,15 +109,23 @@ class MooshieFaceDetailer:
         bbox_padding,
         feather,
         max_faces=0,
+        use_seg_mask=True,
+        color_match=True,
+        max_face_ratio=0.0,
+        fixed_box_json="",
+        fixed_mask_b64="",
     ):
-        from ultralytics import YOLO
+        fixed_box_spec = (fixed_box_json or "").strip()
+        yolo = None
+        if not fixed_box_spec:
+            from ultralytics import YOLO
 
-        model_path = folder_paths.get_full_path("ultralytics", detector_model)
-        if model_path is None:
-            print(f"[MooshieFaceDetailer] Model not found: {detector_model}")
-            return (image,)
+            model_path = folder_paths.get_full_path("ultralytics", detector_model)
+            if model_path is None:
+                print(f"[MooshieFaceDetailer] Model not found: {detector_model}")
+                return (image,)
 
-        yolo = YOLO(model_path)
+            yolo = YOLO(model_path)
 
         B, H, W, C = image.shape
         result = image.clone()
@@ -121,24 +137,69 @@ class MooshieFaceDetailer:
                 frame = np.nan_to_num(frame, nan=0.0)
             img_np = (frame * 255).astype(np.uint8)
 
-            detections = yolo(img_np, verbose=False)
-            if not detections or len(detections[0].boxes) == 0:
+            items = []
+            if fixed_box_spec:
+                try:
+                    coords = json.loads(fixed_box_spec)
+                    if isinstance(coords, list) and len(coords) == 4:
+                        box_tuple = tuple(int(v) for v in coords)
+                        seg_mask = (
+                            self._decode_mask_b64(fixed_mask_b64, box_tuple, H, W, image.device)
+                            if use_seg_mask
+                            else None
+                        )
+                        items.append((box_tuple, seg_mask))
+                except Exception as exc:
+                    print(f"[MooshieFaceDetailer] Invalid fixed_box_json '{fixed_box_spec}': {exc}")
+                    continue
+            else:
+                detections = yolo(img_np, verbose=False)
+                if not detections or len(detections[0].boxes) == 0:
+                    continue
+
+                raw_boxes = detections[0].boxes
+                seg_data = (
+                    detections[0].masks.data
+                    if (use_seg_mask and getattr(detections[0], "masks", None) is not None)
+                    else None
+                )
+                candidates = [
+                    (orig_idx, box)
+                    for orig_idx, box in enumerate(raw_boxes)
+                    if box.conf[0].item() >= bbox_threshold
+                ]
+                if max_faces > 0 and len(candidates) > max_faces:
+                    candidates = sorted(
+                        candidates, key=lambda pair: pair[1].conf[0].item(), reverse=True
+                    )[:max_faces]
+
+                for orig_idx, box in candidates:
+                    x1, y1, x2, y2 = box.xyxy[0].cpu().int().tolist()
+                    seg_mask = None
+                    if seg_data is not None and orig_idx < len(seg_data):
+                        m = torch.nn.functional.interpolate(
+                            seg_data[orig_idx][None, None].float().to(image.device),
+                            size=(H, W),
+                            mode="bilinear",
+                            align_corners=False,
+                        )[0, 0]
+                        seg_mask = (m > 0.5).float()
+                    items.append(((x1, y1, x2, y2), seg_mask))
+
+            if not items:
                 continue
 
-            # Keep only boxes above threshold, then (when capped) refine the
-            # most-confident faces first so max_faces drops the weakest detections.
-            boxes = [box for box in detections[0].boxes if box.conf[0].item() >= bbox_threshold]
-            if max_faces > 0 and len(boxes) > max_faces:
-                boxes = sorted(boxes, key=lambda box: box.conf[0].item(), reverse=True)[:max_faces]
-
-            for box in boxes:
-
-                x1, y1, x2, y2 = box.xyxy[0].cpu().int().tolist()
+            short_side = min(W, H)
+            for idx, ((x1, y1, x2, y2), self_full_mask) in enumerate(items):
+                bw, bh = x2 - x1, y2 - y1
+                if bw <= 0 or bh <= 0:
+                    continue
+                if max_face_ratio > 0.0 and short_side > 0 and (max(bw, bh) / short_side) >= max_face_ratio:
+                    continue
 
                 # Expand bbox with padding factor
-                bw, bh = x2 - x1, y2 - y1
                 cx, cy = (x1 + x2) / 2, (y1 + y2) / 2
-                size = max(bw, bh) * bbox_padding
+                size = max(bw, bh) * max(1.0, bbox_padding)
 
                 cx1 = max(0, int(cx - size / 2))
                 cy1 = max(0, int(cy - size / 2))
@@ -157,10 +218,54 @@ class MooshieFaceDetailer:
                 new_h, new_w = _detailer_target_size(crop_h, crop_w, guide_size, align=8)
                 resized = _resize_bhwc(crop, new_h, new_w)
 
-                # Create feathered mask at original crop resolution for pixel-space blending.
-                # Use a generous feather proportional to the crop size for seamless edges.
-                pixel_feather = max(feather, min(crop_h, crop_w) // 6)
-                mask = self._make_feathered_mask(crop_h, crop_w, pixel_feather, image.device)
+                # Create feathered mask (canvas-edge aware; segmentation silhouette when available).
+                fade_left = cx1 > 0
+                fade_right = cx2 < W
+                fade_top = cy1 > 0
+                fade_bottom = cy2 < H
+                if use_seg_mask and self_full_mask is not None:
+                    self_core = self_full_mask[cy1:cy2, cx1:cx2]
+                    grow = max(8, min(28, feather // 2))
+                    work = torch.nn.functional.max_pool2d(
+                        self_core[None, None],
+                        kernel_size=grow * 2 + 1,
+                        stride=1,
+                        padding=grow,
+                    )[0, 0]
+                    for j, (_, other_full_mask) in enumerate(items):
+                        if j != idx and other_full_mask is not None:
+                            other_core = other_full_mask[cy1:cy2, cx1:cx2]
+                            work = torch.where(
+                                (other_core > 0.5) & (self_core <= 0.5),
+                                torch.zeros_like(work),
+                                work,
+                            )
+                    blur_radius = max(1, min(max(8, feather), min(crop_h, crop_w) // 3))
+                    seg_alpha = MooshieSegmentDetailer._blur_mask(work, blur_radius)
+                    masked_feather = min(max(feather, 12), min(crop_h, crop_w) // 3)
+                    border_mask = self._make_feathered_mask(
+                        crop_h,
+                        crop_w,
+                        masked_feather,
+                        image.device,
+                        fade_left=fade_left,
+                        fade_right=fade_right,
+                        fade_top=fade_top,
+                        fade_bottom=fade_bottom,
+                    )
+                    mask = (border_mask * seg_alpha).clamp(0, 1)
+                else:
+                    pixel_feather = max(feather, min(crop_h, crop_w) // 6)
+                    mask = self._make_feathered_mask(
+                        crop_h,
+                        crop_w,
+                        pixel_feather,
+                        image.device,
+                        fade_left=fade_left,
+                        fade_right=fade_right,
+                        fade_top=fade_top,
+                        fade_bottom=fade_bottom,
+                    )
 
                 # VAE encode
                 latent = vae.encode(resized[:, :, :, :3])
@@ -168,7 +273,8 @@ class MooshieFaceDetailer:
 
                 # Sample — no noise_mask so the entire crop is denoised uniformly.
                 # The pixel-space feathered blend handles the transition to the original.
-                noise = comfy.sample.prepare_noise(latent, seed + b)
+                face_seed = seed + b + idx
+                noise = comfy.sample.prepare_noise(latent, face_seed)
                 callback = latent_preview.prepare_callback(model, steps)
                 samples = comfy.sample.sample(
                     model,
@@ -184,7 +290,7 @@ class MooshieFaceDetailer:
                     force_full_denoise=True,
                     callback=callback,
                     disable_pbar=False,
-                    seed=seed + b,
+                    seed=face_seed,
                 )
 
                 # VAE decode
@@ -198,47 +304,126 @@ class MooshieFaceDetailer:
                 # Resize back to original crop size
                 back = _resize_bhwc(decoded, crop_h, crop_w)
 
+                original_crop = result[b : b + 1, cy1:cy2, cx1:cx2, :]
+                if color_match:
+                    back = self._match_crop_color(original_crop, back, mask)
+
                 # Blend mask is already at original crop resolution
                 blend_mask = mask.unsqueeze(0).unsqueeze(-1)  # [1, H, W, 1]
 
                 # Composite: denoised * mask + original * (1 - mask)
-                original_crop = result[b : b + 1, cy1:cy2, cx1:cx2, :]
                 blended = back * blend_mask + original_crop * (1 - blend_mask)
                 result[b : b + 1, cy1:cy2, cx1:cx2, :] = blended.clamp(0, 1)
 
         return (result,)
 
     @staticmethod
-    def _make_feathered_mask(h, w, feather, device):
-        """Create a mask that's 1.0 in the center and smoothly fades to 0.0 at the edges.
+    def _decode_mask_b64(mask_b64, bbox, H, W, device):
+        spec = (mask_b64 or "").strip()
+        if not spec:
+            return None
+        try:
+            from PIL import Image as PILImage
 
-        Uses a cosine falloff for each edge, then takes the product of all four
-        edges.  This produces smooth, artifact-free transitions — much better
-        than a linear ramp whose corners darken non-uniformly.
+            rx1, ry1, rx2, ry2 = bbox
+            rw = max(0, rx2 - rx1)
+            rh = max(0, ry2 - ry1)
+            if rw <= 0 or rh <= 0:
+                return None
+            raw = base64.b64decode(spec)
+            pil = PILImage.open(io.BytesIO(raw)).convert("L")
+            if pil.size != (rw, rh):
+                pil = pil.resize((rw, rh), PILImage.BILINEAR)
+            arr = np.asarray(pil, dtype=np.float32) / 255.0
+            full = torch.zeros((H, W), dtype=torch.float32, device=device)
+            ox1 = max(0, rx1)
+            oy1 = max(0, ry1)
+            ox2 = min(W, rx2)
+            oy2 = min(H, ry2)
+            if ox2 > ox1 and oy2 > oy1:
+                sub = arr[(oy1 - ry1) : (oy2 - ry1), (ox1 - rx1) : (ox2 - rx1)]
+                full[oy1:oy2, ox1:ox2] = torch.from_numpy(sub).to(device).clamp(0.0, 1.0)
+            return full
+        except Exception as exc:
+            print(f"[MooshieFaceDetailer] Failed to decode fixed_mask_b64: {exc}")
+            return None
+
+    @staticmethod
+    def _match_crop_color(original_crop, repainted_crop, mask_2d):
+        """Match repainted RGB exposure and tone to original pixels in the seam ring."""
+        orig = original_crop[0, :, :, :3]
+        rep = repainted_crop[0, :, :, :3]
+        h, w, _ = orig.shape
+        ring = (mask_2d >= 0.05) & (mask_2d <= 0.6)
+        if int(ring.sum().item()) < 16:
+            bx = max(2, min(w // 2, w // 7))
+            by = max(2, min(h // 2, h // 7))
+            ring = torch.zeros((h, w), dtype=torch.bool, device=mask_2d.device)
+            ring[:by, :] = True
+            ring[-by:, :] = True
+            ring[:, :bx] = True
+            ring[:, -bx:] = True
+        if int(ring.sum().item()) < 4:
+            return repainted_crop
+
+        matched = rep.clone()
+        bias_cap = 24.0 / 255.0
+        std_floor = 1.0 / 255.0
+        for c in range(3):
+            o_vals = orig[:, :, c][ring]
+            r_vals = rep[:, :, c][ring]
+            mean_o = o_vals.mean()
+            mean_r = r_vals.mean()
+            std_o = o_vals.std(unbiased=False)
+            std_r = r_vals.std(unbiased=False)
+            if std_r.item() > std_floor:
+                gain = torch.clamp(std_o / std_r, 0.8, 1.25)
+            else:
+                gain = torch.tensor(1.0, dtype=orig.dtype, device=orig.device)
+            bias = torch.clamp(mean_o - gain * mean_r, -bias_cap, bias_cap)
+            matched[:, :, c] = (rep[:, :, c] * gain + bias).clamp(0.0, 1.0)
+        out = repainted_crop.clone()
+        out[0, :, :, :3] = matched
+        return out
+
+    @staticmethod
+    def _make_feathered_mask(
+        h,
+        w,
+        feather,
+        device,
+        fade_left=True,
+        fade_right=True,
+        fade_top=True,
+        fade_bottom=True,
+    ):
+        """Create a mask that's 1.0 in the center and fades to 0.0 at interior edges.
+
+        Uses a cosine falloff per interior edge while preserving edges that
+        touch the canvas border at 1.0.
         """
-        if feather <= 0:
-            return torch.ones((h, w), dtype=torch.float32, device=device)
-
-        f = min(feather, min(h, w) // 3)
-        if f <= 0:
-            return torch.ones((h, w), dtype=torch.float32, device=device)
-
-        # Build 1-D cosine ramps: 0 at edge → 1 at f pixels in
-        ramp = 0.5 * (1.0 - torch.cos(torch.linspace(0, torch.pi, f, device=device)))
-
-        # Vertical mask: ramp on top/bottom, 1 in the middle
         v = torch.ones(h, dtype=torch.float32, device=device)
-        v[:f] = ramp
-        v[-f:] = ramp.flip(0)
-
-        # Horizontal mask: ramp on left/right, 1 in the middle
         u = torch.ones(w, dtype=torch.float32, device=device)
-        u[:f] = ramp[:min(f, w)]
-        u[-f:] = ramp[:min(f, w)].flip(0)
+        if feather <= 0:
+            return v.unsqueeze(1) * u.unsqueeze(0)
 
-        # Outer product gives smooth 2-D mask (corners blend naturally)
-        mask = v.unsqueeze(1) * u.unsqueeze(0)
-        return mask
+        vf = min(feather, h // 3)
+        if vf > 0 and (fade_top or fade_bottom):
+            vramp = 0.5 * (1.0 - torch.cos(torch.linspace(0, torch.pi, vf, device=device)))
+            if fade_top:
+                v[:vf] = vramp
+            if fade_bottom:
+                v[-vf:] = torch.minimum(v[-vf:], vramp.flip(0))
+
+        uf = min(feather, w // 3)
+        if uf > 0 and (fade_left or fade_right):
+            uramp = 0.5 * (1.0 - torch.cos(torch.linspace(0, torch.pi, uf, device=device)))
+            if fade_left:
+                u[:uf] = uramp
+            if fade_right:
+                u[-uf:] = torch.minimum(u[-uf:], uramp.flip(0))
+
+        return v.unsqueeze(1) * u.unsqueeze(0)
 
 
 class MooshieSegmentDetailer:

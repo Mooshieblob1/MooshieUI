@@ -273,6 +273,9 @@ export function createDefaultNovelAiFaceDetail(): NovelAiFaceDetail {
     custom_prompt: "",
     anlas_policy: "fit_free",
     tagger_threshold: 0.4,
+    use_seg_mask: true,
+    color_match: true,
+    max_face_ratio: 0.0,
   };
 }
 
@@ -4771,6 +4774,32 @@ class GenerationStore {
       } else if (this.isNanosaur) {
         upscalePositivePrompt = this.customNanosaurPositiveQuality;
         upscaleNegativePrompt = this.customNanosaurNegativeQuality;
+      }
+    } else if (
+      !isVideo &&
+      this.isNovelAi &&
+      !!this.novelaiSettings.local_checkpoint &&
+      this.autoQualityTags
+    ) {
+      const localUsesTiling =
+        this.upscaleEnabled &&
+        !this.upscaleFastRefine &&
+        (this.upscaleTiling || this.novelaiSettings.local_use_split_model);
+      if (localUsesTiling) {
+        const localArch = (this.novelaiSettings.local_architecture ?? "").toLowerCase();
+        if (localArch === "anima") {
+          upscalePositivePrompt = this.animaPositiveQuality;
+          upscaleNegativePrompt = this.animaNegativeQuality;
+        } else if (localArch === "illustrious" || localArch === "noobai") {
+          upscalePositivePrompt = this.customIllustriousPositiveQuality;
+          upscaleNegativePrompt = this.customIllustriousNegativeQuality;
+        } else if (localArch === "pony") {
+          upscalePositivePrompt = this.customPonyPositiveQuality;
+          upscaleNegativePrompt = this.customPonyNegativeQuality;
+        } else if (localArch === "nanosaur") {
+          upscalePositivePrompt = this.customNanosaurPositiveQuality;
+          upscaleNegativePrompt = this.customNanosaurNegativeQuality;
+        }
       }
     }
 

@@ -74,53 +74,112 @@ pub async fn run_face_pass(
         return Ok(None);
     }
 
-    let faces = detect::detect_faces(
+    // Release the NovelAI account lock while running local YOLO + WD tagger so
+    // queued NovelAI jobs do not stall waiting on local GPU detection. The
+    // client automatically re-acquires a turn when sending crop requests.
+    client.release();
+
+    let regions = detect::detect_regions_cancellable(
         state,
         png.to_vec(),
         &detail.detector_model,
         detail.threshold,
         detail.max_faces,
+        detail.use_seg_mask,
+        || state.prompt_queue.is_cancelled(prompt_id),
     )
     .await?;
-    if faces.is_empty() {
+    if regions.is_empty() {
         log::info!("NovelAI {prompt_id}: face pass found no faces");
         notify(sink, prompt_id, "skipped", "no_faces");
         return Ok(None);
     }
 
     let mut base = decode_rgba(png.to_vec()).await?;
+    crate::novelai::infill::scrub_stealth_alpha_if_opaque(&mut base);
     let (image_w, image_h) = (base.width(), base.height());
 
     // Strongest first, and each crop is taken from the running composite, so
     // overlapping detections see the already-repainted neighbour rather than
     // the original artefact.
-    let mut faces = faces;
-    faces.sort_by(|a, b| {
-        b.confidence
-            .partial_cmp(&a.confidence)
+    let mut regions = regions;
+    regions.sort_by(|a, b| {
+        b.bbox
+            .confidence
+            .partial_cmp(&a.bbox.confidence)
             .unwrap_or(std::cmp::Ordering::Equal)
     });
 
-    let plans: Vec<_> = faces
-        .iter()
-        .filter_map(|face| {
-            face_pass::plan_crop(
-                face,
+    let planned: Vec<(crate::templates::face_detect::DetectedRegion, CropPlan)> = regions
+        .into_iter()
+        .filter_map(|region| {
+            if face_pass::should_skip_large_face(
+                &region.bbox,
+                image_w,
+                image_h,
+                detail.max_face_ratio,
+            ) {
+                return None;
+            }
+            let plan = face_pass::plan_crop(
+                &region.bbox,
                 image_w,
                 image_h,
                 detail.padding,
                 detail.guide_size,
                 detail.fits_free_window(),
-            )
+            )?;
+            Some((region, plan))
         })
         .collect();
-    let total = plans.len();
+    if planned.is_empty() {
+        log::info!("NovelAI {prompt_id}: all detected faces were skipped by size/geometry guards");
+        notify(sink, prompt_id, "skipped", "nothing_painted");
+        return Ok(None);
+    }
+
+    let active_chars = nai
+        .characters
+        .iter()
+        .filter(|c| c.enabled && !c.prompt.trim().is_empty())
+        .count();
+    let needs_upfront_tags = active_chars > 1 && !nai.use_coords;
+    let mut pre_tags: Vec<Vec<String>> = Vec::new();
+    if needs_upfront_tags {
+        pre_tags.reserve(planned.len());
+        for (_, plan) in &planned {
+            if state.prompt_queue.is_cancelled(prompt_id) {
+                return Ok(None);
+            }
+            let crop = image::imageops::crop_imm(&base, plan.x, plan.y, plan.w, plan.h).to_image();
+            let sent = resize_rgba(crop, plan.req_w, plan.req_h).await?;
+            let tags = run_wd_tagger(
+                state,
+                DynamicImage::ImageRgba8(sent),
+                detail.tagger_threshold as f32,
+            )
+            .await;
+            pre_tags.push(tags);
+        }
+    }
+
+    let kept_regions: Vec<_> = planned.iter().map(|(r, _)| r.clone()).collect();
+    let char_map = face_pass::match_characters_to_faces(
+        &nai.characters,
+        nai.use_coords,
+        &kept_regions,
+        &pre_tags,
+        image_w,
+        image_h,
+    );
+
+    let total = planned.len();
     let steps = crop_steps(&detail);
     let max_progress = (total as u32).saturating_mul(steps);
     let mut painted = 0usize;
     let mut failure: Option<&'static str> = None;
 
-    for (index, plan) in plans.iter().enumerate() {
+    for (index, (region, plan)) in planned.iter().enumerate() {
         if state.prompt_queue.is_cancelled(prompt_id) {
             break;
         }
@@ -133,18 +192,23 @@ pub async fn run_face_pass(
                 break;
             }
         };
-        let tags = tagger_tags(state, DynamicImage::ImageRgba8(sent.clone()), &detail).await;
-        let character =
-            face_pass::nearest_character(&nai.characters, nai.use_coords, plan, image_w, image_h);
-        // The tag extraction reads ComfyUI weight syntax, and the scene prompt
-        // may hold NovelAI's. What it keeps goes back through `to_novelai` when
-        // the face request is built.
+        let tags = if let Some(cached) = pre_tags.get(index) {
+            cached.clone()
+        } else {
+            tagger_tags(state, DynamicImage::ImageRgba8(sent.clone()), &detail).await
+        };
+        let matched_char = char_map.get(&index).map(|&ci| &nai.characters[ci]);
+        // The tag extraction reads ComfyUI weight syntax, and both the scene
+        // prompt and character prompts may hold NovelAI's. What it keeps goes
+        // back through `to_novelai` when the face request is built.
         let scene_prompt = super::prompt_syntax::from_novelai(&params.positive_prompt);
-        let (prompt, tier) = face_pass::build_face_prompt(
+        let char_prompt = matched_char.map(|c| super::prompt_syntax::from_novelai(&c.prompt));
+        let (prompt, tier) = face_pass::build_face_prompt_for_detector(
             &detail,
             &scene_prompt,
-            character.map(|c| c.prompt.as_str()),
+            char_prompt.as_deref(),
             &tags,
+            &detail.detector_model,
         );
         log::info!(
             "NovelAI {prompt_id}: face {}/{total} {}x{} -> {}x{}, prompt {:?}",
@@ -163,7 +227,7 @@ pub async fn run_face_pass(
                 "prompt_id": prompt_id, "value": done_before, "max": max_progress, "node": node,
             }),
         );
-        let encoded = match encode_png(&sent).await {
+        let encoded = match encode_rgb_png(&sent).await {
             Ok(bytes) => base64::engine::general_purpose::STANDARD.encode(&bytes),
             Err(err) => {
                 log::warn!("NovelAI {prompt_id}: crop encode failed ({err})");
@@ -171,7 +235,17 @@ pub async fn run_face_pass(
                 break;
             }
         };
-        let crop_params = crop_request(params, plan, &prompt, encoded, index);
+        let char_negative = matched_char
+            .map(|c| super::prompt_syntax::from_novelai(&c.negative_prompt))
+            .filter(|s| !s.trim().is_empty());
+        let crop_params = crop_request_with_negative(
+            params,
+            plan,
+            &prompt,
+            encoded,
+            index,
+            char_negative.as_deref(),
+        );
         let body = match build_request(&crop_params) {
             Ok(body) => body,
             Err(err) => {
@@ -237,7 +311,30 @@ pub async fn run_face_pass(
                 break;
             }
         };
-        face_pass::composite_face(&mut base, &patch, plan, detail.feather);
+        let mask_alpha = if detail.use_seg_mask && region.mask_png.is_some() {
+            let others: Vec<&_> = kept_regions
+                .iter()
+                .enumerate()
+                .filter(|(j, _)| *j != index)
+                .map(|(_, r)| r)
+                .collect();
+            Some(crate::novelai::char_pr_pass::build_yolo_mask_alpha(
+                plan,
+                region,
+                &others,
+                detail.feather,
+            ))
+        } else {
+            None
+        };
+        face_pass::composite_face_masked(
+            &mut base,
+            &patch,
+            plan,
+            mask_alpha.as_deref(),
+            detail.feather,
+            detail.color_match,
+        );
         painted += 1;
     }
 
@@ -294,12 +391,13 @@ pub(super) fn face_seed(seed: i64, index: usize) -> i64 {
 /// and the scene prompt. A character box that reached a face crop would place
 /// a second character inside it, and `use_coords` would move the one face
 /// there is off-centre.
-fn crop_request(
+fn crop_request_with_negative(
     params: &GenerationParams,
     plan: &CropPlan,
     prompt: &str,
     image: String,
     index: usize,
+    character_negative: Option<&str>,
 ) -> GenerationParams {
     let mut out = params.clone();
     let detail = out
@@ -309,6 +407,10 @@ fn crop_request(
         .unwrap_or_default();
 
     out.positive_prompt = prompt.to_string();
+    if let Some(extra) = character_negative.map(str::trim).filter(|s| !s.is_empty()) {
+        let base_neg = super::prompt_syntax::from_novelai(&out.negative_prompt);
+        out.negative_prompt = face_pass::merge_negative_prompts(&base_neg, Some(extra));
+    }
     out.width = plan.req_w;
     out.height = plan.req_h;
     out.batch_size = 1;
@@ -349,6 +451,17 @@ fn crop_request(
     out
 }
 
+#[cfg(test)]
+fn crop_request(
+    params: &GenerationParams,
+    plan: &CropPlan,
+    prompt: &str,
+    image: String,
+    index: usize,
+) -> GenerationParams {
+    crop_request_with_negative(params, plan, prompt, image, index, None)
+}
+
 /// Steps one crop request will run, after the free-window clamp.
 ///
 /// Shared with [`crop_request`] so the progress bar is scaled by the same
@@ -379,18 +492,67 @@ async fn tagger_tags(
     run_wd_tagger(state, img, detail.tagger_threshold as f32).await
 }
 
-/// Run the local WD tagger on `img`, returning tag names or an empty vector when unavailable.
+fn pick_runnable_tagger(
+    configured_id: &str,
+    root_dir: &std::path::Path,
+    custom_models: &[crate::config::CustomInterrogatorModel],
+    venv_path: &str,
+) -> Option<(String, std::path::PathBuf)> {
+    let has_ort = crate::interrogator::is_ort_library_present_at(root_dir);
+    let has_venv = !venv_path.trim().is_empty() && std::path::Path::new(venv_path).exists();
+
+    let mut candidates: Vec<&str> = Vec::new();
+    if !configured_id.trim().is_empty() && configured_id != crate::kaloscope::MODEL_ID {
+        candidates.push(configured_id);
+    }
+    for info in crate::interrogator::INTERROGATOR_MODELS {
+        if info.id != configured_id && info.id != crate::kaloscope::MODEL_ID {
+            candidates.push(info.id);
+        }
+    }
+    for custom in custom_models {
+        if custom.id != configured_id && custom.id != crate::kaloscope::MODEL_ID {
+            candidates.push(custom.id.as_str());
+        }
+    }
+
+    for id in candidates {
+        let Ok(model_dir) = crate::interrogator::resolve_model_dir(id, root_dir, custom_models)
+        else {
+            continue;
+        };
+        if !crate::interrogator::is_model_id_downloaded_at(id, &model_dir) {
+            continue;
+        }
+        let needs_python = crate::interrogator::find_model(id)
+            .map(|m| m.family.is_python())
+            .unwrap_or(false);
+        if needs_python {
+            if !has_venv {
+                continue;
+            }
+        } else if !has_ort {
+            continue;
+        }
+        return Some((id.to_string(), model_dir));
+    }
+    None
+}
+
+/// Run the configured local tagger (ONNX or Python) on `img`, falling back across
+/// any installed runnable tagger model or returning an empty vector if none can run.
 pub(super) async fn run_wd_tagger(
     state: &Arc<AppState>,
     img: DynamicImage,
     general_threshold: f32,
 ) -> Vec<String> {
-    let (model_id, custom_models, character_threshold) = {
+    let (model_id, custom_models, character_threshold, venv_path) = {
         let config = state.config.read().await;
         (
             config.interrogator_model.clone(),
             config.interrogator_custom_models.clone(),
             config.interrogator_character_threshold,
+            config.venv_path.clone(),
         )
     };
     let root_dir = {
@@ -398,25 +560,47 @@ pub(super) async fn run_wd_tagger(
         guard.root_dir()
     };
 
-    let Ok(model_dir) =
-        crate::interrogator::resolve_model_dir(&model_id, &root_dir, &custom_models)
+    let Some((picked_id, model_dir)) =
+        pick_runnable_tagger(&model_id, &root_dir, &custom_models, &venv_path)
     else {
-        return Vec::new();
-    };
-    if !crate::interrogator::is_model_downloaded_at(&model_dir)
-        || !crate::interrogator::is_ort_library_present_at(&root_dir)
-    {
         log::info!("NovelAI pass: tagger unavailable, falling back without tagger");
         return Vec::new();
+    };
+    if picked_id != model_id {
+        log::info!(
+            "NovelAI pass: configured tagger '{model_id}' not runnable, using '{picked_id}'"
+        );
     }
 
-    let interrogator = Arc::clone(&state.interrogator);
-    let result = tokio::task::spawn_blocking(move || {
-        let mut guard = interrogator.blocking_write();
-        guard.set_model(&model_id, model_dir);
-        guard.load_session()?;
-        guard.run_inference_from_image(img, general_threshold, character_threshold)
-    })
+    let state_clone = Arc::clone(state);
+    let thresholds = crate::interrogator::CategoryThresholds {
+        general: general_threshold,
+        character: character_threshold,
+        copyright: 0.5,
+        artist: 0.5,
+        meta: general_threshold,
+        rating: 0.0,
+    };
+    let result = tokio::task::spawn_blocking(
+        move || -> Result<crate::interrogator::InterrogationResult, AppError> {
+            let mut png_bytes = Vec::new();
+            img.write_to(
+                &mut std::io::Cursor::new(&mut png_bytes),
+                image::ImageFormat::Png,
+            )
+            .map_err(|e| AppError::Other(format!("tagger PNG encode failed: {e}")))?;
+            crate::interrogator_ops::run_hybrid_interrogation_blocking(
+                &state_clone,
+                &venv_path,
+                &picked_id,
+                model_dir,
+                &png_bytes,
+                thresholds,
+                None,
+                0,
+            )
+        },
+    )
     .await;
 
     match result {
@@ -469,6 +653,15 @@ pub(super) async fn decode_and_fit(
 ) -> Result<RgbaImage, AppError> {
     let decoded = decode_rgba(bytes).await?;
     resize_rgba(decoded, width, height).await
+}
+
+pub(super) async fn encode_rgb_png(img: &RgbaImage) -> Result<Vec<u8>, AppError> {
+    let img = img.clone();
+    tokio::task::spawn_blocking(move || {
+        crate::novelai::infill::encode_infill_image_png(&img).map_err(AppError::Other)
+    })
+    .await
+    .map_err(|e| AppError::Other(format!("RGB PNG encode task failed: {e}")))?
 }
 
 pub(super) async fn encode_png(img: &RgbaImage) -> Result<Vec<u8>, AppError> {
@@ -708,5 +901,23 @@ mod tests {
         assert!(body["parameters"]
             .get("director_reference_images")
             .is_none());
+    }
+
+    #[test]
+    fn matched_character_negative_prompt_merges_without_duplicates() {
+        let mut base = params();
+        base.negative_prompt = "lowres, blurry, ugly".into();
+        let out = crop_request_with_negative(
+            &base,
+            &plan(),
+            "portrait, close-up",
+            "AAAA".into(),
+            0,
+            Some("blurry, extra_eyes, bad teeth"),
+        );
+        assert_eq!(
+            out.negative_prompt,
+            "lowres, blurry, ugly, extra_eyes, bad teeth"
+        );
     }
 }

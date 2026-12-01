@@ -65,6 +65,12 @@
   const modelNativeScale = $derived(
     generation.upscaleModel ? (extractScaleFromModel(generation.upscaleModel) ?? 4) : 4
   );
+  const localRefinerForcedTiling = $derived(
+    generation.isNovelAi ? generation.novelaiSettings.local_use_split_model : generation.isAnima
+  );
+  const localRefinerIsAnima = $derived(
+    generation.isNovelAi ? generation.novelaiSettings.local_architecture === "anima" : generation.isAnima
+  );
 
   onMount(async () => {
     await ipcListen("download:progress", (event: any) => {
@@ -367,7 +373,7 @@
     {/if}
 
     <!-- Tiling toggle -->
-    {#if generation.isAnima && !generation.upscaleFastRefine}
+    {#if localRefinerForcedTiling && !generation.upscaleFastRefine}
       <div class="flex items-center gap-2">
         <input
           type="checkbox"
@@ -405,12 +411,12 @@
         {locale.t('generation.upscale.fast_refine_label')}<InfoTip text={locale.t('generation.upscale.fast_refine_tip')} />
       </label>
     </div>
-    {#if generation.upscaleFastRefine && generation.isAnima}
+    {#if generation.upscaleFastRefine && localRefinerIsAnima}
       <p class="text-[11px] text-amber-500/90">{locale.t('generation.upscale.fast_refine_anima_warning')}</p>
     {/if}
 
     <!-- Tile Size (shown when tiling enabled or forced for Anima) -->
-    {#if (generation.upscaleTiling || generation.isAnima) && !generation.upscaleFastRefine}
+    {#if (generation.upscaleTiling || localRefinerForcedTiling) && !generation.upscaleFastRefine}
     <div use:scrollCapture>
       <label class="flex items-center justify-between text-xs text-neutral-400 mb-1">
         <span>{locale.t('generation.upscale.tile_size')}<InfoTip text={locale.t('generation.upscale.tile_size_tip')} /></span>

@@ -61,6 +61,17 @@ pub struct LoraParam {
     pub strength_clip: f64,
 }
 
+/// Per-face crop plan passed directly to `MooshieFaceDetailer` when Rust has
+/// already run detection, tagging, and character-to-face assignment.
+#[derive(Debug, Clone, Default)]
+pub struct PerFacePlan {
+    pub box_json: String,
+    pub mask_b64: Option<String>,
+    pub positive_prompt: String,
+    pub negative_prompt: Option<String>,
+    pub seed_offset: u64,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PromptSegment {
     pub text: String,
@@ -459,6 +470,22 @@ pub struct GenerationParams {
     pub facefix_bbox_padding: f64,
     #[serde(default = "default_facefix_feather")]
     pub facefix_feather: u32,
+    /// Composite using the detector's segmentation mask instead of a square box.
+    /// Defaults to `true` when omitted.
+    #[serde(default)]
+    pub facefix_use_seg_mask: Option<bool>,
+    /// Match repainted crop border exposure/color to the original image.
+    /// Defaults to `true` when omitted.
+    #[serde(default)]
+    pub facefix_color_match: Option<bool>,
+    /// Skip faces whose unpadded box covers at least this fraction of the
+    /// image's short side (`0.0` repaints all).
+    #[serde(default)]
+    pub facefix_max_face_ratio: f64,
+    /// Pre-planned per-face prompts and masks (used by NovelAI's local face
+    /// engine so multi-character scenes keep per-face identity prompts).
+    #[serde(skip)]
+    pub facefix_per_face: Vec<PerFacePlan>,
     /// Exact text to condition the face detailer on, bypassing
     /// `facefix_auto_prompt`'s extraction and its full-prompt fallback.
     ///
