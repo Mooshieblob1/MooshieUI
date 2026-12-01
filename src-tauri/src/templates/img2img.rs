@@ -5,6 +5,36 @@ use super::{
 };
 use crate::comfyui::types::GenerationParams;
 
+/// Minimal `LoadImage`-only graph for checkpoint-free SeedVR2 or pure pixel
+/// upscaling (`denoise <= 0.001`), where no base checkpoint, CLIP or VAE is needed.
+pub fn build_checkpoint_free_refine(params: &GenerationParams) -> WorkflowResult {
+    let mut workflow = serde_json::Map::new();
+    let load_img_id = "1".to_string();
+    workflow.insert(
+        load_img_id.clone(),
+        json!({
+            "class_type": "LoadImage",
+            "inputs": {
+                "image": params.input_image.as_deref().unwrap_or("")
+            }
+        }),
+    );
+
+    WorkflowResult {
+        workflow,
+        next_id: 2,
+        image_output: (load_img_id, 0),
+        model_source: (String::new(), 0),
+        clip_source: (String::new(), 0),
+        positive_source: (String::new(), 0),
+        negative_source: (String::new(), 0),
+        vae_source: (String::new(), 0),
+        sampler_id: String::new(),
+        refiner_model_source: None,
+        base_sources: None,
+    }
+}
+
 pub fn build(params: &GenerationParams, seed: i64) -> WorkflowResult {
     let mut workflow = serde_json::Map::new();
     let next_id: u32 = 1;

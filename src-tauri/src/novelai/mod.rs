@@ -6,6 +6,7 @@
 //! `comfyui:executing` / `comfyui:execution_error` events, so `App.svelte` and
 //! the progress store need no NovelAI-specific handling.
 
+pub mod alpha;
 pub mod augment;
 pub mod char_pr;
 pub mod char_pr_pass;
@@ -197,6 +198,51 @@ fn notify_local_pass(sink: &EventSink, prompt_id: &str, status: &str, reason: &s
             "prompt_id": prompt_id,
             "status": status,
             "reason": reason,
+        }),
+    );
+}
+
+fn emit_post_process_info(
+    sink: &EventSink,
+    prompt_id: &str,
+    params: &GenerationParams,
+    local_refined: bool,
+    face_detailed: bool,
+) {
+    if !local_refined && !face_detailed {
+        return;
+    }
+    let nai = params.novelai.as_ref();
+    let needs_ckpt = crate::templates::upscale_standalone::needs_local_checkpoint(params);
+    sink.emit(
+        "novelai:post_process_info",
+        serde_json::json!({
+            "prompt_id": prompt_id,
+            "local_refined": local_refined,
+            "face_detailed": face_detailed,
+            "upscale_enabled": local_refined && params.upscale_enabled,
+            "upscale_method": params.upscale_method,
+            "upscale_model": params.upscale_model,
+            "upscale_scale": params.upscale_scale,
+            "upscale_denoise": params.upscale_denoise,
+            "local_checkpoint": if local_refined && needs_ckpt {
+                nai.and_then(|n| n.local_checkpoint.clone())
+            } else {
+                None
+            },
+            "local_loras": if local_refined && needs_ckpt {
+                nai.map(|n| n.local_loras.clone()).unwrap_or_default()
+            } else {
+                Vec::new()
+            },
+            "face_engine": if face_detailed {
+                Some("novelai")
+            } else if local_refined && nai.is_some_and(|n| n.face_detail.uses_local_engine()) {
+                Some("local")
+            } else {
+                None
+            },
+            "pass_order": nai.map(|n| n.local_pass_order.as_str()).unwrap_or("refine_then_faces"),
         }),
     );
 }
@@ -1615,43 +1661,89 @@ async fn run_inner(
             return Ok(RunOutcome::Completed);
         }
     }
-    // The free local pass. NovelAI has already been paid for these pixels, so
-    // any failure here falls back to delivering the image untouched rather
-    // than surfacing an error the user would read as "my Anlas bought nothing".
-    if crate::templates::upscale_standalone::is_requested(params) {
-        if transparency_requested(params) {
-            // The local pass loads the image through ComfyUI's `LoadImage`,
-            // whose IMAGE output is RGB: the alpha the user paid V5 for would
-            // come back flattened onto black. Keeping the original is the only
-            // outcome that honours the toggle.
-            log::warn!(
-                "NovelAI {prompt_id}: local post-process skipped, it would flatten                  the transparent background"
-            );
-            notify_local_pass(sink, prompt_id, "skipped", "transparency");
-        } else if let [png] = images.as_slice() {
-            // Releasing here frees the NovelAI account lock while ComfyUI runs.
-            // If a face pass runs afterwards, `NovelAiClient` re-acquires a turn.
-            client.release();
-            match run_local_post_process(state, sink, prompt_id, params, png).await {
-                Ok(Some(refined)) => images = vec![refined],
-                Ok(None) => return Ok(RunOutcome::HandedOff),
-                Err(err) => {
-                    log::warn!(
-                        "NovelAI {prompt_id}: local post-process failed ({err});                      delivering the unmodified image"
-                    );
-                    notify_local_pass(sink, prompt_id, "failed", local_pass_failure_reason(&err));
-                }
+    let local_requested = crate::templates::upscale_standalone::is_requested(params);
+    let faces_then_refine = params
+        .novelai
+        .as_ref()
+        .is_some_and(|n| n.local_pass_order.eq_ignore_ascii_case("faces_then_refine"));
+    let save_pre_face = params
+        .novelai
+        .as_ref()
+        .is_some_and(|n| n.save_pre_face_detail);
+
+    let mut local_refined = false;
+    let mut face_detailed = false;
+
+    if faces_then_refine {
+        if face_pass {
+            let (next_images, faced) = run_face_stage(
+                state,
+                sink,
+                prompt_id,
+                resolved,
+                &client,
+                save_pre_face,
+                images,
+            )
+            .await;
+            images = next_images;
+            face_detailed = faced;
+            if state.prompt_queue.is_cancelled(prompt_id) {
+                state.prompt_queue.cleanup_alias(prompt_id);
+                return Ok(RunOutcome::Completed);
             }
-        } else {
-            // One ComfyUI prompt maps to one alias and one GPU worker, so a
-            // multi-image NovelAI batch has no safe single-prompt post-process
-            // to hand off to. Delivering the batch untouched beats leaking a
-            // worker or ending the frontend's progress after the first image.
-            log::warn!(
-                "NovelAI {prompt_id}: local post-process skipped, it runs on                  single-image generations only ({} returned)",
-                images.len()
-            );
-            notify_local_pass(sink, prompt_id, "skipped", "batch");
+        }
+        if local_requested {
+            match run_local_stage(
+                state,
+                sink,
+                prompt_id,
+                params,
+                &client,
+                images,
+                true,
+                face_detailed,
+            )
+            .await?
+            {
+                Some((next_images, refined)) => {
+                    images = next_images;
+                    local_refined = refined;
+                }
+                None => return Ok(RunOutcome::HandedOff),
+            }
+        }
+    } else {
+        if local_requested {
+            match run_local_stage(
+                state, sink, prompt_id, params, &client, images, !face_pass, false,
+            )
+            .await?
+            {
+                Some((next_images, refined)) => {
+                    images = next_images;
+                    local_refined = refined;
+                }
+                None => return Ok(RunOutcome::HandedOff),
+            }
+            if state.prompt_queue.is_cancelled(prompt_id) {
+                state.prompt_queue.cleanup_alias(prompt_id);
+                return Ok(RunOutcome::Completed);
+            }
+        }
+        if face_pass {
+            let (next_images, faced) = run_face_stage(
+                state,
+                sink,
+                prompt_id,
+                resolved,
+                &client,
+                save_pre_face,
+                images,
+            )
+            .await;
+            images = next_images;
+            face_detailed = faced;
         }
     }
 
@@ -1660,45 +1752,7 @@ async fn run_inner(
         return Ok(RunOutcome::Completed);
     }
 
-    // Detail the final local result, so refinement cannot repaint the finished faces.
-    if face_pass {
-        if transparency_requested(params) {
-            // The crop path decodes to RGBA and re-encodes the composite, and
-            // the seam feather would blend the repainted face against black
-            // wherever the background is transparent.
-            log::warn!(
-                "NovelAI {prompt_id}: face pass skipped, it would flatten the transparent background"
-            );
-            face_detail::notify(sink, prompt_id, "skipped", "transparency");
-        } else if let [png] = images.as_slice() {
-            match face_detail::run_face_pass(state, sink, prompt_id, resolved, &client, png).await {
-                Ok(Some(composite)) => images = vec![composite],
-                Ok(None) => {}
-                Err(err) => {
-                    log::warn!(
-                        "NovelAI {prompt_id}: face pass could not run ({err}); delivering the unmodified image"
-                    );
-                    face_detail::notify(sink, prompt_id, "failed", "run_failed");
-                }
-            }
-        } else {
-            // Every face is its own NovelAI request, so a batch multiplies the
-            // round trips and the Opus allowance draw by the batch size. The
-            // single-image limit matches the local pass above.
-            log::warn!(
-                "NovelAI {prompt_id}: face pass skipped, it runs on single-image generations only ({} returned)",
-                images.len()
-            );
-            face_detail::notify(sink, prompt_id, "skipped", "batch");
-        }
-        client.release();
-    }
-
-    if state.prompt_queue.is_cancelled(prompt_id) {
-        state.prompt_queue.cleanup_alias(prompt_id);
-        return Ok(RunOutcome::Completed);
-    }
-
+    emit_post_process_info(sink, prompt_id, params, local_refined, face_detailed);
     for image in &images {
         deliver_image(sink, prompt_id, image).await;
     }
@@ -2064,21 +2118,126 @@ async fn prepare_local_post_process_workflow(
     ))
 }
 
-/// Run the local ComfyUI upscale/face-fix chain.
+/// Run the local ComfyUI refine/face-fix stage across all generated images.
 ///
-/// With NovelAI faces enabled, collect the result privately and return it for
-/// the face stage. Otherwise keep the normal websocket handoff (`Ok(None)`).
+/// Returns `Ok(None)` when a single opaque image was handed off directly to
+/// ComfyUI's websocket; otherwise collects each refined image privately and
+/// returns the updated list alongside whether any image was refined.
+#[allow(clippy::too_many_arguments)]
+async fn run_local_stage(
+    state: &Arc<AppState>,
+    sink: &EventSink,
+    prompt_id: &str,
+    params: &GenerationParams,
+    client: &NovelAiClient<'_>,
+    images: Vec<Vec<u8>>,
+    allow_handoff: bool,
+    prior_face_detailed: bool,
+) -> Result<Option<(Vec<Vec<u8>>, bool)>, AppError> {
+    if images.is_empty() {
+        return Ok(Some((images, false)));
+    }
+    // Releasing here frees the NovelAI account lock while ComfyUI runs.
+    // If a face pass runs afterwards, `NovelAiClient` re-acquires a turn.
+    client.release();
+    let force_collect = !allow_handoff || images.len() > 1;
+    let total = images.len();
+    let mut out = Vec::with_capacity(total);
+    let mut any_refined = false;
+
+    for (index, img) in images.into_iter().enumerate() {
+        if state.prompt_queue.is_cancelled(prompt_id) {
+            out.push(img);
+            continue;
+        }
+        match run_local_post_process(
+            state,
+            sink,
+            prompt_id,
+            params,
+            &img,
+            index,
+            force_collect,
+            prior_face_detailed,
+        )
+        .await
+        {
+            Ok(Some(refined)) => {
+                out.push(refined);
+                any_refined = true;
+            }
+            Ok(None) => return Ok(None),
+            Err(err) => {
+                log::warn!(
+                    "NovelAI {prompt_id}: local post-process failed ({err}); delivering unmodified image {}/{}",
+                    index + 1,
+                    total
+                );
+                notify_local_pass(sink, prompt_id, "failed", local_pass_failure_reason(&err));
+                out.push(img);
+            }
+        }
+    }
+
+    Ok(Some((out, any_refined)))
+}
+
+/// Run the NovelAI face detailer across all generated images.
+async fn run_face_stage(
+    state: &Arc<AppState>,
+    sink: &EventSink,
+    prompt_id: &str,
+    resolved: &GenerationParams,
+    client: &NovelAiClient<'_>,
+    save_pre_face: bool,
+    images: Vec<Vec<u8>>,
+) -> (Vec<Vec<u8>>, bool) {
+    let mut out = Vec::with_capacity(images.len());
+    let mut any_faced = false;
+    for img in images {
+        if state.prompt_queue.is_cancelled(prompt_id) {
+            out.push(img);
+            continue;
+        }
+        match face_detail::run_face_pass(state, sink, prompt_id, resolved, client, &img).await {
+            Ok(Some(composite)) => {
+                if save_pre_face {
+                    deliver_image(sink, prompt_id, &img).await;
+                }
+                out.push(composite);
+                any_faced = true;
+            }
+            Ok(None) => out.push(img),
+            Err(err) => {
+                log::warn!(
+                    "NovelAI {prompt_id}: face pass could not run ({err}); delivering the unmodified image"
+                );
+                face_detail::notify(sink, prompt_id, "failed", "run_failed");
+                out.push(img);
+            }
+        }
+    }
+    client.release();
+    (out, any_faced)
+}
+
+/// Run the local ComfyUI upscale/face-fix chain for a single image.
 ///
-/// Both paths continue under the same frontend prompt id. Only the ordinary
-/// handoff binds an alias and lets ComfyUI finish the whole generation.
+/// With `force_collect` (or transparent pixel alpha that must be restored after
+/// ComfyUI's RGB `LoadImage`), collect the result privately and return `Ok(Some)`.
+/// Otherwise keep the normal websocket handoff (`Ok(None)`).
 ///
 /// Any failure falls back to the paid NovelAI image.
+#[allow(clippy::too_many_arguments)]
 async fn run_local_post_process(
     state: &Arc<AppState>,
     sink: &EventSink,
     prompt_id: &str,
     params: &GenerationParams,
     png: &[u8],
+    batch_index: usize,
+    force_collect: bool,
+    prior_face_detailed: bool,
 ) -> Result<Option<Vec<u8>>, AppError> {
     // Paid work first. If the user asked to keep the pre-upscale image, it is
     // delivered before the local pass is even submitted, so a crash, a GPU
@@ -2088,9 +2247,27 @@ async fn run_local_post_process(
         deliver_image(sink, prompt_id, png).await;
     }
 
-    let filename = format!("mooshie-nai-refine-{prompt_id}.png");
+    // Preserve real alpha channels across ComfyUI's RGB `LoadImage` by bleeding
+    // opaque RGB outward before upload and re-attaching scaled alpha afterwards.
+    let decoded_alpha = face_detail::decode_rgba(png.to_vec()).await?;
+    let (upload_png, alpha_restore) = if alpha::has_real_transparency(&decoded_alpha) {
+        let orig_w = decoded_alpha.width();
+        let orig_h = decoded_alpha.height();
+        let (bled, orig_alpha) = tokio::task::spawn_blocking(move || {
+            let (bled, orig_alpha) = alpha::bleed_rgb_into_transparent(&decoded_alpha);
+            let encoded = infill::encode_infill_image_png(&bled).map_err(AppError::Other)?;
+            Ok::<(Vec<u8>, Vec<u8>), AppError>((encoded, orig_alpha))
+        })
+        .await
+        .map_err(|e| AppError::Other(format!("alpha bleed task failed: {e}")))??;
+        (bled, Some((orig_alpha, orig_w, orig_h)))
+    } else {
+        (png.to_vec(), None)
+    };
+
+    let filename = format!("mooshie-nai-refine-{prompt_id}-{batch_index}.png");
     let upload = state
-        .upload_image_from_bytes(png.to_vec(), filename)
+        .upload_image_from_bytes(upload_png.clone(), filename)
         .await?;
     let uploaded_name = upload.name.clone();
 
@@ -2099,11 +2276,17 @@ async fn run_local_post_process(
     } else {
         format!("{}/{}", upload.subfolder, upload.name)
     };
-    let collect = novelai_face_pass_requested(params);
+    let collect = force_collect || alpha_restore.is_some();
 
-    let prepared =
-        prepare_local_post_process_workflow(state, prompt_id, params, &input_name, png, collect)
-            .await;
+    let prepared = prepare_local_post_process_workflow(
+        state,
+        prompt_id,
+        params,
+        &input_name,
+        &upload_png,
+        collect,
+    )
+    .await;
     let workflow = match prepared {
         Ok(wf) => wf,
         Err(err) => {
@@ -2116,8 +2299,19 @@ async fn run_local_post_process(
         let run_res = local_refine::run(state, sink, prompt_id, workflow).await;
         cleanup_local_comfy_input(state, &uploaded_name).await;
         let refined = run_res?;
-        let restored = crate::metadata::copy_png_text_chunks(png, &refined);
-        return Ok(Some(restored.unwrap_or(refined)));
+        let final_png = if let Some((orig_alpha, orig_w, orig_h)) = alpha_restore {
+            let refined_rgba = face_detail::decode_rgba(refined).await?;
+            let reattached = tokio::task::spawn_blocking(move || {
+                alpha::reattach_scaled_alpha(&refined_rgba, &orig_alpha, orig_w, orig_h)
+            })
+            .await
+            .map_err(|e| AppError::Other(format!("alpha reattach task failed: {e}")))?;
+            face_detail::encode_png(&reattached).await?
+        } else {
+            refined
+        };
+        let restored = crate::metadata::copy_png_text_chunks(png, &final_png);
+        return Ok(Some(restored.unwrap_or(final_png)));
     }
 
     let timeout = std::time::Duration::from_secs(300);
@@ -2132,6 +2326,8 @@ async fn run_local_post_process(
             return Err(err);
         }
     };
+
+    emit_post_process_info(sink, prompt_id, params, true, prior_face_detailed);
 
     // From here the ComfyUI websocket owns the prompt: it resolves the alias
     // back to `prompt_id`, finishes the queue entry and releases the worker.

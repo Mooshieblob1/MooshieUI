@@ -346,9 +346,19 @@
       }
 
       // NovelAI model with no key configured: Enhance is unreachable, and the
-      // local chain cannot load a NovelAI checkpoint. Say which model is
-      // missing rather than surfacing ComfyUI's raw `value_not_in_list`.
-      if (generation.isNovelAi && !generation.novelaiSettings.local_checkpoint?.trim()) {
+      // local chain cannot load a NovelAI checkpoint unless using SeedVR2 or pure
+      // pixel upscale (`denoise === 0`).
+      const checkpointFreeRefine =
+        !(
+          generation.novelaiSettings.face_detail.enabled &&
+          generation.novelaiSettings.face_detail.detailer_engine === "local"
+        ) &&
+        (generation.upscaleMethod === "seedvr2" || generation.upscaleDenoise <= 0.001);
+      if (
+        generation.isNovelAi &&
+        !checkpointFreeRefine &&
+        !generation.novelaiSettings.local_checkpoint?.trim()
+      ) {
         gallery.showToast(locale.t("preview.refine_needs_local_model"), "error");
         return;
       }

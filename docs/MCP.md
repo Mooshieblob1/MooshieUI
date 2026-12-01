@@ -50,7 +50,7 @@ Tools that take an image accept a gallery filename or the picture itself as base
 - `generate_image` with `reference_images` (one or two) turns on the model's style reference: the Anima Reference Adapter, Flux Redux or IP-Adapter, with the setup's reference settings. When the owner's Anima setup uses SnapRef, it takes up to 8 images of the same character instead, at strength 1. Local models only.
 - `edit_image` edits the first image with an instruction on an Image Edit model; more images are references.
 - On a Ming-Image Layer setup, `edit_image` splits the image into transparent layers instead, one result per layer; the instruction names the count ("Decompose this image into 5 layers", default 4).
-- `upscale_image` runs Refine: upscales by `scale` (1 to 4) and refines with the local model that made the image (or the one given), guided by the image's own prompt.
+- `upscale_image` runs Refine: upscales by `scale` (1 to 4) and refines with the local model that made the image (or the one given), guided by the image's own prompt. Passing `method: "seedvr2"` or `denoise: 0` (pure pixel upscale) works without any local checkpoint setup.
 
 ## Download links
 
@@ -97,7 +97,7 @@ A page takes several minutes, so with `wait: false`, or after the tunnel's 75 se
 | `search_gallery` | Full-text search over prompt, negative prompt and model, or the newest images, filtered by `board`, `favourites_only`, `min_rating`. Older images are indexed on demand, a few hundred per search. |
 | `get_image` | A preview of a gallery image (up to 2048 px), its generation settings, board, rating and download link. |
 | `edit_image` | Image Edit from an Image Edit setup: `images` (first is edited, the rest are references) and an instruction `prompt`. |
-| `upscale_image` | Upscale and refine a gallery or base64 `image` by `scale` with a local model. |
+| `upscale_image` | Upscale a gallery or base64 `image` by `scale` with a local model, `method: "seedvr2"`, or pure pixel (`denoise: 0`). |
 | `list_boards` | Gallery boards with image counts. |
 | `search_eagle` | Search the open Eagle library by `query`, `tags`, `folder`; or list its folders. |
 | `get_eagle_image` | A preview of an Eagle item with its tags, notes and download link. |

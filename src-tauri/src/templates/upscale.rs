@@ -9,6 +9,14 @@ use crate::comfyui::types::GenerationParams;
 pub const SEEDVR2_UNET_FILE: &str = "seedvr2_3b_int8_convrot.safetensors";
 pub const SEEDVR2_VAE_FILE: &str = "seedvr2_ema_vae_fp16.safetensors";
 
+/// True when the upscale pass only resizes in pixel space (`"model"` or
+/// `"algorithmic"`) with effectively zero denoise, needing no latent encode,
+/// checkpoint, or KSampler pass.
+pub fn is_pure_pixel_upscale(params: &GenerationParams) -> bool {
+    params.upscale_denoise <= 0.001
+        && matches!(params.upscale_method.as_str(), "model" | "algorithmic")
+}
+
 /// `ApplyTiledDiffusion.tile_overlap` for a tile size, both in pixels (the
 /// node divides each by the model's latent downscale ratio).
 ///
@@ -103,6 +111,10 @@ pub fn append_upscale_chain(
         *next_id += 1;
         (scale_id, 0)
     };
+
+    if is_pure_pixel_upscale(params) {
+        return upscaled_image;
+    }
 
     // Fast refine skips MultiDiffusion and tiled VAE (user opt-in; may OOM on Anima).
     // Otherwise split models (Anima/COSMOS) require tiled diffusion for 5D latents.
@@ -624,5 +636,33 @@ mod tests {
             result.workflow[resize_ref.as_str().unwrap()]["class_type"],
             "ImageScaleBy"
         );
+    }
+
+    #[test]
+    fn zero_denoise_returns_pure_pixel_upscale_without_sampling() {
+        let mut params = seedvr2_params();
+        params.upscale_method = "model".to_string();
+        params.upscale_model = Some("4x-UltraSharp.pth".to_string());
+        params.upscale_denoise = 0.0;
+
+        let mut result = base_result();
+        let (out_id, out_port) = append_upscale_chain(&mut result, &params, 42);
+        assert_eq!(out_port, 0);
+        assert_eq!(
+            result.workflow[&out_id]["class_type"],
+            "ImageUpscaleWithModel"
+        );
+        for class in [
+            "VAEEncode",
+            "VAEEncodeTiled",
+            "KSampler",
+            "VAEDecode",
+            "ApplyTiledDiffusion",
+        ] {
+            assert!(
+                nodes_of_type(&result, class).is_empty(),
+                "unexpected {class}"
+            );
+        }
     }
 }

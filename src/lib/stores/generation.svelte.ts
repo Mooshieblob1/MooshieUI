@@ -181,13 +181,11 @@ const UNKNOWN_MODEL_METADATA = {
  *
  * Kept in wire shape (snake_case) rather than mirrored into camelCase fields
  * because `toParams()` maps by hand and a mismatch there fails silently. The
- * four omitted fields are derived at send time: `model` and `action` come from
- * the selected checkpoint and mode, and the two `local_*` prompts are an
- * override the UI does not expose yet.
+ * three omitted fields are derived at send time (`model`, `action`, `outpaint_upscale_2x`).
  */
 export type NovelAiSettings = Omit<
   NovelAiParams,
-  "model" | "action" | "local_positive_prompt" | "local_negative_prompt" | "outpaint_upscale_2x"
+  "model" | "action" | "outpaint_upscale_2x"
 >;
 
 /** NovelAI's own recommended starting point. Mirrors `novelai/params.rs`. */
@@ -231,6 +229,13 @@ export function createDefaultNovelAiSettings(): NovelAiSettings {
     local_sampler: null,
     local_scheduler: null,
     local_cfg: null,
+    local_sampling_override: false,
+    local_prompt_mode: "scene",
+    local_positive_prompt: null,
+    local_negative_prompt: null,
+    local_loras: [],
+    local_pass_order: "refine_then_faces",
+    save_pre_face_detail: false,
     face_detail: createDefaultNovelAiFaceDetail(),
     multi_char_pr: createDefaultNovelAiMultiCharPr(),
   };
@@ -2666,9 +2671,13 @@ class GenerationStore {
       local_clip_type: useSplit ? (spec?.recommended_clip_type ?? null) : null,
       local_vae: useSplit ? matchInstalledModel(spec?.recommended_vae, vaes) : null,
       local_architecture_files: useSplit ? localSlotFiles(spec?.family ?? null, encoders, vaes) : {},
-      local_sampler: rec.samplerName,
-      local_scheduler: rec.scheduler,
-      local_cfg: rec.cfg,
+      ...(this.novelaiSettings.local_sampling_override
+        ? {}
+        : {
+            local_sampler: rec.samplerName,
+            local_scheduler: rec.scheduler,
+            local_cfg: rec.cfg,
+          }),
     });
   }
 
@@ -2682,6 +2691,7 @@ class GenerationStore {
    * table update reach settings that are already saved; the next save keeps it.
    */
   async refreshNovelAiLocalSampling() {
+    if (this.novelaiSettings.local_sampling_override) return;
     const { local_checkpoint: filename, local_model_category: category } = this.novelaiSettings;
     if (!filename) return;
     let spec: ModelSpec | null = null;

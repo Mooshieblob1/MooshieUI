@@ -655,6 +655,21 @@
     window.addEventListener("mouseup", onUp);
   }
 
+  type NaiPostProcessInfo = {
+    local_refined?: boolean;
+    face_detailed?: boolean;
+    upscale_enabled?: boolean;
+    upscale_method?: string;
+    upscale_model?: string | null;
+    upscale_scale?: number;
+    upscale_denoise?: number;
+    local_checkpoint?: string | null;
+    local_loras?: { name: string; strength_model: number; strength_clip: number }[];
+    face_engine?: string | null;
+    pass_order?: string;
+  };
+  const postProcessInfoByPrompt = new Map<string, NaiPostProcessInfo>();
+
   /** Pretty-print a metadata key for display */
   function metadataLabel(key: string): string {
     const keyMap: Record<string, string> = {
@@ -674,6 +689,10 @@
       upscale_model: "gallery.meta.upscale_model",
       upscale_scale: "gallery.meta.upscale_scale",
       upscale_denoise: "gallery.meta.upscale_denoise",
+      mooshie_local_refiner: "gallery.meta.mooshie_local_refiner",
+      mooshie_local_loras: "gallery.meta.mooshie_local_loras",
+      mooshie_face_detail: "gallery.meta.mooshie_face_detail",
+      mooshie_local_pass_order: "gallery.meta.mooshie_local_pass_order",
       date: "gallery.meta.date",
       generation_time: "gallery.meta.generation_time",
       source: "gallery.meta.source",
@@ -2069,6 +2088,7 @@
   function buildPngMetadata(
     params: GenerationParams,
     outputSize?: { width: number; height: number } | null,
+    postProcessInfo?: NaiPostProcessInfo,
   ): Record<string, string> {
     // Re-append <segment:...> tags in canonical closed form so reimport/remix
     // restores them (the params prompt itself is segment-stripped).
@@ -2120,7 +2140,15 @@
     }
 
     if (params.upscale_enabled) {
-      metadata.upscale_model = params.upscale_model ?? "";
+      if (params.upscale_method === "seedvr2") {
+        metadata.upscale_model = "SeedVR2";
+      } else if (params.upscale_denoise <= 0.001) {
+        metadata.upscale_model = params.upscale_model
+          ? `${params.upscale_model} (Pure Pixel)`
+          : "Pure Pixel";
+      } else {
+        metadata.upscale_model = params.upscale_model ?? "";
+      }
       metadata.upscale_scale = String(params.upscale_scale);
       metadata.upscale_denoise = String(params.upscale_denoise);
       metadata.mooshie_upscale_steps = String(params.upscale_steps);
@@ -2209,9 +2237,27 @@
       if (enabledCharacters.length > 0) {
         metadata.mooshie_novelai_characters = JSON.stringify(enabledCharacters);
       }
-      if (nai.local_post_process) {
-        // The reason this image no longer carries NovelAI's own signature: the
-        // local pass re-encoded it, so novelai.net will not accept it back.
+      if (postProcessInfo) {
+        if (postProcessInfo.local_refined || postProcessInfo.face_detailed) {
+          // The reason this image no longer carries NovelAI's own signature: the
+          // post-process pass re-encoded it, so novelai.net will not accept it back.
+          metadata.mooshie_novelai_post_processed = "true";
+        }
+        if (postProcessInfo.local_refined && postProcessInfo.local_checkpoint) {
+          metadata.mooshie_local_refiner = postProcessInfo.local_checkpoint;
+        }
+        if (postProcessInfo.local_refined && postProcessInfo.local_loras?.length) {
+          metadata.mooshie_local_loras = postProcessInfo.local_loras
+            .map((l) => `${l.name}:${l.strength_model.toFixed(2)}:${l.strength_clip.toFixed(2)}`)
+            .join(", ");
+        }
+        if (postProcessInfo.face_engine) {
+          metadata.mooshie_face_detail = postProcessInfo.face_engine;
+        }
+        if (postProcessInfo.local_refined && postProcessInfo.face_detailed && postProcessInfo.pass_order) {
+          metadata.mooshie_local_pass_order = postProcessInfo.pass_order;
+        }
+      } else if (nai.local_post_process) {
         metadata.mooshie_novelai_post_processed = "true";
       }
     }
@@ -2486,7 +2532,9 @@
     const first = images[0];
     const outputSize =
       first?.width && first?.height ? { width: first.width, height: first.height } : null;
-    const metadata = params ? buildPngMetadata(params, outputSize) : undefined;
+    const postProcessInfo = postProcessInfoByPrompt.get(promptId);
+    postProcessInfoByPrompt.delete(promptId);
+    const metadata = params ? buildPngMetadata(params, outputSize, postProcessInfo) : undefined;
     const isMingLayers = params?.model_architecture === "mingimagelayer" && newImages.length > 1;
     const perImageMetadata = isMingLayers
       ? newImages.map((_, i) => ({
@@ -3229,6 +3277,12 @@
           body: locale.t(`notifications.nai_local_pass.${body}`),
           kind: status === "skipped" ? "info" : "warning",
         });
+      }),
+      ipcListen("novelai:post_process_info", (event: any) => {
+        const data = event.payload;
+        if (typeof data?.prompt_id === "string" && data.prompt_id) {
+          postProcessInfoByPrompt.set(data.prompt_id, data);
+        }
       }),
       ipcListen("novelai:outpaint_upscale", (event: any) => {
         const data = event.payload;

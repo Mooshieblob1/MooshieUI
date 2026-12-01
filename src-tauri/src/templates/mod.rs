@@ -29,6 +29,17 @@ use serde_json::{json, Value};
 
 use crate::comfyui::types::{BaseSources, GenerationParams, PromptSegment, StageContext};
 
+/// True when a refine-only upscale runs without needing any local checkpoint,
+/// CLIP, or VAE (SeedVR2 self-contained restoration or pure pixel upscale with
+/// `upscale_denoise <= 0.001`).
+pub fn is_checkpoint_free_refine(params: &GenerationParams) -> bool {
+    params.refine_only
+        && params.upscale_enabled
+        && !params.facefix_enabled
+        && params.detail_segments.is_empty()
+        && (params.upscale_method == "seedvr2" || upscale::is_pure_pixel_upscale(params))
+}
+
 /// Validate generation parameters before workflow construction.
 ///
 /// Catches missing input images for modes that require them, and ControlNet
@@ -40,6 +51,20 @@ use crate::comfyui::types::{BaseSources, GenerationParams, PromptSegment, StageC
 /// must call this before `build_workflow`.
 pub fn validate_generation_params(params: &GenerationParams) -> Result<(), String> {
     validate_pause_resume(params)?;
+    if is_checkpoint_free_refine(params) {
+        if params
+            .input_image
+            .as_deref()
+            .map(str::trim)
+            .unwrap_or("")
+            .is_empty()
+        {
+            return Err(
+                "refine mode requires an input image — please upload one before generating.".into(),
+            );
+        }
+        return Ok(());
+    }
     // Registered architectures: supported modes, strict encoder and model
     // slots, INT8-Fast and reference count (see `crate::architectures`).
     // Wan first: an image-to-video file should hear that, not an encoder hint.
@@ -1182,6 +1207,10 @@ fn build_paused_workflow(params: &GenerationParams, seed: i64) -> Value {
 /// Build one image template plus the model/conditioning patches that every
 /// image mode shares. `finish_workflow` appends the post-process chains.
 fn build_image_stage(params: &GenerationParams, seed: i64) -> WorkflowResult {
+    if is_checkpoint_free_refine(params) {
+        return img2img::build_checkpoint_free_refine(params);
+    }
+
     // A registered architecture's dedicated graph for this mode, else the
     // generic template.
     let mut result = if let Some(build) = crate::architectures::builder(params) {
@@ -1780,6 +1809,8 @@ pub(crate) mod graph_test_util {
             height: 1024,
             batch_size: 1,
             denoise: 1.0,
+            upscale_denoise: 0.4,
+            upscale_steps: 10,
             input_image: Some("input.png".to_string()),
             mask_image: Some("mask.png".to_string()),
             output_format: "png".to_string(),
