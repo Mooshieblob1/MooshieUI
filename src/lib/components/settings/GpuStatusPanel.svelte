@@ -1,9 +1,12 @@
 <script lang="ts">
-  import { getGpuStats } from "../../utils/api.js";
+  import { getGpuStats, getColabWorkerStatus, stopColabWorker } from "../../utils/api.js";
   import { locale } from "../../stores/locale.svelte.js";
-  import type { GpuStats } from "../../types/index.js";
+  import type { ColabWorkerStatus, GpuStats } from "../../types/index.js";
 
   let gpus = $state<GpuStats[]>([]);
+  let colabStatuses = $state<Record<number, ColabWorkerStatus>>({});
+  let stopConfirmWorkerId = $state<number | null>(null);
+  let stoppingWorkerId = $state<number | null>(null);
   let error = $state<string | null>(null);
   let loading = $state(true);
   let timer: ReturnType<typeof setInterval> | undefined;
@@ -12,10 +15,44 @@
     try {
       gpus = await getGpuStats();
       error = null;
+      const colabWorkers = gpus.filter(
+        (g) =>
+          g.worker?.provider === "colab" &&
+          (g.worker.status === "idle" || g.worker.status === "running"),
+      );
+      if (colabWorkers.length > 0) {
+        const entries = await Promise.all(
+          colabWorkers.map(async (g) => {
+            const wid = g.worker!.worker_id;
+            const st = await getColabWorkerStatus(wid).catch(() => null);
+            return [wid, st] as const;
+          }),
+        );
+        const next: Record<number, ColabWorkerStatus> = {};
+        for (const [wid, st] of entries) {
+          if (st) next[wid] = st;
+        }
+        colabStatuses = next;
+      } else {
+        colabStatuses = {};
+      }
     } catch (e: any) {
       error = e?.message ?? locale.t("settings.gpu.fetch_failed");
     } finally {
       loading = false;
+    }
+  }
+
+  async function handleStopColab(workerId: number) {
+    stoppingWorkerId = workerId;
+    try {
+      await stopColabWorker(workerId);
+      stopConfirmWorkerId = null;
+      await refresh();
+    } catch (e: any) {
+      error = e?.message ?? String(e);
+    } finally {
+      stoppingWorkerId = null;
     }
   }
 
@@ -84,6 +121,9 @@
             {#if gpu.worker?.is_remote}
               <span class="text-sm font-medium text-neutral-100 shrink-0">{gpu.worker.label || locale.t("settings.gpu.remote_default_label")}</span>
               <span class="rounded bg-indigo-500/20 px-1.5 py-0.5 text-[10px] font-medium text-indigo-300 shrink-0">{locale.t("settings.gpu.remote_badge")}</span>
+              {#if gpu.worker.provider === "colab"}
+                <span class="rounded bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-medium text-amber-300 shrink-0">{locale.t("settings.gpu.colab.badge")}</span>
+              {/if}
               {#if gpu.worker.on_demand}
                 <span class="rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-medium text-amber-300 shrink-0">{locale.t("settings.gpu.on_demand")}</span>
               {/if}
@@ -128,10 +168,56 @@
           </div>
         </div>
 
-        <div class="flex flex-wrap items-center gap-4 text-[11px]">
+        <div class="flex flex-wrap items-center gap-3 text-[11px]">
           {#if gpu.worker?.is_remote}
+            {@const colab = gpu.worker.provider === "colab" ? colabStatuses[gpu.worker.worker_id] : undefined}
             {#if gpu.worker.remote_url}
               <span class="font-mono text-neutral-400 truncate">{gpu.worker.remote_url}</span>
+            {/if}
+            {#if colab}
+              {#if colab.drive_mounted}
+                <span class="rounded bg-emerald-500/15 px-1.5 py-0.5 text-[10px] text-emerald-300">
+                  {locale.t("settings.gpu.colab.drive_mounted")}
+                </span>
+              {/if}
+              <span class="text-neutral-400">
+                {#if colab.idle_shutdown_minutes === 0}
+                  {locale.t("settings.gpu.colab.idle_off")}
+                {:else if colab.idle_seconds_remaining != null}
+                  {locale.t("settings.gpu.colab.idle_remaining", {
+                    minutes: String(Math.max(1, Math.ceil(colab.idle_seconds_remaining / 60))),
+                  })}
+                {:else}
+                  {locale.t("settings.gpu.colab.idle_minutes", { minutes: String(colab.idle_shutdown_minutes) })}
+                {/if}
+              </span>
+              <div class="ml-auto flex items-center gap-2">
+                {#if stopConfirmWorkerId === gpu.worker.worker_id}
+                  <button
+                    type="button"
+                    disabled={stoppingWorkerId === gpu.worker.worker_id}
+                    class="rounded bg-red-600 px-2 py-0.5 text-[10px] font-medium text-white hover:bg-red-500 disabled:opacity-50"
+                    onclick={() => handleStopColab(gpu.worker!.worker_id)}
+                  >
+                    {stoppingWorkerId === gpu.worker.worker_id ? locale.t("settings.gpu.colab.stopping") : locale.t("settings.gpu.colab.confirm_stop")}
+                  </button>
+                  <button
+                    type="button"
+                    class="text-[10px] text-neutral-400 hover:text-neutral-200"
+                    onclick={() => (stopConfirmWorkerId = null)}
+                  >
+                    {locale.t("common.cancel")}
+                  </button>
+                {:else}
+                  <button
+                    type="button"
+                    class="rounded border border-red-500/40 bg-red-500/10 px-2 py-0.5 text-[10px] text-red-300 hover:border-red-400"
+                    onclick={() => (stopConfirmWorkerId = gpu.worker!.worker_id)}
+                  >
+                    {locale.t("settings.gpu.colab.stop_runtime")}
+                  </button>
+                {/if}
+              </div>
             {/if}
           {:else}
             <div class="flex items-center gap-1.5">

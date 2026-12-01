@@ -1077,6 +1077,9 @@ export interface GpuWorkerConfig {
   vram_mode: string | null;
   remote_url?: string | null;
   on_demand?: boolean;
+  auth_token?: string | null;
+  provider?: string | null;
+  idle_shutdown_minutes?: number | null;
 }
 
 export interface GpuWorkerInfo {
@@ -1088,6 +1091,9 @@ export interface GpuWorkerInfo {
   is_remote?: boolean;
   remote_url?: string | null;
   on_demand?: boolean;
+  has_auth_token?: boolean;
+  provider?: string | null;
+  idle_shutdown_minutes?: number | null;
 }
 
 export interface GpuWorkerStatus {
@@ -1100,6 +1106,32 @@ export interface GpuWorkerStatus {
   is_remote: boolean;
   remote_url?: string | null;
   on_demand: boolean;
+  has_auth_token?: boolean;
+  provider?: string | null;
+  idle_shutdown_minutes?: number | null;
+}
+
+export interface ColabPairingPayload {
+  v: number;
+  url: string;
+  token: string;
+  label?: string | null;
+  idle_minutes?: number | null;
+  drive_mounted?: boolean | null;
+}
+
+export interface ColabWorkerStatus {
+  provider: string;
+  gpu_name?: string | null;
+  vram_total_mb?: number | null;
+  vram_free_mb?: number | null;
+  drive_mounted: boolean;
+  model_storage: string;
+  idle_shutdown_minutes: number;
+  idle_seconds_remaining?: number | null;
+  active_downloads: number;
+  busy: boolean;
+  remote_downloads_supported: boolean;
 }
 
 export interface RemoteWorkerProbeResult {
@@ -1110,6 +1142,7 @@ export interface RemoteWorkerProbeResult {
   vram_free_mb?: number | null;
   comfyui_version?: string | null;
   error?: string | null;
+  colab_status?: ColabWorkerStatus | null;
 }
 
 export interface GpuStats {

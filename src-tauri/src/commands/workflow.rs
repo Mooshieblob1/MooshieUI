@@ -48,11 +48,12 @@ pub async fn generate(
         .or_else(|| params.resume_stages.last().and_then(|s| s.worker_id));
     let target_is_remote =
         preferred_worker.is_some_and(|wid| state.gpu_manager.is_remote_worker(wid));
-    let target_base_url = state.base_url_for_worker(preferred_worker).await?;
+    let (target_base_url, target_auth) = state.endpoint_for_worker(preferred_worker).await?;
 
     crate::comfyui::nodes::verify_snapref_for_generation(
         &state.http_client,
         &target_base_url,
+        target_auth.as_deref(),
         &params,
     )
     .await
@@ -60,6 +61,7 @@ pub async fn generate(
     crate::comfyui::nodes::verify_architecture_nodes_for_generation(
         &state.http_client,
         &target_base_url,
+        target_auth.as_deref(),
         &params,
     )
     .await
@@ -98,6 +100,7 @@ pub async fn generate(
         crate::comfyui::nodes::verify_required_h3_nodes_for_generation(
             &state.http_client,
             &target_base_url,
+            target_auth.as_deref(),
             &params,
         )
         .await
@@ -161,6 +164,7 @@ pub async fn generate(
         crate::comfyui::nodes::node_declares_input(
             &state.http_client,
             &target_base_url,
+            target_auth.as_deref(),
             "MooshieSaveVideo",
             "metadata_json",
         )

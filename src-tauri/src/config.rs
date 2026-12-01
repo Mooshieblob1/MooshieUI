@@ -26,6 +26,15 @@ pub struct GpuWorkerConfig {
     /// it is only used when explicitly selected via `target_worker`.
     #[serde(default)]
     pub on_demand: bool,
+    /// Optional Bearer token used for authenticated remote workers (e.g. Colab).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auth_token: Option<String>,
+    /// Optional worker provider identifier (e.g. "colab").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
+    /// Auto-shutdown idle timeout in minutes for managed remote workers (0 = off).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub idle_shutdown_minutes: Option<u32>,
 }
 
 impl Default for GpuWorkerConfig {
@@ -38,6 +47,9 @@ impl Default for GpuWorkerConfig {
             vram_mode: None,
             remote_url: None,
             on_demand: false,
+            auth_token: None,
+            provider: None,
+            idle_shutdown_minutes: None,
         }
     }
 }
@@ -587,6 +599,9 @@ pub fn config_to_client_json(
             configured_flags.push((name, is_set(field)));
             *field = None;
         }
+        for worker in &mut redacted.gpu_workers {
+            worker.auth_token = None;
+        }
     }
 
     let mut value = serde_json::to_value(&redacted)?;
@@ -927,6 +942,29 @@ pub(crate) fn normalize_config_fields(config: &mut AppConfig) {
                 Some(trimmed)
             };
         }
+        if let Some(token) = &mut worker.auth_token {
+            let trimmed = token.trim().to_string();
+            worker.auth_token = if trimmed.is_empty() {
+                None
+            } else {
+                Some(trimmed)
+            };
+        }
+        if let Some(provider) = &mut worker.provider {
+            let trimmed = provider.trim().to_lowercase();
+            worker.provider = if trimmed.is_empty() {
+                None
+            } else {
+                Some(trimmed)
+            };
+        }
+        if let Some(minutes) = worker.idle_shutdown_minutes {
+            worker.idle_shutdown_minutes = Some(if minutes == 0 {
+                0
+            } else {
+                minutes.clamp(5, 240)
+            });
+        }
     }
     for profile in &mut config.theme_profiles {
         profile.name = profile.name.trim().to_string();
@@ -1052,6 +1090,38 @@ pub(crate) fn preserve_redacted_secrets(incoming: &mut AppConfig, current: &AppC
     {
         if !is_set(field) || field.as_deref().is_some_and(crate::key_source::is_env_ref) {
             field.clone_from(stored);
+        }
+    }
+    for (idx, worker) in incoming.gpu_workers.iter_mut().enumerate() {
+        let missing_token = worker
+            .auth_token
+            .as_deref()
+            .is_none_or(|t| t.trim().is_empty());
+        if !missing_token {
+            continue;
+        }
+        let remote_norm = worker
+            .remote_url
+            .as_deref()
+            .map(|u| u.trim().trim_end_matches('/'));
+        let stored = remote_norm
+            .and_then(|url| {
+                current.gpu_workers.iter().find(|w| {
+                    w.remote_url
+                        .as_deref()
+                        .is_some_and(|cu| cu.trim().trim_end_matches('/').eq_ignore_ascii_case(url))
+                })
+            })
+            .or_else(|| {
+                current.gpu_workers.get(idx).filter(|cw| {
+                    cw.remote_url
+                        .as_deref()
+                        .map(|u| u.trim().trim_end_matches('/'))
+                        == remote_norm
+                })
+            });
+        if let Some(matched) = stored {
+            worker.auth_token.clone_from(&matched.auth_token);
         }
     }
 }
@@ -1682,7 +1752,37 @@ mod secret_handling_tests {
         assert_eq!(worker.vram_mode.as_deref(), Some("normal"));
         assert_eq!(worker.remote_url, None);
         assert!(!worker.on_demand);
+        assert_eq!(worker.auth_token, None);
+        assert_eq!(worker.provider, None);
+        assert_eq!(worker.idle_shutdown_minutes, None);
         assert!(!worker.is_remote());
+    }
+
+    #[test]
+    fn worker_auth_token_is_redacted_for_non_admins_and_preserved_on_save() {
+        let current = AppConfig {
+            gpu_workers: vec![GpuWorkerConfig {
+                gpu_index: 0,
+                port: None,
+                enabled: true,
+                label: Some("Colab L4".into()),
+                vram_mode: None,
+                remote_url: Some("https://demo.trycloudflare.com".into()),
+                on_demand: true,
+                auth_token: Some("super-secret-colab-token".into()),
+                provider: Some("colab".into()),
+                idle_shutdown_minutes: Some(15),
+            }],
+            ..AppConfig::default()
+        };
+        let redacted = config_to_client_json(&current, false).unwrap();
+        assert!(redacted["gpu_workers"][0]["auth_token"].is_null());
+        let mut echoed: AppConfig = serde_json::from_value(redacted).unwrap();
+        preserve_redacted_secrets(&mut echoed, &current);
+        assert_eq!(
+            echoed.gpu_workers[0].auth_token.as_deref(),
+            Some("super-secret-colab-token")
+        );
     }
 
     #[test]

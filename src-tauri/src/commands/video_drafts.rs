@@ -126,28 +126,31 @@ pub(crate) async fn fetch_output(
         AppError::Other("Remote video output requires updated MooshieUI nodes".into())
     })?;
     let worker_id = state.prompt_queue.recent_worker_of(prompt).unwrap_or(0);
-    let server = match state.gpu_manager.worker(worker_id) {
-        Some(worker) => worker.base_url(),
-        None => state.base_url().await,
+    let (server, auth_token) = match state.gpu_manager.worker(worker_id) {
+        Some(worker) => (worker.base_url(), worker.auth_token()),
+        None => (state.base_url().await, None),
     };
     let subfolder = payload["subfolder"].as_str().unwrap_or("");
     if !is_safe_output_subfolder(subfolder) {
         return Err(AppError::Other("Invalid remote output folder".into()));
     }
-    let mut response = state
-        .http_client
-        .get(format!("{server}/view"))
-        .query(&[
-            ("filename", filename),
-            ("subfolder", subfolder),
-            ("type", "output"),
-        ])
-        .timeout(std::time::Duration::from_secs(300))
-        .send()
-        .await
-        .map_err(|e| AppError::Other(e.to_string()))?
-        .error_for_status()
-        .map_err(|e| AppError::Other(e.to_string()))?;
+    let mut response = crate::comfyui::gpu_manager::apply_bearer_auth(
+        state
+            .http_client
+            .get(format!("{server}/view"))
+            .query(&[
+                ("filename", filename),
+                ("subfolder", subfolder),
+                ("type", "output"),
+            ])
+            .timeout(std::time::Duration::from_secs(300)),
+        auth_token.as_deref(),
+    )
+    .send()
+    .await
+    .map_err(|e| AppError::Other(e.to_string()))?
+    .error_for_status()
+    .map_err(|e| AppError::Other(e.to_string()))?;
     let root = crate::config::app_data_dir()
         .ok_or_else(|| AppError::Other("Application data unavailable".into()))?
         .join("video-output-cache");
@@ -189,7 +192,10 @@ pub(crate) async fn fetch_output(
     Ok(dest)
 }
 
-async fn record_server(state: &AppState, record: &DraftRecord) -> Result<String, AppError> {
+async fn record_server(
+    state: &AppState,
+    record: &DraftRecord,
+) -> Result<(String, Option<String>), AppError> {
     if record.server != fingerprint(state).await {
         return Err(AppError::Other(
             "Connect to the ComfyUI installation that created this draft.".into(),
@@ -198,20 +204,27 @@ async fn record_server(state: &AppState, record: &DraftRecord) -> Result<String,
     state
         .gpu_manager
         .worker(record.worker)
-        .map(|worker| worker.base_url())
+        .map(|worker| (worker.base_url(), worker.auth_token()))
         .ok_or_else(|| {
             AppError::Other("The draft's GPU worker is unavailable. Restore its connection.".into())
         })
 }
 
-async fn fetch_json(state: &AppState, url: &str) -> Result<Value, AppError> {
-    let mut response = state
-        .http_client
-        .get(url)
-        .timeout(std::time::Duration::from_secs(20))
-        .send()
-        .await
-        .map_err(|e| AppError::Other(e.to_string()))?;
+async fn fetch_json(
+    state: &AppState,
+    url: &str,
+    auth_token: Option<&str>,
+) -> Result<Value, AppError> {
+    let mut response = crate::comfyui::gpu_manager::apply_bearer_auth(
+        state
+            .http_client
+            .get(url)
+            .timeout(std::time::Duration::from_secs(20)),
+        auth_token,
+    )
+    .send()
+    .await
+    .map_err(|e| AppError::Other(e.to_string()))?;
     if !response.status().is_success() {
         return Err(AppError::Other(
             if response.status() == reqwest::StatusCode::NOT_FOUND {
@@ -240,6 +253,7 @@ pub(crate) async fn upscaler_status(state: &AppState) -> Value {
     let capabilities = fetch_json(
         state,
         &format!("{}/mooshie/h3/capabilities", state.base_url().await),
+        None,
     )
     .await
     .unwrap_or(Value::Null);
@@ -288,10 +302,20 @@ pub(crate) async fn draft_status(
         return Ok(json!({"retained": false}));
     };
     let result = async {
-        let server = record_server(state, &record).await?;
-        let mut meta = fetch_json(state, &format!("{server}/mooshie/h3/drafts/{}", record.id)).await?;
+        let (server, auth) = record_server(state, &record).await?;
+        let mut meta = fetch_json(
+            state,
+            &format!("{server}/mooshie/h3/drafts/{}", record.id),
+            auth.as_deref(),
+        )
+        .await?;
         meta.as_object_mut().map(|object| object.remove("params"));
-        let cap = fetch_json(state, &format!("{server}/mooshie/h3/capabilities")).await?;
+        let cap = fetch_json(
+            state,
+            &format!("{server}/mooshie/h3/capabilities"),
+            auth.as_deref(),
+        )
+        .await?;
         Ok::<_, AppError>(json!({"retained": true, "available": true, "draft": meta, "upscaler_ready": cap["upscaler_ready"], "retake_ready": cap["retake"] == true}))
     }.await;
     Ok(result.unwrap_or_else(
@@ -307,14 +331,17 @@ pub(crate) async fn delete_draft(
     let _guard = DRAFT_LOCK.lock().await;
     let video = super::video_interpolate::resolve_gallery_video(dir, filename)?;
     if let Some(record) = read_record(&video)? {
-        let server = record_server(state, &record).await?;
-        let response = state
-            .http_client
-            .delete(format!("{server}/mooshie/h3/drafts/{}", record.id))
-            .timeout(std::time::Duration::from_secs(20))
-            .send()
-            .await
-            .map_err(|e| AppError::Other(e.to_string()))?;
+        let (server, auth) = record_server(state, &record).await?;
+        let response = crate::comfyui::gpu_manager::apply_bearer_auth(
+            state
+                .http_client
+                .delete(format!("{server}/mooshie/h3/drafts/{}", record.id))
+                .timeout(std::time::Duration::from_secs(20)),
+            auth.as_deref(),
+        )
+        .send()
+        .await
+        .map_err(|e| AppError::Other(e.to_string()))?;
         if !response.status().is_success() {
             return Err(AppError::Other(format!(
                 "Cannot delete retained data ({}). Finish queued refinements and retry.",
@@ -343,8 +370,13 @@ pub(crate) async fn refine_draft(
     let video = super::video_interpolate::resolve_gallery_video(dir, filename)?;
     let record = read_record(&video)?
         .ok_or_else(|| AppError::Other("This clip has no retained draft".into()))?;
-    let server = record_server(state, &record).await?;
-    let meta = fetch_json(state, &format!("{server}/mooshie/h3/drafts/{}", record.id)).await?;
+    let (server, auth) = record_server(state, &record).await?;
+    let meta = fetch_json(
+        state,
+        &format!("{server}/mooshie/h3/drafts/{}", record.id),
+        auth.as_deref(),
+    )
+    .await?;
     let width = meta["width"].as_u64().unwrap_or(0);
     let height = meta["height"].as_u64().unwrap_or(0);
     let frames = meta["frames"].as_u64().unwrap_or(0);
@@ -363,7 +395,12 @@ pub(crate) async fn refine_draft(
     let params: crate::comfyui::types::GenerationParams =
         serde_json::from_value(meta["params"].clone())
             .map_err(|_| AppError::Other("Draft generation settings are invalid".into()))?;
-    let cap = fetch_json(state, &format!("{server}/mooshie/h3/capabilities")).await?;
+    let cap = fetch_json(
+        state,
+        &format!("{server}/mooshie/h3/capabilities"),
+        auth.as_deref(),
+    )
+    .await?;
     if cap["upscaler_ready"] != true {
         return Err(AppError::Other(
             "Install the H3 latent upscaler first".into(),
@@ -426,13 +463,23 @@ pub(crate) async fn retake_draft(
     let video = super::video_interpolate::resolve_gallery_video(dir, filename)?;
     let record = read_record(&video)?
         .ok_or_else(|| AppError::Other("This clip has no retained draft".into()))?;
-    let server = record_server(state, &record).await?;
-    let meta = fetch_json(state, &format!("{server}/mooshie/h3/drafts/{}", record.id)).await?;
+    let (server, auth) = record_server(state, &record).await?;
+    let meta = fetch_json(
+        state,
+        &format!("{server}/mooshie/h3/drafts/{}", record.id),
+        auth.as_deref(),
+    )
+    .await?;
     check_retake_range(start_frame, end_frame, meta["frames"].as_u64().unwrap_or(0))?;
     let params: crate::comfyui::types::GenerationParams =
         serde_json::from_value(meta["params"].clone())
             .map_err(|_| AppError::Other("Draft generation settings are invalid".into()))?;
-    let cap = fetch_json(state, &format!("{server}/mooshie/h3/capabilities")).await?;
+    let cap = fetch_json(
+        state,
+        &format!("{server}/mooshie/h3/capabilities"),
+        auth.as_deref(),
+    )
+    .await?;
     if cap["retake"] != true {
         return Err(AppError::Other(
             "Update the MooshieUI custom nodes on this ComfyUI server to retake clips.".into(),

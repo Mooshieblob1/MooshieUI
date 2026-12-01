@@ -289,14 +289,15 @@ pub(crate) async fn glb(
     prompt_id: &str,
     worker_id: u32,
 ) -> Result<String, AppError> {
-    let base = splat::worker_url(state, worker_id, prompt_id)?;
-    let history = splat::history(state, &base, prompt_id).await?;
+    let (base, auth) = splat::worker_endpoint(state, worker_id, prompt_id)?;
+    let history = splat::history(state, &base, auth.as_deref(), prompt_id).await?;
     let output = glb_output(&history[prompt_id])?.ok_or_else(|| {
         AppError::Other("The 3D file is not available in ComfyUI history.".into())
     })?;
     let bytes = splat::fetch_output(
         state,
         &base,
+        auth.as_deref(),
         output["filename"].as_str().unwrap_or(""),
         mesh3d::OUTPUT_SUBFOLDER,
         GLB_LIMIT,

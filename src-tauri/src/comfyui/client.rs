@@ -1441,14 +1441,16 @@ impl AppState {
         let fetches = ready_workers.into_iter().map(|w| {
             let client = self.http_client.clone();
             let base = w.base_url();
+            let auth = w.auth_token();
             async move {
                 let url = format!("{base}/queue");
-                let resp = client
-                    .get(&url)
-                    .timeout(std::time::Duration::from_secs(3))
-                    .send()
-                    .await
-                    .ok()?;
+                let resp = super::gpu_manager::apply_bearer_auth(
+                    client.get(&url).timeout(std::time::Duration::from_secs(3)),
+                    auth.as_deref(),
+                )
+                .send()
+                .await
+                .ok()?;
                 if !resp.status().is_success() {
                     return None;
                 }
@@ -1521,10 +1523,12 @@ impl AppState {
                 if worker.is_on_demand() && !targeted_workers.contains(&worker.id) && !is_running {
                     continue;
                 }
-                let _ = self
-                    .http_client
-                    .post(format!("{}/queue", worker.base_url()))
-                    .json(&serde_json::json!({ "delete": ids_to_delete }))
+                let _ = worker
+                    .apply_auth(
+                        self.http_client
+                            .post(format!("{}/queue", worker.base_url()))
+                            .json(&serde_json::json!({ "delete": ids_to_delete })),
+                    )
                     .send()
                     .await;
             }
@@ -1550,7 +1554,7 @@ impl AppState {
         file_path: &str,
         worker_id: Option<u32>,
     ) -> Result<UploadResponse, AppError> {
-        let base_url = self.base_url_for_worker(worker_id).await?;
+        let (base_url, auth_token) = self.endpoint_for_worker(worker_id).await?;
         let url = format!("{}/upload/image", base_url);
         let file_bytes = tokio::fs::read(file_path).await?;
         let file_name = std::path::Path::new(file_path)
@@ -1569,7 +1573,12 @@ impl AppState {
             .text("type", "input")
             .text("overwrite", "true");
 
-        let resp = self.http_client.post(&url).multipart(form).send().await?;
+        let resp = super::gpu_manager::apply_bearer_auth(
+            self.http_client.post(&url).multipart(form),
+            auth_token.as_deref(),
+        )
+        .send()
+        .await?;
         if !resp.status().is_success() {
             let status = resp.status().as_u16();
             let body = resp.text().await.unwrap_or_default();
@@ -1594,7 +1603,7 @@ impl AppState {
         filename: String,
         worker_id: Option<u32>,
     ) -> Result<UploadResponse, AppError> {
-        let base_url = self.base_url_for_worker(worker_id).await?;
+        let (base_url, auth_token) = self.endpoint_for_worker(worker_id).await?;
         let url = format!("{}/upload/image", base_url);
 
         let part = multipart::Part::bytes(bytes)
@@ -1607,7 +1616,12 @@ impl AppState {
             .text("type", "input")
             .text("overwrite", "true");
 
-        let resp = self.http_client.post(&url).multipart(form).send().await?;
+        let resp = super::gpu_manager::apply_bearer_auth(
+            self.http_client.post(&url).multipart(form),
+            auth_token.as_deref(),
+        )
+        .send()
+        .await?;
         if !resp.status().is_success() {
             let status = resp.status().as_u16();
             let body = resp.text().await.unwrap_or_default();
@@ -1986,11 +2000,12 @@ impl AppState {
                     .lookup(subfolder, filename)
                     .and_then(|record| record.worker_id)
             });
-        let base_url = match worker_id.and_then(|wid| self.gpu_manager.worker(wid)) {
-            Some(worker) => worker.base_url(),
-            None => self.base_url_for_worker(None).await?,
+        let (base_url, auth_token) = match worker_id.and_then(|wid| self.gpu_manager.worker(wid)) {
+            Some(worker) => (worker.base_url(), worker.auth_token()),
+            None => self.endpoint_for_worker(None).await?,
         };
-        let resp = output_view_request(&self.http_client, &base_url, filename, subfolder)?
+        let req = output_view_request(&self.http_client, &base_url, filename, subfolder)?;
+        let resp = super::gpu_manager::apply_bearer_auth(req, auth_token.as_deref())
             .send()
             .await?;
         if !resp.status().is_success() {
@@ -2034,14 +2049,19 @@ impl AppState {
         let encode = |s: &str| {
             percent_encoding::utf8_percent_encode(s, percent_encoding::NON_ALPHANUMERIC).to_string()
         };
-        let base_url = self.base_url_for_worker(worker_id).await?;
+        let (base_url, auth_token) = self.endpoint_for_worker(worker_id).await?;
         let url = format!(
             "{}/view?filename={}&subfolder={}&type=input",
             base_url,
             encode(filename),
             encode(subfolder)
         );
-        let resp = self.http_client.get(&url).send().await?;
+        let resp = super::gpu_manager::apply_bearer_auth(
+            self.http_client.get(&url),
+            auth_token.as_deref(),
+        )
+        .send()
+        .await?;
         if !resp.status().is_success() {
             return Err(AppError::ApiError {
                 status: resp.status().as_u16(),

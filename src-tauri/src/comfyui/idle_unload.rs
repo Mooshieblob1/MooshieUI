@@ -118,11 +118,14 @@ async fn unload_idle_workers(state: &AppState, minutes: u32) {
             "ComfyUI idle for {minutes} min: unloading models on worker {} to free VRAM and RAM",
             worker.id
         );
-        let result = state
-            .http_client
-            .post(format!("{}/free", worker.base_url()))
-            .json(&serde_json::json!({ "unload_models": true, "free_memory": true }))
-            .timeout(Duration::from_secs(10))
+        let result = worker
+            .apply_auth(
+                state
+                    .http_client
+                    .post(format!("{}/free", worker.base_url()))
+                    .json(&serde_json::json!({ "unload_models": true, "free_memory": true }))
+                    .timeout(Duration::from_secs(10)),
+            )
             .send()
             .await;
         if let Err(e) = result {
