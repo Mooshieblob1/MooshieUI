@@ -68,20 +68,17 @@ pub async fn generate(
     // install is only consulted when the targeted worker runs locally.
     let models_are_local = {
         let config = state.config.read().await;
+        let active_loras = if params.mode == "video" {
+            &params.video_loras
+        } else {
+            &params.loras
+        };
         crate::commands::api::validate_generation_loras_for_worker(
             &config,
             &state.gpu_manager,
             preferred_worker,
-            &params.loras,
+            active_loras,
         )?;
-        if params.mode == "video" {
-            crate::commands::api::validate_generation_loras_for_worker(
-                &config,
-                &state.gpu_manager,
-                preferred_worker,
-                &params.video_loras,
-            )?;
-        }
         crate::commands::api::generation_models_are_local_for_worker(
             &config,
             &state.gpu_manager,
@@ -119,7 +116,7 @@ pub async fn generate(
     let local_source_category = params
         .model_source_category
         .clone()
-        .filter(|_| models_are_local);
+        .filter(|_| models_are_local && params.mode != "video");
     if let Some(source_category) = local_source_category {
         let active_model = if params.use_split_model {
             params.diffusion_model.clone()
