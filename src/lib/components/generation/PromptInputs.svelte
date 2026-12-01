@@ -21,7 +21,6 @@
   import { estimatePromptTokens } from "../../utils/promptTokens.js";
   import SegmentRefinementPanel from "./SegmentRefinementPanel.svelte";
   import { promptAssistant } from "../../stores/promptAssistant.svelte.js";
-  import PromptAssistantSetupModal from "./PromptAssistantSetupModal.svelte";
   import H3PromptGuide from "../video/H3PromptGuide.svelte";
   import { naiV5Variant, NAI_REF_CHARACTER, novelAiReferenceLabelKey } from "../../utils/novelaiModels.js";
   import { enhanceChat } from "../../stores/enhanceChat.svelte.js";
@@ -157,7 +156,7 @@
     const action = isVideoMode ? "enhance_h3" : isNaiV5 ? "enhance_nai" : "enhance";
     if (!promptAssistant.isAvailable) {
       _pendingAction = action;
-      promptAssistant.setupModalOpen = true;
+      promptAssistant.openSetupModal("choose", onSetupInstalled);
       return;
     }
     enhanceChat.openChat();
@@ -642,12 +641,6 @@
     </div>
   {/if}
 </div>
-{#if promptAssistant.setupModalOpen}
-  <PromptAssistantSetupModal
-    onClose={() => (promptAssistant.setupModalOpen = false)}
-    onInstalled={onSetupInstalled}
-  />
-{/if}
 
 <PreciseRefHoverTooltip
   anchor={hoveredPrAnchor}

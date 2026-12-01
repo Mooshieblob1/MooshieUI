@@ -6,6 +6,7 @@
 // A leaf store: it imports no other store.
 
 import { userScopedKey } from "../utils/ipc.js";
+import type { OpenRouterRecoveryKind } from "../utils/openrouterUi.js";
 import {
   LAYOUT_TEMPLATES,
   MAX_PANELS,
@@ -148,6 +149,7 @@ export interface PageRuntime {
   pageError: string | null;
   storyIssues: Array<{ panel: number; issue: string }> | null;
   storyError: string | null;
+  storyErrorRecovery: OpenRouterRecoveryKind | null;
   draftUndo: Record<string, { prompt: string; dialogue: string }> | null;
   history: string[];
   selectedId: string | null;
@@ -165,6 +167,7 @@ function emptyRuntime(): PageRuntime {
     pageError: null,
     storyIssues: null,
     storyError: null,
+    storyErrorRecovery: null,
     draftUndo: null,
     history: [],
     selectedId: null,
@@ -601,6 +604,13 @@ class ComicStore {
   }
   set storyError(v: string | null) {
     this.ensureRt(this.activePage.id).storyError = v;
+  }
+
+  get storyErrorRecovery(): OpenRouterRecoveryKind | null {
+    return this.rt().storyErrorRecovery;
+  }
+  set storyErrorRecovery(v: OpenRouterRecoveryKind | null) {
+    this.ensureRt(this.activePage.id).storyErrorRecovery = v;
   }
 
   get draftUndo(): Record<string, { prompt: string; dialogue: string }> | null {

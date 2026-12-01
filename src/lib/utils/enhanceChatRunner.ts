@@ -57,7 +57,7 @@ import {
   type GenericiseExchangeLike,
 } from "./enhanceGenericise.js";
 import { buildH3Context } from "./h3Prompt.js";
-import { mapLlmError } from "./llmError.js";
+import { classifyOpenRouterError, mapLlmError } from "./llmError.js";
 import { familyUsesTagPrompts } from "./modelFamily.js";
 import { extractNaiArtists, restoreNaiArtists } from "./naiArtists.js";
 import { resolveNaiLanguage } from "./naiLanguage.js";
@@ -245,7 +245,14 @@ async function run(flow: EnhanceFlow, request: ChatRequest): Promise<void> {
     // Stopped on purpose: nothing went wrong, so nothing to say.
     if (signal.aborted || isLlmCancelled(e)) return;
     console.error(`Enhance chat (${flow}) failed:`, e);
-    enhanceChat.fail(flow, mapLlmError(String(e)), request, tabId);
+    const raw = String(e);
+    enhanceChat.fail(
+      flow,
+      mapLlmError(raw),
+      request,
+      tabId,
+      classifyOpenRouterError(raw, promptAssistant.provider?.provider),
+    );
   } finally {
     enhanceChat.endRequest(signal);
   }

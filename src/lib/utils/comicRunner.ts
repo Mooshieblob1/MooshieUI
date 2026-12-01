@@ -10,6 +10,7 @@ import { generation } from "../stores/generation.svelte.js";
 import { locale } from "../stores/locale.svelte.js";
 import { progress } from "../stores/progress.svelte.js";
 import { promptAssistant } from "../stores/promptAssistant.svelte.js";
+import { classifyOpenRouterError, mapLlmError } from "./llmError.js";
 import type { GenerationParams, OutputImage, TagResult } from "../types/index.js";
 import {
   callExternalLlm,
@@ -992,6 +993,7 @@ export async function checkStory(): Promise<void> {
   if (ordered.length === 0) return;
   comic.storyChecking = true;
   comic.storyError = null;
+  comic.storyErrorRecovery = null;
   try {
     const brief = storyBrief(
       ordered,
@@ -1001,7 +1003,10 @@ export async function checkStory(): Promise<void> {
     const reply = await callExternalLlm(STORY_CHECK_SYSTEM, brief, 800);
     comic.storyIssues = parseStoryIssues(reply, ordered.length);
   } catch (e) {
-    comic.storyError = messageOf(e);
+    const raw = messageOf(e);
+    const recovery = classifyOpenRouterError(raw, promptAssistant.provider?.provider);
+    comic.storyErrorRecovery = recovery;
+    comic.storyError = recovery ? mapLlmError(raw) : raw;
   } finally {
     comic.storyChecking = false;
   }
@@ -1053,6 +1058,7 @@ export async function draftFromBeats(): Promise<void> {
   if (!ordered.some((p) => p.beat.trim())) throw new Error(locale.t("comic.error_no_beats"));
   comic.drafting = true;
   comic.storyError = null;
+  comic.storyErrorRecovery = null;
   try {
     const drafts = await askForPanels(ordered, "");
     if (drafts.size === 0) throw new Error(locale.t("comic.error_draft_unreadable"));

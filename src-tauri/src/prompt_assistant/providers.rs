@@ -104,7 +104,7 @@ const PROVIDERS: &[LlmProvider] = &[
     LlmProvider {
         id: "openrouter",
         base_url: "https://openrouter.ai/api/v1",
-        default_model: "openai/gpt-4o-mini",
+        default_model: "google/gemma-4-31b-it:free",
         wire: Wire::OpenAiCompatible,
         oauth: true,
     },
@@ -211,6 +211,8 @@ pub struct LlmProviderState {
     pub model: String,
     /// More models on this provider, tried in order when `model` cannot answer.
     pub fallback_models: Vec<String>,
+    /// Selected OpenRouter preset id (`free`, `balanced`, `quality`, or `custom`).
+    pub openrouter_preset: String,
     /// Whether an installed bundled model answers when the provider cannot.
     pub fallback_local: bool,
     /// Whether a key is stored. The key itself never leaves Rust.
@@ -243,6 +245,7 @@ pub fn state_of(cfg: &AppConfig) -> LlmProviderState {
         base_url: cfg.llm_external_base_url.clone(),
         model: cfg.llm_external_model.clone(),
         fallback_models: cfg.llm_fallback_models.clone(),
+        openrouter_preset: cfg.llm_openrouter_preset.clone(),
         fallback_local: cfg.llm_fallback_local,
         api_key_configured: !cfg.llm_external_api_key.trim().is_empty(),
         oauth: provider(&cfg.llm_provider).is_some_and(|p| p.oauth),
@@ -293,9 +296,17 @@ pub async fn select(
             cfg.llm_external_api_key = String::new();
             clear_oauth_session(cfg);
             cfg.llm_external_base_url = known.base_url.to_string();
-            cfg.llm_external_model = known.default_model.to_string();
-            // Model names belong to the provider that serves them.
-            cfg.llm_fallback_models.clear();
+            if provider_id == "openrouter" {
+                let free = super::presets::builtin_manifest().openrouter.free;
+                cfg.llm_external_model = free.primary_model.clone();
+                cfg.llm_fallback_models = fallback_list(&free.primary_model, &free.fallback_models);
+                cfg.llm_openrouter_preset = "free".to_string();
+            } else {
+                cfg.llm_external_model = known.default_model.to_string();
+                // Model names belong to the provider that serves them.
+                cfg.llm_fallback_models.clear();
+                cfg.llm_openrouter_preset.clear();
+            }
         }
     })
     .await
@@ -342,28 +353,32 @@ pub async fn store_key(
     .await
 }
 
-/// Official companions own their OAuth tokens. Only enable the selected route.
+/// Official companions own their OAuth tokens. Switch provider after sign-in
+/// succeeds so cancelling does not clobber the previously configured backend.
 pub async fn connect_companion(
     state: &AppState,
     provider_id: &str,
 ) -> Result<LlmProviderState, AppError> {
-    if state.config.read().await.llm_provider != provider_id {
-        return Err(AppError::LlmError(
-            "Select this provider before signing in.".into(),
-        ));
-    }
+    let initial_provider = state.config.read().await.llm_provider.clone();
     super::companion::connect(state, provider_id).await?;
     let mut cfg = state.config.write().await;
-    if cfg.llm_provider != provider_id {
+    if cfg.llm_provider != initial_provider && cfg.llm_provider != provider_id {
         return Err(AppError::LlmError(
             "The selected provider changed during sign-in. Select it again to use this account."
                 .into(),
         ));
     }
+    if cfg.llm_provider != provider_id {
+        cfg.llm_provider = provider_id.to_string();
+        cfg.llm_external_model.clear();
+        cfg.llm_fallback_models.clear();
+        cfg.llm_openrouter_preset.clear();
+    }
     cfg.llm_external_api_key.clear();
     cfg.llm_external_base_url.clear();
     clear_oauth_session(&mut cfg);
     cfg.llm_external_enabled = true;
+    cfg.prompt_assistant_setup_done = true;
     crate::config::save_config(&cfg).map_err(AppError::Other)?;
     Ok(state_of(&cfg))
 }
@@ -378,8 +393,16 @@ pub async fn store_oauth_key(
         .ok_or_else(|| AppError::LlmError(format!("Unknown LLM provider: {provider_id}")))?;
     mutate(config, move |cfg| {
         if cfg.llm_provider != provider_id {
-            cfg.llm_external_model = known.default_model.to_string();
-            cfg.llm_fallback_models.clear();
+            if provider_id == "openrouter" {
+                let free = super::presets::builtin_manifest().openrouter.free;
+                cfg.llm_external_model = free.primary_model.clone();
+                cfg.llm_fallback_models = fallback_list(&free.primary_model, &free.fallback_models);
+                cfg.llm_openrouter_preset = "free".to_string();
+            } else {
+                cfg.llm_external_model = known.default_model.to_string();
+                cfg.llm_fallback_models.clear();
+                cfg.llm_openrouter_preset.clear();
+            }
         }
         cfg.llm_provider = provider_id.to_string();
         cfg.llm_external_base_url = known.base_url.to_string();
@@ -389,6 +412,7 @@ pub async fn store_oauth_key(
         // provider must not linger.
         clear_oauth_session(cfg);
         cfg.llm_external_enabled = true;
+        cfg.prompt_assistant_setup_done = true;
     })
     .await
 }
@@ -411,6 +435,7 @@ pub async fn store_oauth_session(
         if cfg.llm_provider != provider_id {
             cfg.llm_external_model = known.default_model.to_string();
             cfg.llm_fallback_models.clear();
+            cfg.llm_openrouter_preset.clear();
         }
         cfg.llm_provider = provider_id.to_string();
         cfg.llm_external_base_url = known.base_url.to_string();
@@ -419,6 +444,7 @@ pub async fn store_oauth_session(
         cfg.llm_oauth_client_id = session.client_id;
         cfg.llm_oauth_expires_at = session.expires_at;
         cfg.llm_external_enabled = true;
+        cfg.prompt_assistant_setup_done = true;
     })
     .await
 }
@@ -623,6 +649,9 @@ pub async fn set_model(
 ) -> Result<LlmProviderState, AppError> {
     mutate(config, |cfg| {
         cfg.llm_external_model = model.trim().to_string();
+        if cfg.llm_provider == "openrouter" {
+            cfg.llm_openrouter_preset = "custom".to_string();
+        }
     })
     .await
 }
@@ -639,6 +668,57 @@ pub async fn set_fallback_models(
 ) -> Result<LlmProviderState, AppError> {
     mutate(config, |cfg| {
         cfg.llm_fallback_models = fallback_list(&cfg.llm_external_model, models);
+        if cfg.llm_provider == "openrouter" {
+            cfg.llm_openrouter_preset = "custom".to_string();
+        }
+    })
+    .await
+}
+
+/// Apply one of the curated OpenRouter presets (`free`, `balanced`, `quality`)
+/// using the remote/cached preset manifest or compiled-in fallback.
+pub async fn apply_openrouter_preset(
+    client: &reqwest::Client,
+    config: &RwLock<AppConfig>,
+    preset_id: &str,
+) -> Result<LlmProviderState, AppError> {
+    let manifest = super::presets::get_manifest(client, false).await;
+    apply_openrouter_preset_from_manifest(config, &manifest, preset_id).await
+}
+
+async fn apply_openrouter_preset_from_manifest(
+    config: &RwLock<AppConfig>,
+    manifest: &super::presets::LlmPresetManifest,
+    preset_id: &str,
+) -> Result<LlmProviderState, AppError> {
+    let id = preset_id.trim();
+    let preset = manifest
+        .openrouter
+        .by_id(id)
+        .ok_or_else(|| AppError::LlmError(format!("Unknown OpenRouter preset: {id}")))?
+        .clone();
+    let mut cfg = config.write().await;
+    if cfg.llm_provider != "openrouter" {
+        return Err(AppError::LlmError(
+            "Select OpenRouter before applying an OpenRouter preset.".into(),
+        ));
+    }
+    cfg.llm_external_model = preset.primary_model.clone();
+    cfg.llm_fallback_models = fallback_list(&preset.primary_model, &preset.fallback_models);
+    cfg.llm_openrouter_preset = id.to_string();
+    cfg.llm_external_enabled = true;
+    cfg.prompt_assistant_setup_done = true;
+    crate::config::save_config(&cfg).map_err(AppError::Other)?;
+    Ok(state_of(&cfg))
+}
+
+/// Enable or disable the external LLM path cleanly (e.g. switching back to local).
+pub async fn set_enabled(
+    config: &RwLock<AppConfig>,
+    enabled: bool,
+) -> Result<LlmProviderState, AppError> {
+    mutate(config, |cfg| {
+        cfg.llm_external_enabled = enabled;
     })
     .await
 }
@@ -1007,5 +1087,33 @@ mod base_url_tests {
         let cfg = config.read().await;
         assert_eq!(cfg.llm_external_base_url, "https://api.openai.com/v1");
         assert_eq!(cfg.llm_external_api_key, "sk-openai");
+    }
+
+    #[tokio::test]
+    async fn openrouter_presets_apply_and_track_custom_overrides() {
+        let config = RwLock::new(AppConfig::default());
+        let state = select(&config, "openrouter").await.unwrap();
+        let builtin = super::super::presets::builtin_manifest();
+        assert_eq!(state.provider, "openrouter");
+        assert_eq!(state.openrouter_preset, "free");
+        assert_eq!(state.model, builtin.openrouter.free.primary_model);
+        assert_eq!(
+            state.fallback_models,
+            builtin.openrouter.free.fallback_models
+        );
+
+        let balanced = apply_openrouter_preset_from_manifest(&config, &builtin, "balanced")
+            .await
+            .unwrap();
+        assert_eq!(balanced.openrouter_preset, "balanced");
+        assert_eq!(balanced.model, builtin.openrouter.balanced.primary_model);
+        assert!(balanced.enabled);
+
+        let manual = set_model(&config, "custom/model-override").await.unwrap();
+        assert_eq!(manual.openrouter_preset, "custom");
+        assert_eq!(manual.model, "custom/model-override");
+
+        let toggled = set_enabled(&config, false).await.unwrap();
+        assert!(!toggled.enabled);
     }
 }

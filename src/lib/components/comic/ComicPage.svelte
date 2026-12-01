@@ -84,9 +84,11 @@
   } from "../../utils/comicRunner.js";
   import { naiV5Variant } from "../../utils/novelaiModels.js";
   import { portal } from "../../utils/portal.js";
+  import { classifyOpenRouterError, mapLlmError, type OpenRouterRecoveryKind } from "../../utils/llmError.js";
   import InfoTip from "../ui/InfoTip.svelte";
   import ComicPromptField from "./ComicPromptField.svelte";
   import ModelSelector from "../generation/ModelSelector.svelte";
+  import OpenRouterRecoveryActions from "../generation/OpenRouterRecoveryActions.svelte";
   import SamplerSettings from "../generation/SamplerSettings.svelte";
   import DimensionControls from "../generation/DimensionControls.svelte";
 
@@ -236,12 +238,17 @@
     });
   });
 
+  let errorRecovery = $state<OpenRouterRecoveryKind | null>(null);
+
   async function run(task: () => Promise<unknown>) {
     error = null;
+    errorRecovery = null;
     try {
       await task();
     } catch (e) {
-      error = e instanceof Error ? e.message : String(e);
+      const raw = e instanceof Error ? e.message : String(e);
+      errorRecovery = classifyOpenRouterError(raw, promptAssistant.provider?.provider);
+      error = errorRecovery ? mapLlmError(raw) : raw;
     }
   }
 
@@ -892,7 +899,12 @@
         <span class="text-amber-400">{locale.t("comic.error_one_image_panels", { max: String(ONE_SHOT_MAX_PANELS) })}</span>
       {/if}
       {#if error}
-        <span class="text-red-400">{error}</span>
+        <div class="flex flex-col gap-1">
+          <span class="text-red-400">{error}</span>
+          {#if errorRecovery}
+            <OpenRouterRecoveryActions kind={errorRecovery} onResolved={() => { error = null; errorRecovery = null; }} />
+          {/if}
+        </div>
       {/if}
     </div>
   {/if}
@@ -1125,7 +1137,12 @@
           >{comic.storyChecking ? locale.t("comic.working") : locale.t("comic.check_story")}</button>
         </div>
         {#if comic.storyError}
-          <p class="text-[11px] text-red-400">{comic.storyError}</p>
+          <div>
+            <p class="text-[11px] text-red-400">{comic.storyError}</p>
+            {#if comic.storyErrorRecovery}
+              <OpenRouterRecoveryActions kind={comic.storyErrorRecovery} onResolved={() => { comic.storyError = null; comic.storyErrorRecovery = null; }} />
+            {/if}
+          </div>
         {/if}
         {#if comic.storyIssues}
           {#if comic.storyIssues.length === 0}

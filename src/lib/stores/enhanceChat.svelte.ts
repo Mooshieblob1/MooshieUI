@@ -5,6 +5,7 @@ import { gallery } from "./gallery.svelte.js";
 import { locale } from "./locale.svelte.js";
 import { savedCharacters, type SavedCharacter } from "./savedCharacters.svelte.js";
 import { userScopedKey } from "../utils/ipc.js";
+import type { OpenRouterRecoveryKind } from "../utils/openrouterUi.js";
 import { parseCharacterChatResponse } from "../utils/characterChat.js";
 import { recipePromptFingerprint } from "../utils/enhanceRecipes.js";
 import { stripPromptComments } from "../utils/promptComments.js";
@@ -390,7 +391,7 @@ interface ParkedTabChat {
   references: NaiEnhanceReference[];
   includeExisting: boolean;
   lastAppliedFingerprint: LiveAppliedFingerprints;
-  error: { flow: EnhanceFlow; text: string } | null;
+  error: { flow: EnhanceFlow; text: string; recovery?: OpenRouterRecoveryKind | null } | null;
   meta: Record<number, ChatAnswerMeta>;
 }
 
@@ -429,7 +430,7 @@ class EnhanceChatStore {
   /** How many oldest turns were omitted for a given character's last request. */
   characterDropped = $state<Record<string, number>>({});
   /** The newest failure, shown at the end of its flow's conversation. */
-  error = $state<{ flow: EnhanceFlow; text: string } | null>(null);
+  error = $state<{ flow: EnhanceFlow; text: string; recovery?: OpenRouterRecoveryKind | null } | null>(null);
   /** Per-answer extras, by the answer's session timestamp. */
   meta = $state<Record<number, ChatAnswerMeta>>({});
   pending = $state<NaiEnhancePending | null>(null);
@@ -795,11 +796,12 @@ class EnhanceChatStore {
     text: string,
     request: ChatRequest,
     tabId: string | null = this.activeTabId,
+    recovery: OpenRouterRecoveryKind | null = null,
   ): void {
     if (tabId && this.activeTabId && tabId !== this.activeTabId) {
       if (!this.openTabIds.has(tabId)) return;
       const entry = this.getOrCreateParked(tabId);
-      entry.error = { flow, text };
+      entry.error = { flow, text, recovery };
       if (!entry.input.trim() && entry.references.length === 0) {
         entry.input = request.text;
         entry.references = request.references;
@@ -808,7 +810,7 @@ class EnhanceChatStore {
       this.parked.set(tabId, entry);
       return;
     }
-    this.error = { flow, text };
+    this.error = { flow, text, recovery };
     if (flow === this.flow && !this.input.trim() && this.references.length === 0) {
       this.input = request.text;
       this.references = request.references;
