@@ -854,18 +854,28 @@ fn apply_managed_endpoint(
     let url = format!("http://127.0.0.1:{port}");
     let mut changed = false;
     let update_primary = if let Some(id) = worker_id {
-        if let Some(worker) = manager.workers.get(id as usize) {
+        if let Some(worker) = manager.worker(id) {
+            if worker.is_remote() {
+                return false;
+            }
             worker.set_endpoint(port, url.clone());
         }
-        let primary = config.gpu_workers.iter().position(|worker| worker.enabled);
+        let primary = config
+            .gpu_workers
+            .iter()
+            .position(|worker| worker.enabled && !worker.is_remote());
         if let Some(worker) = config.gpu_workers.get_mut(id as usize) {
-            changed = worker.port != Some(port);
-            worker.port = Some(port);
+            if !worker.is_remote() {
+                changed = worker.port != Some(port);
+                worker.port = Some(port);
+            }
         }
         primary == Some(id as usize)
     } else {
-        if let Some(worker) = manager.workers.first() {
-            worker.set_endpoint(port, url.clone());
+        if let Some(worker) = manager.first_worker() {
+            if !worker.is_remote() {
+                worker.set_endpoint(port, url.clone());
+            }
         }
         true
     };
@@ -996,14 +1006,14 @@ async fn remember_spawn(
 }
 
 /// Mark the legacy single-worker (the auto-created default worker when
-/// `gpu_workers` is empty, or any worker whose port matches the legacy
+/// `gpu_workers` is empty, or any local worker whose port matches the legacy
 /// `server_port`) as `Idle` so `GpuManager::submit_prompt` can dispatch to
 /// it. Safe to call multiple times.
 pub async fn mark_legacy_worker_idle(state: &AppState) {
     use super::gpu_manager::WorkerStatus;
     let port = state.config.read().await.server_port;
-    for worker in &state.gpu_manager.workers {
-        if worker.port() != port {
+    for worker in state.gpu_manager.workers_snapshot() {
+        if worker.is_remote() || worker.port() != port {
             continue;
         }
         let mut status = worker.status.write().await;
@@ -1102,8 +1112,10 @@ pub async fn start_comfyui_process(state: &AppState) -> Result<StartResult, AppE
     let mut config = state.config.read().await.clone();
 
     if config.server_mode != ServerMode::AutoLaunch {
-        if let Some(worker) = state.gpu_manager.workers.first() {
-            worker.set_endpoint(config.server_port, config.server_url.clone());
+        if let Some(worker) = state.gpu_manager.first_worker() {
+            if !worker.is_remote() {
+                worker.set_endpoint(config.server_port, config.server_url.clone());
+            }
         }
         // External mode only connects. It must never install local nodes or
         // claim readiness without reaching and validating the selected server.
@@ -1121,8 +1133,15 @@ pub async fn start_comfyui_process(state: &AppState) -> Result<StartResult, AppE
         return Ok(StartResult::Skipped);
     }
 
-    // Only managed local mode may modify the local ComfyUI installation.
-    if !config.comfyui_path.is_empty() {
+    let has_local_worker = !uses_configured_gpu_workers(&config)
+        || config
+            .gpu_workers
+            .iter()
+            .any(|w| w.enabled && !w.is_remote());
+
+    // Only managed local mode with at least one enabled local worker may modify
+    // the local ComfyUI installation.
+    if has_local_worker && !config.comfyui_path.is_empty() {
         let main_exists = std::path::Path::new(&config.comfyui_path)
             .join("main.py")
             .exists();
@@ -1177,6 +1196,12 @@ pub async fn start_comfyui_process(state: &AppState) -> Result<StartResult, AppE
     }
 
     if uses_configured_gpu_workers(&config) {
+        let retired = state.gpu_manager.sync_from_config(&config).await;
+        for w in retired {
+            if let Some(ws) = w.ws_handle.lock().await.take() {
+                ws.abort();
+            }
+        }
         let mut started_any = false;
         let mut first_error: Option<AppError> = None;
         for (_worker_id, result) in start_all_workers(state).await {
@@ -1654,13 +1679,46 @@ pub fn stop_comfyui_process_blocking(state: &AppState) {
 use crate::comfyui::gpu_manager::{GpuWorker, WorkerStatus};
 use std::sync::Arc;
 
-/// Start a ComfyUI process for a specific GPU worker.
-/// Sets CUDA_VISIBLE_DEVICES to pin the process to the worker's GPU.
+/// Start a ComfyUI process for a specific local GPU worker, or probe a
+/// remote worker's `/system_stats` endpoint without spawning any subprocess.
+/// Sets CUDA_VISIBLE_DEVICES to pin local processes to the worker's GPU.
 pub async fn start_worker_process(
     state: &AppState,
     worker: &Arc<GpuWorker>,
 ) -> Result<(), AppError> {
     let _lifecycle = worker.lifecycle.lock().await;
+    if worker.is_remote() {
+        let current_status = *worker.status.read().await;
+        if current_status == WorkerStatus::Disabled {
+            return Ok(());
+        }
+        let base_url = worker.base_url();
+        let health_url = format!("{}/system_stats", base_url);
+        if comfyui_health_ok(&state.http_client, &health_url).await {
+            *worker.status.write().await = WorkerStatus::Idle;
+            state.gpu_manager.worker_available.notify_one();
+            log::info!(
+                "Remote worker {} ({}): reachable at {}",
+                worker.id,
+                worker.label(),
+                base_url
+            );
+            return Ok(());
+        }
+        *worker.status.write().await = WorkerStatus::Error;
+        log::warn!(
+            "Remote worker {} ({}): unreachable at {}",
+            worker.id,
+            worker.label(),
+            base_url
+        );
+        return Err(AppError::ConnectionFailed(format!(
+            "Remote worker {} ({}) unreachable at {}",
+            worker.id,
+            worker.label(),
+            base_url
+        )));
+    }
     let config = state.config.read().await.clone();
     if config.server_mode != ServerMode::AutoLaunch {
         return Ok(());
@@ -1937,6 +1995,20 @@ pub async fn wait_for_worker_ready(
     timeout_secs: u64,
 ) -> Result<(), AppError> {
     let url = format!("{}/system_stats", worker.base_url());
+    if worker.is_remote() {
+        if comfyui_health_ok(&state.http_client, &url).await {
+            *worker.status.write().await = WorkerStatus::Idle;
+            state.gpu_manager.worker_available.notify_one();
+            return Ok(());
+        }
+        *worker.status.write().await = WorkerStatus::Error;
+        return Err(AppError::ConnectionFailed(format!(
+            "Remote worker {} ({}): unreachable at {}",
+            worker.id,
+            worker.label(),
+            worker.base_url()
+        )));
+    }
     let iterations = timeout_secs * 2;
 
     for i in 0..iterations {
@@ -2041,7 +2113,78 @@ pub async fn wait_for_worker_ready(
     )))
 }
 
-/// Stop a specific worker's ComfyUI process.
+/// Probe a remote worker via `GET /system_stats` and attach its WebSocket task
+/// when reachable. Safe for `on_demand` workers: never sends POST requests.
+pub async fn probe_and_attach_remote_worker(
+    state: &Arc<AppState>,
+    worker: &Arc<GpuWorker>,
+) -> bool {
+    if !worker.is_remote() {
+        return false;
+    }
+    if *worker.status.read().await == WorkerStatus::Disabled {
+        return false;
+    }
+    let health_url = format!("{}/system_stats", worker.base_url());
+    if comfyui_health_ok(&state.http_client, &health_url).await {
+        {
+            let mut st = worker.status.write().await;
+            if matches!(*st, WorkerStatus::Stopped | WorkerStatus::Error) {
+                *st = WorkerStatus::Idle;
+            }
+        }
+        state.gpu_manager.worker_available.notify_one();
+        if let Err(e) = super::websocket::attach_worker_websocket(state, worker).await {
+            log::warn!("Remote worker {} WebSocket attach failed: {}", worker.id, e);
+        }
+        true
+    } else {
+        let mut st = worker.status.write().await;
+        if *st != WorkerStatus::Running && *st != WorkerStatus::Disabled {
+            *st = WorkerStatus::Error;
+        }
+        false
+    }
+}
+
+/// Synchronize `GpuManager` workers with an updated `AppConfig`, aborting
+/// obsolete/disabled remote WebSockets and probing newly-enabled remote workers.
+pub async fn sync_gpu_workers_after_config_update(state: &Arc<AppState>, config: &AppConfig) {
+    let retired = state.gpu_manager.sync_from_config(config).await;
+    for w in retired {
+        if let Some(h) = w.ws_handle.lock().await.take() {
+            h.abort();
+        }
+    }
+    for w in state.gpu_manager.workers_snapshot() {
+        if !w.is_remote() {
+            continue;
+        }
+        let status = *w.status.read().await;
+        if status == WorkerStatus::Disabled {
+            if let Some(h) = w.ws_handle.lock().await.take() {
+                h.abort();
+            }
+            continue;
+        }
+        let ws_missing = w
+            .ws_handle
+            .lock()
+            .await
+            .as_ref()
+            .is_none_or(|h| h.is_finished());
+        if ws_missing || matches!(status, WorkerStatus::Stopped | WorkerStatus::Error) {
+            let state_clone = Arc::clone(state);
+            let worker_clone = Arc::clone(&w);
+            tokio::spawn(async move {
+                let _ = probe_and_attach_remote_worker(&state_clone, &worker_clone).await;
+            });
+        }
+    }
+}
+
+/// Stop a specific worker's ComfyUI process (for remote workers, aborts its
+/// WebSocket task only and never touches local `ManagedProcess` state).
 pub async fn stop_worker_process(
     state: &AppState,
     worker: &Arc<GpuWorker>,
@@ -2056,25 +2199,29 @@ pub async fn stop_worker_process(
         }
     }
 
-    stop_owned_process(&worker.process, &config, Some(worker.id)).await?;
+    if !worker.is_remote() {
+        stop_owned_process(&worker.process, &config, Some(worker.id)).await?;
+    }
     worker.release();
 
     let mut status = worker.status.write().await;
-    *status = WorkerStatus::Stopped;
+    if *status != WorkerStatus::Disabled {
+        *status = WorkerStatus::Stopped;
+    }
 
-    log::info!("Worker {} (GPU {}): stopped", worker.id, worker.gpu_index);
+    log::info!("Worker {} ({}): stopped", worker.id, worker.label());
     Ok(())
 }
 
 /// Start all enabled workers.
 pub async fn start_all_workers(state: &AppState) -> Vec<(u32, Result<(), AppError>)> {
     let mut results = Vec::new();
-    for worker in &state.gpu_manager.workers {
+    for worker in state.gpu_manager.workers_snapshot() {
         let status = *worker.status.read().await;
         if status == WorkerStatus::Disabled {
             continue;
         }
-        let res = start_worker_process(state, worker).await;
+        let res = start_worker_process(state, &worker).await;
         results.push((worker.id, res));
     }
     results
@@ -2084,13 +2231,13 @@ pub async fn start_all_workers(state: &AppState) -> Vec<(u32, Result<(), AppErro
 pub async fn wait_all_workers_ready(state: &AppState, timeout_secs: u64) {
     let mut handles = Vec::new();
 
-    for worker in &state.gpu_manager.workers {
+    for worker in state.gpu_manager.workers_snapshot() {
         let status = *worker.status.read().await;
-        if status != WorkerStatus::Starting {
+        if status != WorkerStatus::Starting || worker.is_remote() {
             continue;
         }
 
-        let w = Arc::clone(worker);
+        let w = Arc::clone(&worker);
         let http_client = state.http_client.clone();
         let base_url = w.base_url();
         let worker_id = w.id;
@@ -2192,8 +2339,8 @@ pub async fn wait_all_workers_ready(state: &AppState, timeout_secs: u64) {
 /// Stop all workers.
 pub async fn stop_all_workers(state: &AppState) -> Result<(), AppError> {
     let mut first_error = None;
-    for worker in &state.gpu_manager.workers {
-        if let Err(e) = stop_worker_process(state, worker).await {
+    for worker in state.gpu_manager.workers_snapshot() {
+        if let Err(e) = stop_worker_process(state, &worker).await {
             log::error!("Failed to stop worker {}: {}", worker.id, e);
             if first_error.is_none() {
                 first_error = Some(e);
@@ -2207,7 +2354,8 @@ pub async fn stop_all_workers(state: &AppState) -> Result<(), AppError> {
 pub fn stop_all_workers_blocking(state: &AppState) {
     use super::gpu_manager::WorkerStatus;
 
-    for worker in &state.gpu_manager.workers {
+    let config = state.config.blocking_read().clone();
+    for worker in state.gpu_manager.workers_snapshot() {
         {
             let mut ws = worker.ws_handle.blocking_lock();
             if let Some(h) = ws.take() {
@@ -2215,8 +2363,9 @@ pub fn stop_all_workers_blocking(state: &AppState) {
             }
         }
 
-        let config = state.config.blocking_read().clone();
-        stop_owned_process_blocking(&worker.process, &config, Some(worker.id));
+        if !worker.is_remote() {
+            stop_owned_process_blocking(&worker.process, &config, Some(worker.id));
+        }
 
         worker.release();
         let mut status = worker.status.blocking_write();
@@ -2275,8 +2424,9 @@ mod tests {
             None,
             32123
         ));
-        assert_eq!(manager.workers[0].base_url(), config.server_url);
-        assert_eq!(manager.workers[0].port(), config.server_port);
+        let workers = manager.workers_snapshot();
+        assert_eq!(workers[0].base_url(), config.server_url);
+        assert_eq!(workers[0].port(), config.server_port);
         assert_eq!(config.server_port, 32123);
         assert!(!super::apply_managed_endpoint(
             &manager,
@@ -2292,6 +2442,8 @@ mod tests {
                 enabled: false,
                 label: None,
                 vram_mode: None,
+                remote_url: None,
+                on_demand: false,
             },
             GpuWorkerConfig {
                 gpu_index: 1,
@@ -2299,6 +2451,8 @@ mod tests {
                 enabled: true,
                 label: None,
                 vram_mode: None,
+                remote_url: None,
+                on_demand: false,
             },
             GpuWorkerConfig {
                 gpu_index: 2,
@@ -2306,14 +2460,17 @@ mod tests {
                 enabled: true,
                 label: None,
                 vram_mode: None,
+                remote_url: None,
+                on_demand: false,
             },
         ];
         let manager = GpuManager::new(&config, reqwest::Client::new());
         super::apply_managed_endpoint(&manager, &mut config, Some(1), 32124);
         super::apply_managed_endpoint(&manager, &mut config, Some(2), 32125);
-        assert_eq!(manager.workers[1].base_url(), "http://127.0.0.1:32124");
-        assert_eq!(manager.workers[2].base_url(), "http://127.0.0.1:32125");
-        assert_eq!(config.server_url, manager.workers[1].base_url());
+        let workers = manager.workers_snapshot();
+        assert_eq!(workers[1].base_url(), "http://127.0.0.1:32124");
+        assert_eq!(workers[2].base_url(), "http://127.0.0.1:32125");
+        assert_eq!(config.server_url, workers[1].base_url());
         assert_eq!(config.gpu_workers[1].port, Some(32124));
         assert_eq!(config.gpu_workers[2].port, Some(32125));
     }
@@ -2326,7 +2483,7 @@ mod tests {
             ..AppConfig::default()
         };
         let manager = crate::comfyui::gpu_manager::GpuManager::new(&config, reqwest::Client::new());
-        assert_eq!(manager.workers[0].base_url(), config.server_url);
+        assert_eq!(manager.workers_snapshot()[0].base_url(), config.server_url);
     }
 
     #[test]
@@ -2367,6 +2524,8 @@ mod tests {
             enabled: true,
             label: Some("GPU 1".to_string()),
             vram_mode: None,
+            remote_url: None,
+            on_demand: false,
         });
         assert!(uses_configured_gpu_workers(&config));
     }
@@ -2380,9 +2539,111 @@ mod tests {
             enabled: false,
             label: None,
             vram_mode: None,
+            remote_url: None,
+            on_demand: false,
         });
 
         assert!(uses_configured_gpu_workers(&config));
+    }
+
+    #[tokio::test]
+    async fn start_and_stop_remote_worker_never_spawns_or_mutates_port() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let stats_hits = std::sync::Arc::new(AtomicUsize::new(0));
+        let hits = std::sync::Arc::clone(&stats_hits);
+
+        let srv = tokio::spawn(async move {
+            while let Ok((mut sock, _)) = listener.accept().await {
+                let hits = std::sync::Arc::clone(&hits);
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 2048];
+                    let _ = sock.read(&mut buf).await;
+                    hits.fetch_add(1, Ordering::SeqCst);
+                    let body =
+                        r#"{"system":{"os":"linux","ram_total":1,"ram_free":1},"devices":[]}"#;
+                    let reply = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        body.len(),
+                        body
+                    );
+                    let _ = sock.write_all(reply.as_bytes()).await;
+                });
+            }
+        });
+
+        // Empty venv_path / comfyui_path would fail local spawn immediately if attempted.
+        let config = AppConfig {
+            venv_path: String::new(),
+            comfyui_path: String::new(),
+            gpu_workers: vec![GpuWorkerConfig {
+                gpu_index: 0,
+                port: Some(18288),
+                enabled: true,
+                label: Some("Colab G4".into()),
+                vram_mode: None,
+                remote_url: Some(format!("http://{addr}")),
+                on_demand: true,
+            }],
+            ..AppConfig::default()
+        };
+        let state = crate::state::AppState::new(config);
+        let worker = state.gpu_manager.worker(0).unwrap();
+
+        super::start_worker_process(&state, &worker).await.unwrap();
+        assert_eq!(
+            *worker.status.read().await,
+            crate::comfyui::gpu_manager::WorkerStatus::Idle
+        );
+        assert!(stats_hits.load(Ordering::SeqCst) >= 1);
+        assert!(worker.process.lock().await.is_none());
+        assert_eq!(state.config.read().await.gpu_workers[0].port, Some(18288));
+
+        // Stopping a remote worker must not touch ManagedProcess or kill the external server.
+        super::stop_worker_process(&state, &worker).await.unwrap();
+        assert_eq!(
+            *worker.status.read().await,
+            crate::comfyui::gpu_manager::WorkerStatus::Stopped
+        );
+        assert!(std::net::TcpStream::connect(addr).is_ok());
+
+        srv.abort();
+    }
+
+    #[tokio::test]
+    async fn start_remote_worker_marks_error_when_unreachable() {
+        let dead = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let dead_port = dead.local_addr().unwrap().port();
+        drop(dead);
+
+        let config = AppConfig {
+            venv_path: String::new(),
+            comfyui_path: String::new(),
+            gpu_workers: vec![GpuWorkerConfig {
+                gpu_index: 0,
+                port: None,
+                enabled: true,
+                label: Some("Offline Colab".into()),
+                vram_mode: None,
+                remote_url: Some(format!("http://127.0.0.1:{dead_port}")),
+                on_demand: true,
+            }],
+            ..AppConfig::default()
+        };
+        let state = crate::state::AppState::new(config);
+        let worker = state.gpu_manager.worker(0).unwrap();
+
+        let err = super::start_worker_process(&state, &worker)
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("Offline Colab"), "{err}");
+        assert_eq!(
+            *worker.status.read().await,
+            crate::comfyui::gpu_manager::WorkerStatus::Error
+        );
     }
 
     #[test]

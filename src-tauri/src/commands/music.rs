@@ -81,36 +81,39 @@ pub(crate) fn capabilities_from_info(info: &Value) -> MusicCapabilities {
 pub(crate) async fn capabilities(state: &AppState) -> Result<MusicCapabilities, AppError> {
     use crate::comfyui::gpu_manager::WorkerStatus;
     crate::comfyui::process::mark_legacy_worker_idle(state).await;
-    let candidates =
-        futures_util::future::join_all(state.gpu_manager.workers.iter().map(|worker| async move {
-            let status = *worker.status.read().await;
-            if !matches!(status, WorkerStatus::Idle | WorkerStatus::Running) {
-                return None;
-            }
-            let response = state
-                .http_client
-                .get(format!("{}/object_info", worker.base_url()))
-                .timeout(Duration::from_secs(10))
-                .send()
-                .await
-                .ok()?
-                .error_for_status()
-                .ok()?;
-            let info: Value = response.json().await.ok()?;
-            let caps = capabilities_from_info(&info);
-            Some((
-                status == WorkerStatus::Running,
-                MusicWorkerCapabilities {
-                    worker_id: worker.id,
-                    missing_nodes: caps.missing_nodes,
-                    checkpoints: caps.checkpoints,
-                    extended: caps.extended,
-                    cover_missing_nodes: caps.cover_missing_nodes,
-                    audio_encoders: caps.audio_encoders,
-                },
-            ))
-        }))
-        .await;
+    let workers = state.gpu_manager.workers_snapshot();
+    let candidates = futures_util::future::join_all(workers.iter().map(|worker| async move {
+        if worker.is_on_demand() {
+            return None;
+        }
+        let status = *worker.status.read().await;
+        if !matches!(status, WorkerStatus::Idle | WorkerStatus::Running) {
+            return None;
+        }
+        let response = state
+            .http_client
+            .get(format!("{}/object_info", worker.base_url()))
+            .timeout(Duration::from_secs(10))
+            .send()
+            .await
+            .ok()?
+            .error_for_status()
+            .ok()?;
+        let info: Value = response.json().await.ok()?;
+        let caps = capabilities_from_info(&info);
+        Some((
+            status == WorkerStatus::Running,
+            MusicWorkerCapabilities {
+                worker_id: worker.id,
+                missing_nodes: caps.missing_nodes,
+                checkpoints: caps.checkpoints,
+                extended: caps.extended,
+                cover_missing_nodes: caps.cover_missing_nodes,
+                audio_encoders: caps.audio_encoders,
+            },
+        ))
+    }))
+    .await;
     let mut candidates: Vec<_> = candidates.into_iter().flatten().collect();
     candidates.sort_by_key(|(running, _)| *running);
     if candidates.is_empty() {
@@ -227,9 +230,7 @@ pub(crate) async fn transcribe_native(
         .ok_or_else(|| AppError::InvalidWorkflow("Install the SheetSage2 audio encoder and current MooshieUI nodes on the same ComfyUI worker, then refresh.".into()))?;
     let endpoint = state
         .gpu_manager
-        .workers
-        .iter()
-        .find(|w| w.id == worker.worker_id)
+        .worker(worker.worker_id)
         .ok_or_else(|| AppError::ConnectionFailed("Cover worker is unavailable.".into()))?
         .base_url();
     let filename = format!("mooshie_cover_{}.{}", uuid::Uuid::new_v4(), extension);
@@ -297,9 +298,7 @@ fn worker_url(state: &AppState, worker_id: u32, prompt_id: &str) -> Result<Strin
     }
     state
         .gpu_manager
-        .workers
-        .iter()
-        .find(|worker| worker.id == worker_id)
+        .worker(worker_id)
         .map(|worker| worker.base_url().trim_end_matches('/').to_string())
         .ok_or_else(|| AppError::Other("The music GPU worker is no longer configured.".into()))
 }
@@ -682,10 +681,12 @@ mod tests {
                 enabled: true,
                 label: None,
                 vram_mode: None,
+                remote_url: None,
+                on_demand: false,
             })
             .collect();
         let state = AppState::new(config);
-        let worker = &state.gpu_manager.workers[1];
+        let worker = state.gpu_manager.worker(1).unwrap();
         *worker.status.write().await = WorkerStatus::Idle;
         assert!(state
             .gpu_manager
@@ -795,6 +796,8 @@ mod tests {
                 enabled: true,
                 label: None,
                 vram_mode: None,
+                remote_url: None,
+                on_demand: false,
             })
             .collect();
         let state = AppState::new(config);
@@ -809,13 +812,12 @@ mod tests {
         state.prompt_queue.mark_music("music-test");
         state.prompt_queue.insert("music-test", None);
         state.prompt_queue.set_worker("music-test", 1);
-        assert!(state.gpu_manager.workers[1].try_reserve());
+        let worker1 = state.gpu_manager.worker(1).unwrap();
+        assert!(worker1.try_reserve());
         status(&state, "music-test", 1).await.unwrap();
         assert_eq!(state.prompt_queue.worker_of("music-test"), None);
         assert!(!state.prompt_queue.is_music("music-test"));
-        assert!(!state.gpu_manager.workers[1]
-            .reserved
-            .load(std::sync::atomic::Ordering::Acquire));
+        assert!(!worker1.reserved.load(std::sync::atomic::Ordering::Acquire));
         assert!(status(&state, "../secret", 1).await.is_err());
         assert!(status(&state, "music-test", 10).await.is_err());
         server.abort();

@@ -27,7 +27,13 @@ import {
   familySupportsBreakChunking,
   toTurboModelVariant,
 } from "../utils/modelFamily.js";
-import { detectModelKind, readModelSpec, type ModelKind, type ModelSpec } from "../utils/api.js";
+import {
+  detectModelKind,
+  readModelSpec,
+  setActiveTargetWorkerId,
+  type ModelKind,
+  type ModelSpec,
+} from "../utils/api.js";
 import { findFamily, registeredMode, registeredSampling, slotMatches } from "../utils/architectures.js";
 import { locale } from "./locale.svelte.js";
 import {
@@ -813,6 +819,16 @@ class GenerationStore {
    * the paused run with the painted image instead of starting an inpaint.
    */
   pausedEditArmed = $state(false);
+  /**
+   * Optional explicit target GPU worker (null = Auto local dispatch).
+   * Kept in memory only so launching the app always starts safely on local.
+   */
+  targetWorker = $state<number | null>(null);
+
+  setTargetWorker(id: number | null) {
+    this.targetWorker = id;
+    setActiveTargetWorkerId(this.isNovelAi ? null : id);
+  }
   denoise = $state(0.7);
   inputImage = $state<string | null>(null);
   maskImage = $state<string | null>(null);
@@ -5142,6 +5158,7 @@ class GenerationStore {
             }),
           )
         : [],
+      target_worker: this.isNovelAi ? null : this.targetWorker,
     };
 
     // Style transfer samples through its own graph with no start/end step,

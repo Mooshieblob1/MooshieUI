@@ -58,6 +58,7 @@ pub async fn update_config(
     normalize_config_fields(&mut config);
     crate::config::validate_civitai_proxy(config.civitai_proxy.as_deref())
         .map_err(AppError::Other)?;
+    crate::config::validate_gpu_workers(&config.gpu_workers).map_err(AppError::Other)?;
     // Held across the save so a concurrent provider write cannot land between
     // the read that carries the key forward and the write that replaces config.
     let mut current = state.config.write().await;
@@ -70,8 +71,11 @@ pub async fn update_config(
         std::sync::atomic::Ordering::SeqCst,
     );
     let upnp_enabled = config.upnp_enabled;
+    let saved_config = config.clone();
     *current = config;
     drop(current);
+    crate::comfyui::process::sync_gpu_workers_after_config_update(state.inner(), &saved_config)
+        .await;
     // The router toggle lives in the desktop window too (LAN access in app
     // mode); a no-op unless the web server is on the LAN.
     crate::lan_upnp::sync(upnp_enabled);

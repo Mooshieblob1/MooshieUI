@@ -103,6 +103,7 @@ pub fn snapshot(params: &GenerationParams) -> Option<GenerationParams> {
     });
     if !mode_ok
         || !nai_ok
+        || params.target_worker.is_some()
         || params.pause_at_step.is_some()
         || !params.resume_stages.is_empty()
         || model_key(params).trim().is_empty()
@@ -110,6 +111,7 @@ pub fn snapshot(params: &GenerationParams) -> Option<GenerationParams> {
         return None;
     }
     let mut p = params.clone();
+    p.target_worker = None;
     // The prompt and everything tied to it belongs to that one image.
     p.positive_prompt.clear();
     p.positive_segments.clear();

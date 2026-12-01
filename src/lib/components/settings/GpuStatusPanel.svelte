@@ -79,10 +79,19 @@
   <div class="space-y-3">
     {#each gpus as gpu (gpu.index)}
       <div class="bg-neutral-800/60 border border-neutral-700/50 rounded-lg p-4 space-y-3">
-        <div class="flex items-center justify-between">
-          <div class="flex items-center gap-2">
-            <span class="text-sm font-medium text-neutral-100">{locale.t("settings.gpu.label", { index: String(gpu.index) })}</span>
-            <span class="text-xs text-neutral-400 truncate max-w-[200px]">{gpu.name}</span>
+        <div class="flex items-center justify-between gap-2">
+          <div class="flex items-center gap-2 min-w-0">
+            {#if gpu.worker?.is_remote}
+              <span class="text-sm font-medium text-neutral-100 shrink-0">{gpu.worker.label || locale.t("settings.gpu.remote_default_label")}</span>
+              <span class="rounded bg-indigo-500/20 px-1.5 py-0.5 text-[10px] font-medium text-indigo-300 shrink-0">{locale.t("settings.gpu.remote_badge")}</span>
+              {#if gpu.worker.on_demand}
+                <span class="rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-medium text-amber-300 shrink-0">{locale.t("settings.gpu.on_demand")}</span>
+              {/if}
+              <span class="text-xs text-neutral-400 truncate">{gpu.name}</span>
+            {:else}
+              <span class="text-sm font-medium text-neutral-100">{locale.t("settings.gpu.label", { index: String(gpu.index) })}</span>
+              <span class="text-xs text-neutral-400 truncate max-w-[200px]">{gpu.name}</span>
+            {/if}
           </div>
           <div class="flex items-center gap-2">
             {#if gpu.worker}
@@ -105,7 +114,11 @@
         <div>
           <div class="flex items-center justify-between text-[11px] mb-1">
             <span class="text-neutral-400">{locale.t("settings.gpu.vram")}</span>
-            <span class="text-neutral-300">{gpu.vram_used_mb} / {gpu.vram_total_mb} MiB ({vramPercent(gpu)}%)</span>
+            {#if gpu.vram_total_mb > 0}
+              <span class="text-neutral-300">{gpu.vram_used_mb} / {gpu.vram_total_mb} MiB ({vramPercent(gpu)}%)</span>
+            {:else}
+              <span class="text-neutral-500">—</span>
+            {/if}
           </div>
           <div class="w-full h-2 bg-neutral-700 rounded-full overflow-hidden">
             <div
@@ -115,24 +128,30 @@
           </div>
         </div>
 
-        <div class="flex items-center gap-4 text-[11px]">
-          <div class="flex items-center gap-1.5">
-            <span class="text-neutral-500">{locale.t("settings.gpu.utilization")}</span>
-            <span class="text-neutral-200 font-medium">{gpu.gpu_util}%</span>
-          </div>
-          <div class="flex items-center gap-1.5">
-            <span class="text-neutral-500">{locale.t("settings.gpu.temp")}</span>
-            <span class="font-medium {tempColor(gpu.temperature)}">{gpu.temperature}°C</span>
-          </div>
-          <div class="flex items-center gap-1.5">
-            <span class="text-neutral-500">{locale.t("settings.gpu.power")}</span>
-            <span class="text-neutral-200 font-medium">{gpu.power_draw_w}W</span>
-          </div>
-          {#if gpu.worker?.label}
-            <div class="flex items-center gap-1.5 ml-auto">
-              <span class="text-neutral-500">{locale.t("settings.gpu.worker")}</span>
-              <span class="text-neutral-300">{locale.t("settings.gpu.worker_label", { label: gpu.worker.label, port: String(gpu.worker.port) })}</span>
+        <div class="flex flex-wrap items-center gap-4 text-[11px]">
+          {#if gpu.worker?.is_remote}
+            {#if gpu.worker.remote_url}
+              <span class="font-mono text-neutral-400 truncate">{gpu.worker.remote_url}</span>
+            {/if}
+          {:else}
+            <div class="flex items-center gap-1.5">
+              <span class="text-neutral-500">{locale.t("settings.gpu.utilization")}</span>
+              <span class="text-neutral-200 font-medium">{gpu.gpu_util}%</span>
             </div>
+            <div class="flex items-center gap-1.5">
+              <span class="text-neutral-500">{locale.t("settings.gpu.temp")}</span>
+              <span class="font-medium {tempColor(gpu.temperature)}">{gpu.temperature}°C</span>
+            </div>
+            <div class="flex items-center gap-1.5">
+              <span class="text-neutral-500">{locale.t("settings.gpu.power")}</span>
+              <span class="text-neutral-200 font-medium">{gpu.power_draw_w}W</span>
+            </div>
+            {#if gpu.worker?.label}
+              <div class="flex items-center gap-1.5 ml-auto">
+                <span class="text-neutral-500">{locale.t("settings.gpu.worker")}</span>
+                <span class="text-neutral-300">{locale.t("settings.gpu.worker_label", { label: gpu.worker.label, port: String(gpu.worker.port) })}</span>
+              </div>
+            {/if}
           {/if}
         </div>
       </div>

@@ -96,7 +96,7 @@ async fn run(state: Arc<AppState>) {
 }
 
 async fn any_worker_busy(state: &AppState) -> bool {
-    for worker in &state.gpu_manager.workers {
+    for worker in state.gpu_manager.workers_snapshot() {
         if worker.reserved.load(Ordering::Acquire)
             || *worker.status.read().await == WorkerStatus::Running
         {
@@ -107,7 +107,10 @@ async fn any_worker_busy(state: &AppState) -> bool {
 }
 
 async fn unload_idle_workers(state: &AppState, minutes: u32) {
-    for worker in &state.gpu_manager.workers {
+    for worker in state.gpu_manager.workers_snapshot() {
+        if worker.is_remote() || worker.is_on_demand() {
+            continue;
+        }
         if *worker.status.read().await != WorkerStatus::Idle {
             continue;
         }

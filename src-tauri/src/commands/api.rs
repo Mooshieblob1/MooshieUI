@@ -97,8 +97,9 @@ pub struct CivitaiSearchParams {
 pub async fn get_models(
     state: State<'_, Arc<AppState>>,
     category: String,
+    worker_id: Option<u32>,
 ) -> Result<Vec<String>, AppError> {
-    state.get_models_list(&category).await
+    state.get_models_list_for_worker(&category, worker_id).await
 }
 
 /// The registered model architectures (`crate::architectures`) for the
@@ -113,14 +114,22 @@ pub async fn list_model_architectures(
 
 #[cfg(feature = "desktop")]
 #[tauri::command]
-pub async fn get_samplers(state: State<'_, Arc<AppState>>) -> Result<SamplerInfo, AppError> {
-    state.get_samplers_and_schedulers().await
+pub async fn get_samplers(
+    state: State<'_, Arc<AppState>>,
+    worker_id: Option<u32>,
+) -> Result<SamplerInfo, AppError> {
+    state
+        .get_samplers_and_schedulers_for_worker(worker_id)
+        .await
 }
 
 #[cfg(feature = "desktop")]
 #[tauri::command]
-pub async fn get_embeddings(state: State<'_, Arc<AppState>>) -> Result<Vec<String>, AppError> {
-    state.get_embeddings_list().await
+pub async fn get_embeddings(
+    state: State<'_, Arc<AppState>>,
+    worker_id: Option<u32>,
+) -> Result<Vec<String>, AppError> {
+    state.get_embeddings_list_for_worker(worker_id).await
 }
 
 #[cfg(feature = "desktop")]
@@ -337,7 +346,13 @@ pub async fn reorder_queue_item(
     };
 
     // Delete the old submission from ComfyUI's queue.
-    for worker in &state.gpu_manager.workers {
+    let target_wid = state.prompt_queue.recent_worker_of(&prompt_id);
+    for worker in state.gpu_manager.workers_snapshot() {
+        let is_running =
+            *worker.status.read().await == crate::comfyui::gpu_manager::WorkerStatus::Running;
+        if worker.is_on_demand() && target_wid != Some(worker.id) && !is_running {
+            continue;
+        }
         let _ = state
             .http_client
             .post(format!("{}/queue", worker.base_url()))
@@ -362,9 +377,14 @@ pub async fn upload_image(
     state: State<'_, Arc<AppState>>,
     image_path: String,
     allow_local_fallback: Option<bool>,
+    worker_id: Option<u32>,
 ) -> Result<UploadResponse, AppError> {
     state
-        .upload_image_file_with_fallback(&image_path, allow_local_fallback.unwrap_or(false))
+        .upload_image_file_with_fallback_for_worker(
+            &image_path,
+            allow_local_fallback.unwrap_or(false),
+            worker_id,
+        )
         .await
 }
 
@@ -375,12 +395,14 @@ pub async fn upload_image_bytes(
     image_bytes: Vec<u8>,
     filename: String,
     allow_local_fallback: Option<bool>,
+    worker_id: Option<u32>,
 ) -> Result<UploadResponse, AppError> {
     state
-        .upload_image_from_bytes_with_fallback(
+        .upload_image_from_bytes_with_fallback_for_worker(
             image_bytes,
             filename,
             allow_local_fallback.unwrap_or(false),
+            worker_id,
         )
         .await
 }
@@ -391,8 +413,11 @@ pub async fn get_output_image(
     state: State<'_, Arc<AppState>>,
     filename: String,
     subfolder: String,
+    prompt_id: Option<String>,
 ) -> Result<Vec<u8>, AppError> {
-    state.get_output_image_bytes(&filename, &subfolder).await
+    state
+        .get_output_image_bytes_for_prompt(&filename, &subfolder, prompt_id.as_deref())
+        .await
 }
 
 #[cfg(feature = "desktop")]
@@ -1492,7 +1517,9 @@ pub async fn save_to_gallery(
     metadata_mode: Option<String>,
     watermark: Option<bool>,
 ) -> Result<String, AppError> {
-    let bytes = state.get_output_image_bytes(&filename, &subfolder).await?;
+    let bytes = state
+        .get_output_image_bytes_for_prompt(&filename, &subfolder, Some(&prompt_id))
+        .await?;
     crate::watermark::remember_owner_choice(watermark.unwrap_or(false));
     let saved = save_to_gallery_inner(
         &bytes,
@@ -3525,8 +3552,12 @@ pub async fn check_node_available(
     state: State<'_, Arc<AppState>>,
     node_class: String,
     required_inputs: Option<Vec<String>>,
+    worker_id: Option<u32>,
 ) -> Result<bool, AppError> {
-    match state.api_get(&format!("/object_info/{}", node_class)).await {
+    match state
+        .api_get_for_worker(worker_id, &format!("/object_info/{}", node_class))
+        .await
+    {
         Ok(val) => Ok(node_info_matches(
             &val,
             &node_class,
@@ -7102,10 +7133,11 @@ fn lora_is_h3_video(comfyui_path: &str, extra_model_paths: Option<&str>, filenam
 pub(crate) async fn h3_video_loras_internal(
     state: &Arc<AppState>,
     filenames: Vec<String>,
+    worker_id: Option<u32>,
 ) -> Result<Vec<String>, AppError> {
     let (comfyui_path, extra_model_paths) = {
         let config = state.config.read().await;
-        let local = generation_models_are_local(&config);
+        let local = generation_models_are_local_for_worker(&config, &state.gpu_manager, worker_id);
         (
             if local {
                 config.comfyui_path.clone()
@@ -7130,8 +7162,9 @@ pub(crate) async fn h3_video_loras_internal(
 pub async fn detect_h3_video_loras(
     state: State<'_, Arc<AppState>>,
     filenames: Vec<String>,
+    worker_id: Option<u32>,
 ) -> Result<Vec<String>, AppError> {
-    h3_video_loras_internal(state.inner(), filenames).await
+    h3_video_loras_internal(state.inner(), filenames, worker_id).await
 }
 
 /// Parse the safetensors JSON header and extract only the prediction-related
@@ -8337,6 +8370,28 @@ pub(crate) fn generation_models_are_local(config: &crate::config::AppConfig) -> 
     matches!(config.server_mode, crate::config::ServerMode::AutoLaunch)
 }
 
+/// Whether generation-time checks can look for model files on local disk for a
+/// specific target worker. Returns `false` whenever the target worker is a
+/// remote ComfyUI instance (even when global `server_mode` is `AutoLaunch`), or
+/// when automatic dispatch is used and no enabled local non-on-demand worker exists.
+pub(crate) fn generation_models_are_local_for_worker(
+    config: &crate::config::AppConfig,
+    gpu_manager: &crate::comfyui::gpu_manager::GpuManager,
+    target_worker: Option<u32>,
+) -> bool {
+    if !generation_models_are_local(config) {
+        return false;
+    }
+    if let Some(wid) = target_worker {
+        return !gpu_manager.is_remote_worker(wid);
+    }
+    config.gpu_workers.is_empty()
+        || config
+            .gpu_workers
+            .iter()
+            .any(|w| w.enabled && !w.is_remote())
+}
+
 /// [`validate_lora_files_for_generation`] against the configured install,
 /// skipped when the LoRAs live on a remote ComfyUI server.
 pub(crate) fn validate_generation_loras(
@@ -8353,10 +8408,29 @@ pub(crate) fn validate_generation_loras(
     )
 }
 
+/// Worker-aware variant of [`validate_generation_loras`]: skips local-disk
+/// LoRA existence checks when `target_worker` points to a remote ComfyUI worker.
+pub(crate) fn validate_generation_loras_for_worker(
+    config: &crate::config::AppConfig,
+    gpu_manager: &crate::comfyui::gpu_manager::GpuManager,
+    target_worker: Option<u32>,
+    loras: &[crate::comfyui::types::LoraParam],
+) -> Result<(), AppError> {
+    if !generation_models_are_local_for_worker(config, gpu_manager, target_worker) {
+        return Ok(());
+    }
+    validate_lora_files_for_generation(
+        &config.comfyui_path,
+        config.extra_model_paths.as_deref(),
+        loras,
+    )
+}
+
 #[cfg(test)]
 mod generation_lora_validation_tests {
     use super::*;
-    use crate::config::{AppConfig, ServerMode};
+    use crate::comfyui::gpu_manager::GpuManager;
+    use crate::config::{AppConfig, GpuWorkerConfig, ServerMode};
 
     fn missing_lora() -> Vec<crate::comfyui::types::LoraParam> {
         vec![crate::comfyui::types::LoraParam {
@@ -8388,6 +8462,41 @@ mod generation_lora_validation_tests {
         let err = validate_generation_loras(&config(ServerMode::AutoLaunch), &missing_lora())
             .expect_err("a LoRA missing from the local install must be rejected");
         assert!(err.to_string().contains("LoRA file not found"));
+    }
+
+    #[test]
+    fn remote_worker_in_autolaunch_skips_local_lora_and_model_validation() {
+        let mut cfg = config(ServerMode::AutoLaunch);
+        cfg.gpu_workers = vec![
+            GpuWorkerConfig {
+                gpu_index: 0,
+                port: Some(8188),
+                enabled: true,
+                label: Some("Local".to_string()),
+                vram_mode: None,
+                remote_url: None,
+                on_demand: false,
+            },
+            GpuWorkerConfig {
+                gpu_index: 0,
+                port: None,
+                enabled: true,
+                label: Some("Colab G4".to_string()),
+                vram_mode: None,
+                remote_url: Some("http://127.0.0.1:18188".to_string()),
+                on_demand: true,
+            },
+        ];
+        let gm = GpuManager::new(&cfg, reqwest::Client::new());
+
+        // Targeting the remote worker skips local-disk checks even in AutoLaunch mode.
+        assert!(!generation_models_are_local_for_worker(&cfg, &gm, Some(1)));
+        assert!(validate_generation_loras_for_worker(&cfg, &gm, Some(1), &missing_lora()).is_ok());
+
+        // Local auto-dispatch and explicit local worker 0 still validate against disk.
+        assert!(generation_models_are_local_for_worker(&cfg, &gm, None));
+        assert!(generation_models_are_local_for_worker(&cfg, &gm, Some(0)));
+        assert!(validate_generation_loras_for_worker(&cfg, &gm, Some(0), &missing_lora()).is_err());
     }
 }
 
@@ -9618,15 +9727,36 @@ pub async fn build_diagnostic_log(state: &AppState, frontend_logs: Option<Vec<St
         } else {
             let _ = writeln!(output, "GPU workers: {}", config.gpu_workers.len());
             for w in &config.gpu_workers {
-                let _ = writeln!(
-                    output,
-                    "  GPU {} -> port {} (vram {})",
-                    w.gpu_index,
-                    w.port
-                        .map(|p| p.to_string())
-                        .unwrap_or_else(|| "auto".into()),
-                    w.vram_mode.as_deref().unwrap_or("default"),
-                );
+                if let Some(ref url) = w.remote_url {
+                    let redacted = reqwest::Url::parse(url)
+                        .ok()
+                        .map(|u| match u.port() {
+                            Some(port) => {
+                                format!("{}://{}:{}", u.scheme(), u.host_str().unwrap_or("?"), port)
+                            }
+                            None => format!("{}://{}", u.scheme(), u.host_str().unwrap_or("?")),
+                        })
+                        .unwrap_or_else(|| "(invalid url)".to_string());
+                    let _ = writeln!(
+                        output,
+                        "  Remote '{}' -> {} (on_demand={}, enabled={})",
+                        w.label.as_deref().unwrap_or("Remote"),
+                        redacted,
+                        w.on_demand,
+                        w.enabled,
+                    );
+                } else {
+                    let _ = writeln!(
+                        output,
+                        "  GPU {} -> port {} (vram {}, enabled={})",
+                        w.gpu_index,
+                        w.port
+                            .map(|p| p.to_string())
+                            .unwrap_or_else(|| "auto".into()),
+                        w.vram_mode.as_deref().unwrap_or("default"),
+                        w.enabled,
+                    );
+                }
             }
         }
 
@@ -10199,6 +10329,21 @@ pub struct GpuWorkerInfo {
     pub status: String,
     pub reserved: bool,
     pub label: String,
+    pub is_remote: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub remote_url: Option<String>,
+    pub on_demand: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct RemoteWorkerProbeResult {
+    pub ok: bool,
+    pub normalized_url: String,
+    pub device_name: Option<String>,
+    pub vram_total_mb: Option<u64>,
+    pub vram_free_mb: Option<u64>,
+    pub comfyui_version: Option<String>,
+    pub error: Option<String>,
 }
 
 /// Query live GPU stats from nvidia-smi (a tokio process: the GPU panel polls
@@ -10258,11 +10403,24 @@ pub async fn get_gpu_stats(state: State<'_, Arc<AppState>>) -> Result<Vec<GpuSta
 
 /// Shared implementation used by both Tauri command and REST handler.
 pub async fn get_gpu_stats_inner(state: &AppState) -> Result<Vec<GpuStats>, AppError> {
-    let mut gpus = query_nvidia_smi_stats().await?;
+    use crate::comfyui::gpu_manager::WorkerStatus;
 
-    // Merge worker status info
     let statuses = state.gpu_manager.worker_statuses().await;
+    let has_enabled_remote = statuses
+        .iter()
+        .any(|w| w.is_remote && w.status != WorkerStatus::Disabled);
+
+    let mut gpus = match query_nvidia_smi_stats().await {
+        Ok(list) => list,
+        Err(_) if has_enabled_remote => Vec::new(),
+        Err(e) => return Err(e),
+    };
+
+    // Merge local worker status info onto nvidia-smi entries.
     for ws in &statuses {
+        if ws.is_remote {
+            continue;
+        }
         if let Some(gpu) = gpus.iter_mut().find(|g| g.index == ws.gpu_index) {
             gpu.worker = Some(GpuWorkerInfo {
                 worker_id: ws.id,
@@ -10270,11 +10428,239 @@ pub async fn get_gpu_stats_inner(state: &AppState) -> Result<Vec<GpuStats>, AppE
                 status: format!("{:?}", ws.status).to_lowercase(),
                 reserved: ws.reserved,
                 label: ws.label.clone(),
+                is_remote: false,
+                remote_url: None,
+                on_demand: ws.on_demand,
             });
         }
     }
 
+    // Probe enabled remote workers via read-only GET /system_stats in parallel.
+    let remote_probes = statuses
+        .into_iter()
+        .filter(|ws| ws.is_remote && ws.status != WorkerStatus::Disabled)
+        .map(|ws| async move {
+            let worker_opt = state.gpu_manager.worker(ws.id);
+            let base_url = worker_opt
+                .as_ref()
+                .map(|w| w.base_url())
+                .or_else(|| ws.remote_url.clone())
+                .unwrap_or_default();
+            let stats_url = format!("{}/system_stats", base_url.trim_end_matches('/'));
+            let probe = state
+                .http_client
+                .get(&stats_url)
+                .timeout(std::time::Duration::from_secs(3))
+                .send()
+                .await;
+
+            let parsed_stats = match probe {
+                Ok(resp) if resp.status().is_success() => {
+                    resp.json::<crate::comfyui::types::SystemStats>().await.ok()
+                }
+                _ => None,
+            };
+
+            let status_str = if parsed_stats.is_some() {
+                if let Some(ref w) = worker_opt {
+                    let mut st = w.status.write().await;
+                    if matches!(*st, WorkerStatus::Stopped | WorkerStatus::Error) {
+                        *st = WorkerStatus::Idle;
+                        state.gpu_manager.worker_available.notify_one();
+                    }
+                    format!("{:?}", *st).to_lowercase()
+                } else {
+                    "idle".to_string()
+                }
+            } else {
+                if let Some(ref w) = worker_opt {
+                    let mut st = w.status.write().await;
+                    if *st != WorkerStatus::Disabled && *st != WorkerStatus::Running {
+                        *st = WorkerStatus::Error;
+                    }
+                    format!("{:?}", *st).to_lowercase()
+                } else {
+                    "error".to_string()
+                }
+            };
+
+            let dev = parsed_stats.as_ref().and_then(|s| s.devices.first());
+            let name = dev
+                .map(|d| d.name.clone())
+                .filter(|n| !n.is_empty())
+                .unwrap_or_else(|| ws.label.clone());
+            let vram_total_mb = dev.map(|d| d.vram_total / (1024 * 1024)).unwrap_or(0);
+            let vram_used_mb = dev
+                .map(|d| d.vram_total.saturating_sub(d.vram_free) / (1024 * 1024))
+                .unwrap_or(0);
+
+            GpuStats {
+                index: 1000 + ws.id,
+                name,
+                vram_used_mb,
+                vram_total_mb,
+                gpu_util: 0,
+                temperature: 0,
+                power_draw_w: 0,
+                worker: Some(GpuWorkerInfo {
+                    worker_id: ws.id,
+                    port: ws.port,
+                    status: status_str,
+                    reserved: ws.reserved,
+                    label: ws.label,
+                    is_remote: true,
+                    remote_url: ws.remote_url,
+                    on_demand: ws.on_demand,
+                }),
+            }
+        });
+
+    let remote_gpus = futures_util::future::join_all(remote_probes).await;
+    gpus.extend(remote_gpus);
+
     Ok(gpus)
+}
+
+/// Probe an external remote ComfyUI worker URL with read-only GET /system_stats.
+pub async fn test_remote_worker_inner(
+    state: &AppState,
+    url: &str,
+) -> Result<RemoteWorkerProbeResult, AppError> {
+    let normalized = match crate::config::normalize_remote_worker_url(url) {
+        Ok(u) => u,
+        Err(msg) => {
+            return Ok(RemoteWorkerProbeResult {
+                ok: false,
+                normalized_url: url.trim().to_string(),
+                device_name: None,
+                vram_total_mb: None,
+                vram_free_mb: None,
+                comfyui_version: None,
+                error: Some(msg),
+            });
+        }
+    };
+
+    let stats_url = format!("{}/system_stats", normalized);
+    let resp = match state
+        .http_client
+        .get(&stats_url)
+        .timeout(std::time::Duration::from_secs(5))
+        .send()
+        .await
+    {
+        Ok(r) => r,
+        Err(e) => {
+            return Ok(RemoteWorkerProbeResult {
+                ok: false,
+                normalized_url: normalized,
+                device_name: None,
+                vram_total_mb: None,
+                vram_free_mb: None,
+                comfyui_version: None,
+                error: Some(e.to_string()),
+            });
+        }
+    };
+
+    if !resp.status().is_success() {
+        let status = resp.status().as_u16();
+        let body = resp.text().await.unwrap_or_default();
+        return Ok(RemoteWorkerProbeResult {
+            ok: false,
+            normalized_url: normalized,
+            device_name: None,
+            vram_total_mb: None,
+            vram_free_mb: None,
+            comfyui_version: None,
+            error: Some(crate::http_error::readable_body("ComfyUI", status, &body)),
+        });
+    }
+
+    match resp.json::<crate::comfyui::types::SystemStats>().await {
+        Ok(stats) => {
+            let dev = stats.devices.first();
+            Ok(RemoteWorkerProbeResult {
+                ok: true,
+                normalized_url: normalized,
+                device_name: dev.map(|d| d.name.clone()),
+                vram_total_mb: dev.map(|d| d.vram_total / (1024 * 1024)),
+                vram_free_mb: dev.map(|d| d.vram_free / (1024 * 1024)),
+                comfyui_version: stats.system.comfyui_version,
+                error: None,
+            })
+        }
+        Err(e) => Ok(RemoteWorkerProbeResult {
+            ok: false,
+            normalized_url: normalized,
+            device_name: None,
+            vram_total_mb: None,
+            vram_free_mb: None,
+            comfyui_version: None,
+            error: Some(format!("Invalid /system_stats response: {e}")),
+        }),
+    }
+}
+
+#[cfg(feature = "desktop")]
+#[tauri::command]
+pub async fn test_remote_worker(
+    state: State<'_, Arc<AppState>>,
+    url: String,
+) -> Result<RemoteWorkerProbeResult, AppError> {
+    test_remote_worker_inner(&state, &url).await
+}
+
+/// Return status info for all configured/live GPU workers.
+pub async fn get_gpu_workers_inner(
+    state: &AppState,
+    include_remote_url: bool,
+) -> Vec<crate::comfyui::gpu_manager::WorkerStatusInfo> {
+    let mut workers = state.gpu_manager.worker_statuses().await;
+    if !include_remote_url {
+        for w in &mut workers {
+            w.remote_url = None;
+        }
+    }
+    workers
+}
+
+#[cfg(feature = "desktop")]
+#[tauri::command]
+pub async fn get_gpu_workers(
+    state: State<'_, Arc<AppState>>,
+) -> Result<Vec<crate::comfyui::gpu_manager::WorkerStatusInfo>, AppError> {
+    Ok(get_gpu_workers_inner(&state, true).await)
+}
+
+/// Probe and (re-)attach WebSocket for a remote GPU worker.
+pub async fn reconnect_gpu_worker_inner(
+    state: &Arc<AppState>,
+    worker_id: u32,
+) -> Result<crate::comfyui::gpu_manager::WorkerStatusInfo, AppError> {
+    let worker = state
+        .gpu_manager
+        .worker(worker_id)
+        .ok_or_else(|| AppError::Other(format!("GPU worker {worker_id} not found")))?;
+    if worker.is_remote() {
+        let _ = crate::comfyui::process::probe_and_attach_remote_worker(state, &worker).await;
+    }
+    state
+        .gpu_manager
+        .worker_statuses()
+        .await
+        .into_iter()
+        .find(|w| w.id == worker_id)
+        .ok_or_else(|| AppError::Other(format!("GPU worker {worker_id} not found")))
+}
+
+#[cfg(feature = "desktop")]
+#[tauri::command]
+pub async fn reconnect_gpu_worker(
+    state: State<'_, Arc<AppState>>,
+    worker_id: u32,
+) -> Result<crate::comfyui::gpu_manager::WorkerStatusInfo, AppError> {
+    reconnect_gpu_worker_inner(state.inner(), worker_id).await
 }
 
 // ─── Attention Backend Commands ─────────────────────────────────────────────
@@ -11121,6 +11507,7 @@ mod queue_reorder_tests {
             workflow: serde_json::Value::Null,
             username: username.clone(),
             placeholder_id: id.to_string(),
+            target_worker: None,
             submitted: Arc::new(Notify::new()),
             result: Arc::new(Mutex::new(None)),
         };

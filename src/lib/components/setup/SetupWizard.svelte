@@ -385,7 +385,7 @@
         const bytes = Array.from({ length: binaryString.length }, (_, i) =>
           binaryString.charCodeAt(i),
         );
-        await uploadImageBytes(bytes, "mooshie_upload_probe.png");
+        await uploadImageBytes(bytes, "mooshie_upload_probe.png", false, null);
       } catch (uploadErr: any) {
         const raw = String(uploadErr);
         const PREFIX = "upload_rejected_non_multipart:";

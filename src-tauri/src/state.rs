@@ -35,6 +35,8 @@ pub struct HeldPrompt {
     pub username: Option<String>,
     /// The placeholder prompt_id returned to the client (for alias binding).
     pub placeholder_id: String,
+    /// Optional explicit worker target (e.g. a remote or on-demand GPU worker).
+    pub target_worker: Option<u32>,
     /// Signalled when this prompt is submitted to ComfyUI.
     pub submitted: Arc<Notify>,
     /// Filled in by the submission reactor after `queue_prompt`.
@@ -51,6 +53,10 @@ pub struct PromptQueue {
     owners: std::sync::RwLock<HashMap<String, Option<String>>>,
     /// prompt_id → worker_id that is executing this prompt.
     worker_map: std::sync::RwLock<HashMap<String, u32>>,
+    /// Bounded prompt_id -> worker_id cache retained after `finish()` so
+    /// `/history`, `/view`, and gallery saves still route to the worker that
+    /// generated the prompt.
+    recent_workers: std::sync::RwLock<(HashMap<String, u32>, std::collections::VecDeque<String>)>,
     /// Standalone jobs (music, 3D) are polled by their own page, not restored
     /// into the image generation progress store by queue broadcasts. The value
     /// is the queue-update `kind` the frontend routes on.
@@ -114,6 +120,10 @@ impl PromptQueue {
         Self {
             owners: std::sync::RwLock::new(HashMap::new()),
             worker_map: std::sync::RwLock::new(HashMap::new()),
+            recent_workers: std::sync::RwLock::new((
+                HashMap::new(),
+                std::collections::VecDeque::new(),
+            )),
             music_prompts: std::sync::RwLock::new(HashMap::new()),
             queue: std::sync::RwLock::new(Vec::new()),
             held: std::sync::Mutex::new(Vec::new()),
@@ -209,7 +219,24 @@ impl PromptQueue {
     /// Keeps the ownership mapping so in-flight SSE events can still be filtered.
     /// Returns the worker_id that was handling this prompt (if tracked).
     pub fn finish(&self, prompt_id: &str) -> Option<u32> {
-        let worker_id = self.worker_map.write().unwrap().remove(prompt_id);
+        let ids = self.related_ids(prompt_id);
+        let worker_id = {
+            let mut worker_map = self.worker_map.write().unwrap();
+            let mut found = None;
+            for id in &ids {
+                if let Some(wid) = worker_map.remove(id) {
+                    if found.is_none() {
+                        found = Some(wid);
+                    }
+                }
+            }
+            found
+        };
+        if let Some(wid) = worker_id {
+            for id in &ids {
+                self.record_recent_worker(id, wid);
+            }
+        }
         self.queue
             .write()
             .unwrap()
@@ -334,12 +361,29 @@ impl PromptQueue {
         ids.iter().any(|id| cancelled.contains(id))
     }
 
+    fn record_recent_worker(&self, prompt_id: &str, worker_id: u32) {
+        const RECENT_WORKER_CAP: usize = 512;
+        let mut recent = self.recent_workers.write().unwrap();
+        let existed = recent.0.insert(prompt_id.to_string(), worker_id).is_some();
+        if !existed {
+            recent.1.push_back(prompt_id.to_string());
+        }
+        while recent.0.len() > RECENT_WORKER_CAP {
+            if let Some(oldest) = recent.1.pop_front() {
+                recent.0.remove(&oldest);
+            } else {
+                break;
+            }
+        }
+    }
+
     /// Record which worker is handling a prompt.
     pub fn set_worker(&self, prompt_id: &str, worker_id: u32) {
         self.worker_map
             .write()
             .unwrap()
             .insert(prompt_id.to_string(), worker_id);
+        self.record_recent_worker(prompt_id, worker_id);
     }
 
     pub fn mark_music(&self, prompt_id: &str) {
@@ -375,14 +419,44 @@ impl PromptQueue {
             .unwrap_or("generation")
     }
 
-    /// Get the worker handling a prompt.
+    /// Get the worker handling an active prompt, checking bound placeholder/real aliases.
     pub fn worker_of(&self, prompt_id: &str) -> Option<u32> {
-        self.worker_map.read().unwrap().get(prompt_id).copied()
+        if let Some(wid) = self.worker_map.read().unwrap().get(prompt_id).copied() {
+            return Some(wid);
+        }
+        let ids = self.related_ids(prompt_id);
+        let worker_map = self.worker_map.read().unwrap();
+        ids.into_iter().find_map(|id| worker_map.get(&id).copied())
+    }
+
+    /// Get the worker that handled a prompt (checks active prompts first, then
+    /// the bounded recently-completed cache, across placeholder and real IDs).
+    pub fn recent_worker_of(&self, prompt_id: &str) -> Option<u32> {
+        if let Some(wid) = self.worker_of(prompt_id) {
+            return Some(wid);
+        }
+        if let Some(wid) = self
+            .recent_workers
+            .read()
+            .unwrap()
+            .0
+            .get(prompt_id)
+            .copied()
+        {
+            return Some(wid);
+        }
+        let ids = self.related_ids(prompt_id);
+        let recent = self.recent_workers.read().unwrap();
+        ids.into_iter().find_map(|id| recent.0.get(&id).copied())
     }
 
     /// A multi-stage prompt has finished its local GPU stage but remains queued.
     pub fn clear_worker(&self, prompt_id: &str) {
-        self.worker_map.write().unwrap().remove(prompt_id);
+        let ids = self.related_ids(prompt_id);
+        let mut worker_map = self.worker_map.write().unwrap();
+        for id in &ids {
+            worker_map.remove(id);
+        }
     }
 
     /// Snapshot of the worker_map (prompt_id → worker_id) for read-only inspection.
@@ -495,6 +569,16 @@ impl PromptQueue {
             .write()
             .unwrap()
             .insert(comfyui_id.to_string(), username);
+        let existing_worker = self
+            .worker_map
+            .read()
+            .unwrap()
+            .get(placeholder_id)
+            .copied()
+            .or_else(|| self.recent_worker_of(placeholder_id));
+        if let Some(wid) = existing_worker {
+            self.record_recent_worker(comfyui_id, wid);
+        }
         // Check if completion/error arrived before this alias was bound.
         let was_deferred = self
             .deferred_finishes
@@ -502,6 +586,12 @@ impl PromptQueue {
             .unwrap()
             .remove(comfyui_id)
             .is_some();
+        if let (false, Some(wid)) = (was_deferred, existing_worker) {
+            self.worker_map
+                .write()
+                .unwrap()
+                .insert(comfyui_id.to_string(), wid);
+        }
         if was_deferred {
             self.worker_map.write().unwrap().remove(placeholder_id);
             self.queue
@@ -707,6 +797,7 @@ impl PromptQueue {
             workflow,
             username: username.clone(),
             placeholder_id: placeholder_id.to_string(),
+            target_worker: self.recent_worker_of(placeholder_id),
             submitted: Arc::new(tokio::sync::Notify::new()),
             result: Arc::new(tokio::sync::Mutex::new(None)),
         };
@@ -1090,6 +1181,42 @@ impl AppState {
         config.server_url.clone()
     }
 
+    /// Resolve the ComfyUI base URL for an optional target worker.
+    /// When `worker_id` is `Some`, fails strictly if the worker does not exist
+    /// or is disabled instead of falling back to another GPU.
+    pub async fn base_url_for_worker(
+        &self,
+        worker_id: Option<u32>,
+    ) -> Result<String, crate::error::AppError> {
+        use crate::comfyui::gpu_manager::WorkerStatus;
+        if let Some(wid) = worker_id {
+            let worker = self.gpu_manager.worker(wid).ok_or_else(|| {
+                crate::error::AppError::Other(format!("GPU worker {wid} not found"))
+            })?;
+            if *worker.status.read().await == WorkerStatus::Disabled {
+                return Err(crate::error::AppError::Other(format!(
+                    "GPU worker {wid} ({}) is disabled.",
+                    worker.label()
+                )));
+            }
+            return Ok(worker.base_url());
+        }
+        if let Some(worker) = self.gpu_manager.first_ready_worker().await {
+            return Ok(worker.base_url());
+        }
+        if let Some(worker) = self
+            .gpu_manager
+            .workers_snapshot()
+            .into_iter()
+            .find(|w| !w.is_on_demand())
+        {
+            if *worker.status.read().await != WorkerStatus::Disabled {
+                return Ok(worker.base_url());
+            }
+        }
+        Ok(self.base_url().await)
+    }
+
     /// Request cancellation of an in-progress model download by filename (#399).
     pub fn request_download_cancel(&self, filename: &str) {
         if let Ok(mut set) = self.download_cancels.lock() {
@@ -1151,7 +1278,10 @@ impl AppState {
             .flatten();
 
         let mut freed_any = false;
-        for worker in &self.gpu_manager.workers {
+        for worker in self.gpu_manager.workers_snapshot() {
+            if worker.is_remote() || worker.is_on_demand() {
+                continue;
+            }
             if worker.reserved.load(std::sync::atomic::Ordering::SeqCst) {
                 continue;
             }
@@ -1349,15 +1479,51 @@ impl AppState {
         }
 
         // 2. Decide which workers to hit.
-        //    - Specific prompt with a known worker → just that one.
-        //    - Otherwise → all running workers.
+        //    - Specific prompt with a known worker -> just that one.
+        //    - Otherwise -> running workers (or non-on-demand idle workers). Never
+        //      probe/wake sleeping on-demand workers when no job targets them.
+        use crate::comfyui::gpu_manager::WorkerStatus;
         let target_worker_ids: Vec<u32> =
-            match prompt_id.and_then(|id| self.prompt_queue.worker_of(id)) {
+            match prompt_id.and_then(|id| self.prompt_queue.recent_worker_of(id)) {
                 Some(wid) => vec![wid],
-                None => self.gpu_manager.workers.iter().map(|w| w.id).collect(),
+                None => {
+                    let workers = self.gpu_manager.workers_snapshot();
+                    let mut running_ids = Vec::new();
+                    for w in &workers {
+                        if *w.status.read().await == WorkerStatus::Running {
+                            running_ids.push(w.id);
+                        }
+                    }
+                    if running_ids.is_empty() {
+                        workers
+                            .into_iter()
+                            .filter(|w| !w.is_on_demand())
+                            .map(|w| w.id)
+                            .collect()
+                    } else {
+                        running_ids
+                    }
+                }
             };
 
+        let mut was_running_before_interrupt = std::collections::HashSet::new();
         for wid in &target_worker_ids {
+            if let Some(w) = self.gpu_manager.worker(*wid) {
+                if *w.status.read().await == WorkerStatus::Running {
+                    was_running_before_interrupt.insert(*wid);
+                }
+            }
+        }
+
+        for wid in &target_worker_ids {
+            if let Some(worker) = self.gpu_manager.worker(*wid) {
+                if worker.is_on_demand()
+                    && !was_running_before_interrupt.contains(wid)
+                    && prompt_id.is_none()
+                {
+                    continue;
+                }
+            }
             let _ = self.gpu_manager.interrupt(Some(*wid)).await;
         }
 
@@ -1367,7 +1533,10 @@ impl AppState {
             let ids_to_delete = self.prompt_queue.cancel_and_remove(pid);
 
             for wid in &target_worker_ids {
-                if let Some(worker) = self.gpu_manager.workers.get(*wid as usize) {
+                if let Some(worker) = self.gpu_manager.worker(*wid) {
+                    if worker.is_on_demand() && !was_running_before_interrupt.contains(wid) {
+                        continue;
+                    }
                     let _ = self
                         .http_client
                         .post(format!("{}/queue", worker.base_url()))
@@ -1379,9 +1548,12 @@ impl AppState {
             self.broadcast_queue_positions();
         }
 
-        // 4. Flush VRAM on every targeted worker.
+        // 4. Flush VRAM on every targeted worker (skip sleeping on-demand workers).
         for wid in &target_worker_ids {
-            if let Some(worker) = self.gpu_manager.workers.get(*wid as usize) {
+            if let Some(worker) = self.gpu_manager.worker(*wid) {
+                if worker.is_on_demand() && !was_running_before_interrupt.contains(wid) {
+                    continue;
+                }
                 let _ = self
                     .http_client
                     .post(format!("{}/free", worker.base_url()))
@@ -1457,11 +1629,12 @@ impl AppState {
 
         // 3. Resolve which workers are currently running owned prompts, and
         //    drop the prompts (plus aliases) from internal tracking.
+        use crate::comfyui::gpu_manager::WorkerStatus;
         let mut workers_to_interrupt: std::collections::HashSet<u32> =
             std::collections::HashSet::new();
         let mut ids_to_delete: Vec<String> = Vec::new();
         for pid in &owned_ids {
-            if let Some(wid) = self.prompt_queue.worker_of(pid) {
+            if let Some(wid) = self.prompt_queue.recent_worker_of(pid) {
                 workers_to_interrupt.insert(wid);
             }
             for related in self.prompt_queue.cancel_and_remove(pid) {
@@ -1477,12 +1650,16 @@ impl AppState {
             let _ = self.gpu_manager.interrupt(Some(*wid)).await;
         }
 
-        // 5. Delete the owned ids (placeholder + real) from every worker's
-        //    pending queue. We fan out to all workers because a pending prompt
-        //    may not yet have a worker assignment — ComfyUI ignores unknown
-        //    ids, so this is safe.
+        // 5. Delete the owned ids (placeholder + real) from eligible workers'
+        //    pending queues. Never send POST /queue to sleeping on-demand
+        //    workers that weren't running this user's prompt.
         if !ids_to_delete.is_empty() {
-            for worker in &self.gpu_manager.workers {
+            for worker in self.gpu_manager.workers_snapshot() {
+                let is_targeted_running = workers_to_interrupt.contains(&worker.id)
+                    || *worker.status.read().await == WorkerStatus::Running;
+                if worker.is_on_demand() && !is_targeted_running {
+                    continue;
+                }
                 let _ = self
                     .http_client
                     .post(format!("{}/queue", worker.base_url()))
@@ -1495,7 +1672,7 @@ impl AppState {
         // 6. Flush VRAM on each interrupted worker (avoids the black-image
         //    bug on Blackwell GPUs after a rapid interrupt).
         for wid in &workers_to_interrupt {
-            if let Some(worker) = self.gpu_manager.workers.get(*wid as usize) {
+            if let Some(worker) = self.gpu_manager.worker(*wid) {
                 let _ = self
                     .http_client
                     .post(format!("{}/free", worker.base_url()))
@@ -1584,6 +1761,7 @@ mod prompt_queue_lock_tests {
             workflow: serde_json::Value::Null,
             username: user.map(str::to_string),
             placeholder_id: placeholder.to_string(),
+            target_worker: None,
             submitted: Arc::new(tokio::sync::Notify::new()),
             result: Arc::new(tokio::sync::Mutex::new(None)),
         }
@@ -1688,6 +1866,21 @@ mod prompt_queue_lock_tests {
         }
         a.join().unwrap();
         b.join().unwrap();
+    }
+
+    #[test]
+    fn recent_worker_of_survives_finish_and_resolves_aliases() {
+        let pq = PromptQueue::new();
+        pq.insert("gen-1", None);
+        pq.set_worker("gen-1", 2);
+        pq.bind_alias("gen-1", "real-1");
+        assert_eq!(pq.worker_of("gen-1"), Some(2));
+        assert_eq!(pq.worker_of("real-1"), Some(2));
+
+        pq.finish("gen-1");
+        assert_eq!(pq.worker_of("gen-1"), None);
+        assert_eq!(pq.recent_worker_of("gen-1"), Some(2));
+        assert_eq!(pq.recent_worker_of("real-1"), Some(2));
     }
 }
 

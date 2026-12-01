@@ -158,27 +158,30 @@ pub(crate) fn resolve_models(
 pub(crate) async fn worker_infos(state: &AppState) -> Result<Vec<(u32, Value)>, AppError> {
     use crate::comfyui::gpu_manager::WorkerStatus;
     crate::comfyui::process::mark_legacy_worker_idle(state).await;
-    let candidates =
-        futures_util::future::join_all(state.gpu_manager.workers.iter().map(|worker| async move {
-            let status = *worker.status.read().await;
-            if !matches!(status, WorkerStatus::Idle | WorkerStatus::Running) {
-                return None;
-            }
-            let info: Value = state
-                .http_client
-                .get(format!("{}/object_info", worker.base_url()))
-                .timeout(Duration::from_secs(10))
-                .send()
-                .await
-                .ok()?
-                .error_for_status()
-                .ok()?
-                .json()
-                .await
-                .ok()?;
-            Some((status == WorkerStatus::Running, worker.id, info))
-        }))
-        .await;
+    let workers = state.gpu_manager.workers_snapshot();
+    let candidates = futures_util::future::join_all(workers.iter().map(|worker| async move {
+        if worker.is_on_demand() {
+            return None;
+        }
+        let status = *worker.status.read().await;
+        if !matches!(status, WorkerStatus::Idle | WorkerStatus::Running) {
+            return None;
+        }
+        let info: Value = state
+            .http_client
+            .get(format!("{}/object_info", worker.base_url()))
+            .timeout(Duration::from_secs(10))
+            .send()
+            .await
+            .ok()?
+            .error_for_status()
+            .ok()?
+            .json()
+            .await
+            .ok()?;
+        Some((status == WorkerStatus::Running, worker.id, info))
+    }))
+    .await;
     let mut candidates: Vec<_> = candidates.into_iter().flatten().collect();
     if candidates.is_empty() {
         return Err(AppError::ConnectionFailed(
@@ -238,9 +241,7 @@ pub(crate) async fn upload_input(
 ) -> Result<String, AppError> {
     let endpoint = state
         .gpu_manager
-        .workers
-        .iter()
-        .find(|w| w.id == worker_id)
+        .worker(worker_id)
         .ok_or_else(|| AppError::ConnectionFailed("The 3D worker is unavailable.".into()))?
         .base_url();
     let filename = format!("{prefix}{}.{ext}", uuid::Uuid::new_v4());
@@ -346,9 +347,7 @@ pub(crate) fn worker_url(
     }
     state
         .gpu_manager
-        .workers
-        .iter()
-        .find(|worker| worker.id == worker_id)
+        .worker(worker_id)
         .map(|worker| worker.base_url().trim_end_matches('/').to_string())
         .ok_or_else(|| AppError::Other("The 3D GPU worker is no longer configured.".into()))
 }

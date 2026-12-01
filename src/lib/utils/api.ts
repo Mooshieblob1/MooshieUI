@@ -162,6 +162,8 @@ import type {
   GenerationMode,
   GenerationParams,
   GpuStats,
+  GpuWorkerStatus,
+  RemoteWorkerProbeResult,
   InterrogationResult,
   InterrogatorModelStatus,
   TagResult,
@@ -181,8 +183,30 @@ import type {
   SystemStats,
 } from "../types/index.js";
 
-export async function getModels(category: string): Promise<string[]> {
-  return ipcInvoke("get_models", { category });
+let activeTargetWorkerId: number | null = null;
+
+/** Sync the active target GPU worker so uploads/node checks hit that worker. */
+export function setActiveTargetWorkerId(workerId: number | null) {
+  activeTargetWorkerId = workerId;
+}
+
+export function getActiveTargetWorkerId(): number | null {
+  return activeTargetWorkerId;
+}
+
+function resolveWorkerArg(workerId?: number | null): number | null {
+  return workerId === undefined ? activeTargetWorkerId : workerId;
+}
+
+export async function getModels(
+  category: string,
+  workerId?: number | null,
+): Promise<string[]> {
+  const wid = resolveWorkerArg(workerId);
+  return ipcInvoke("get_models", {
+    category,
+    ...(wid != null ? { workerId: wid } : {}),
+  });
 }
 
 /** Registered model architectures (src-tauri/src/architectures). */
@@ -190,12 +214,14 @@ export async function listModelArchitectures(): Promise<ArchitectureSpec[]> {
   return ipcInvoke("list_model_architectures");
 }
 
-export async function getSamplers(): Promise<SamplerInfo> {
-  return ipcInvoke("get_samplers");
+export async function getSamplers(workerId?: number | null): Promise<SamplerInfo> {
+  const wid = resolveWorkerArg(workerId);
+  return ipcInvoke("get_samplers", wid != null ? { workerId: wid } : {});
 }
 
-export async function getEmbeddings(): Promise<string[]> {
-  return ipcInvoke("get_embeddings");
+export async function getEmbeddings(workerId?: number | null): Promise<string[]> {
+  const wid = resolveWorkerArg(workerId);
+  return ipcInvoke("get_embeddings", wid != null ? { workerId: wid } : {});
 }
 
 export interface GenerateResponse {
@@ -481,8 +507,14 @@ export interface ControlNetPreprocessorPreviewResponse {
 export async function generateControlnetPreprocessorPreview(
   image: string,
   preprocessor: string,
+  targetWorker?: number | null,
 ): Promise<ControlNetPreprocessorPreviewResponse> {
-  return ipcInvoke("generate_controlnet_preprocessor_preview", { image, preprocessor });
+  const wid = resolveWorkerArg(targetWorker);
+  return ipcInvoke("generate_controlnet_preprocessor_preview", {
+    image,
+    preprocessor,
+    ...(wid != null ? { targetWorker: wid } : {}),
+  });
 }
 
 export async function getHistory(promptId: string): Promise<Record<string, unknown>> {
@@ -523,27 +555,45 @@ export async function reorderQueueItem(
 export async function uploadImage(
   imagePath: string,
   allowLocalFallback = false,
+  workerId?: number | null,
 ): Promise<{
   name: string;
   subfolder: string;
   type: string;
 }> {
-  return ipcInvoke("upload_image", { imagePath, allowLocalFallback });
+  const wid = resolveWorkerArg(workerId);
+  return ipcInvoke("upload_image", {
+    imagePath,
+    allowLocalFallback,
+    ...(wid != null ? { workerId: wid } : {}),
+  });
 }
 
 export async function uploadImageBytes(
   imageBytes: number[],
   filename: string,
   allowLocalFallback = false,
+  workerId?: number | null,
 ): Promise<{ name: string; subfolder: string; type: string }> {
-  return ipcInvoke("upload_image_bytes", { imageBytes, filename, allowLocalFallback });
+  const wid = resolveWorkerArg(workerId);
+  return ipcInvoke("upload_image_bytes", {
+    imageBytes,
+    filename,
+    allowLocalFallback,
+    ...(wid != null ? { workerId: wid } : {}),
+  });
 }
 
 export async function getOutputImage(
   filename: string,
-  subfolder: string
+  subfolder: string,
+  promptId?: string,
 ): Promise<number[]> {
-  return ipcInvoke("get_output_image", { filename, subfolder });
+  return ipcInvoke("get_output_image", {
+    filename,
+    subfolder,
+    ...(promptId != null ? { promptId } : {}),
+  });
 }
 
 export async function getClientId(): Promise<string> {
@@ -1267,8 +1317,15 @@ export async function detectModelKind(category: string, filename: string): Promi
  * (names alone with a remote ComfyUI). Never hashed, cheap enough to run on
  * every model refresh.
  */
-export async function detectH3VideoLoras(filenames: string[]): Promise<string[]> {
-  return ipcInvoke("detect_h3_video_loras", { filenames });
+export async function detectH3VideoLoras(
+  filenames: string[],
+  workerId?: number | null,
+): Promise<string[]> {
+  const wid = resolveWorkerArg(workerId);
+  return ipcInvoke("detect_h3_video_loras", {
+    filenames,
+    ...(wid != null ? { workerId: wid } : {}),
+  });
 }
 
 export interface LoraCivitaiImage {
@@ -1384,8 +1441,14 @@ export async function fetchCachedImage(url: string): Promise<string> {
 export async function checkNodeAvailable(
   nodeClass: string,
   requiredInputs?: string[],
+  workerId?: number | null,
 ): Promise<boolean> {
-  return ipcInvoke("check_node_available", { nodeClass, requiredInputs });
+  const wid = resolveWorkerArg(workerId);
+  return ipcInvoke("check_node_available", {
+    nodeClass,
+    requiredInputs,
+    ...(wid != null ? { workerId: wid } : {}),
+  });
 }
 
 export async function isCustomNodeInstalled(nodeName: string): Promise<boolean> {
@@ -2250,6 +2313,18 @@ export async function getGpuStats(): Promise<GpuStats[]> {
   const resp = await fetch("/internal-api/_gpu_stats", { headers });
   if (!resp.ok) throw new Error(await responseErrorText(resp));
   return resp.json();
+}
+
+export async function getGpuWorkers(): Promise<GpuWorkerStatus[]> {
+  return ipcInvoke("get_gpu_workers");
+}
+
+export async function testRemoteWorker(url: string): Promise<RemoteWorkerProbeResult> {
+  return ipcInvoke("test_remote_worker", { url });
+}
+
+export async function reconnectGpuWorker(workerId: number): Promise<GpuWorkerStatus> {
+  return ipcInvoke("reconnect_gpu_worker", { workerId });
 }
 export interface H3UpscalerStatus {
   ready: boolean;

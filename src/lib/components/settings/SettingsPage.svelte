@@ -1,9 +1,10 @@
 <script lang="ts">
   import { portal } from "../../utils/portal.js";
-  import type { AppConfig, InterrogatorModelStatus, LlmProviderState, QueueInfo } from "../../types/index.js";
-  import { getConfig, updateConfig, stopComfyui, startComfyui, fetchReleaseNotes, importImageDirectory, exportLogs, exportLogsContent, getGalleryPath, setGalleryPath, setStorageLimit, lanRequest, installAttentionBackend, checkAttentionBackend, clearAllQueues, getQueue, getGpuStats, updateComfyui, getComfyuiSnapshots, rollbackComfyui, listInterrogatorModels, deleteInterrogatorModel, addCustomInterrogatorModel, removeCustomInterrogatorModel, eagleStatus } from "../../utils/api.js";
+  import type { AppConfig, InterrogatorModelStatus, LlmProviderState, QueueInfo, RemoteWorkerProbeResult } from "../../types/index.js";
+  import { getConfig, updateConfig, stopComfyui, startComfyui, fetchReleaseNotes, importImageDirectory, exportLogs, exportLogsContent, getGalleryPath, setGalleryPath, setStorageLimit, lanRequest, installAttentionBackend, checkAttentionBackend, clearAllQueues, getQueue, getGpuStats, testRemoteWorker, updateComfyui, getComfyuiSnapshots, rollbackComfyui, listInterrogatorModels, deleteInterrogatorModel, addCustomInterrogatorModel, removeCustomInterrogatorModel, eagleStatus } from "../../utils/api.js";
   import type { ReleaseNote, ImportResult, AttentionBackendStatus, BackendSupport, ComfyUiVersionInfo, ComfyUiSnapshotSummary } from "../../utils/api.js";
   import { connection } from "../../stores/connection.svelte.js";
+  import { models } from "../../stores/models.svelte.js";
   import { autocomplete } from "../../stores/autocomplete.svelte.js";
   import { generation } from "../../stores/generation.svelte.js";
   import { accessibility } from "../../stores/accessibility.svelte.js";
@@ -246,9 +247,33 @@
   let clearQueueError = $state<string | null>(null);
   let showClearQueueConfirm = $state(false);
 
+  let remoteWorkerTestStates = $state<
+    Record<number, { testing: boolean; result: RemoteWorkerProbeResult | null }>
+  >({});
+
+  function isValidRemoteWorkerUrl(raw: string | null | undefined): boolean {
+    const trimmed = (raw ?? "").trim();
+    if (!trimmed) return false;
+    try {
+      const parsed = new URL(trimmed);
+      if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return false;
+      if (!parsed.hostname || parsed.username || parsed.password || parsed.search || parsed.hash) {
+        return false;
+      }
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   function ensureGpuWorkers() {
     if (!config) return;
     if (!Array.isArray(config.gpu_workers)) config.gpu_workers = [];
+  }
+
+  async function saveGpuWorkersConfig() {
+    await autoSave();
+    void models.refreshWorkers();
   }
 
   function addGpuWorker() {
@@ -257,40 +282,112 @@
     config.gpu_workers = [
       ...config.gpu_workers,
       {
-        gpu_index: config.gpu_workers.length,
+        gpu_index: config.gpu_workers.filter((w) => typeof w.remote_url !== "string").length,
         port: null,
         enabled: true,
         label: null,
         vram_mode: null,
+        remote_url: null,
+        on_demand: false,
       },
     ];
-    autoSave();
+    void saveGpuWorkersConfig();
+  }
+
+  function addRemoteGpuWorker() {
+    if (!config) return;
+    ensureGpuWorkers();
+    const next = [...config.gpu_workers];
+    if (next.length === 0 && config.server_mode === "autolaunch") {
+      next.push({
+        gpu_index: 0,
+        port: config.server_port,
+        enabled: true,
+        label: locale.t("settings.gpu.local_default_label"),
+        vram_mode: null,
+        remote_url: null,
+        on_demand: false,
+      });
+    }
+    next.push({
+      gpu_index: 0,
+      port: null,
+      enabled: true,
+      label: locale.t("settings.gpu.remote_default_label"),
+      vram_mode: null,
+      remote_url: "http://127.0.0.1:18188",
+      on_demand: true,
+    });
+    config.gpu_workers = next;
+    void saveGpuWorkersConfig();
   }
 
   function removeGpuWorker(index: number) {
     if (!config) return;
     ensureGpuWorkers();
+    remoteWorkerTestStates = {};
     config.gpu_workers = config.gpu_workers.filter((_, i) => i !== index);
-    autoSave();
+    void saveGpuWorkersConfig();
   }
 
   async function autoDetectGpuWorkers() {
     if (!config) return;
     workersDetecting = true;
     try {
+      const existingRemotes = (config.gpu_workers ?? []).filter(
+        (w) => typeof w.remote_url === "string",
+      );
       const stats = await getGpuStats();
-      if (stats.length > 0) {
-        config.gpu_workers = stats.map((gpu) => ({
+      const detectedLocals = stats
+        .filter((gpu) => !gpu.worker?.is_remote)
+        .map((gpu) => ({
           gpu_index: gpu.index,
           port: gpu.worker?.port ?? config!.server_port + gpu.index,
           enabled: true,
           label: gpu.name,
           vram_mode: null,
+          remote_url: null,
+          on_demand: false,
         }));
-        autoSave();
+      if (detectedLocals.length > 0 || existingRemotes.length > 0) {
+        config.gpu_workers = [...detectedLocals, ...existingRemotes];
+        await saveGpuWorkersConfig();
       }
     } finally {
       workersDetecting = false;
+    }
+  }
+
+  async function handleTestRemoteWorker(idx: number) {
+    const worker = config?.gpu_workers?.[idx];
+    const url = (worker?.remote_url ?? "").trim();
+    if (!worker || !url) return;
+    remoteWorkerTestStates = {
+      ...remoteWorkerTestStates,
+      [idx]: { testing: true, result: null },
+    };
+    try {
+      const result = await testRemoteWorker(url);
+      remoteWorkerTestStates = {
+        ...remoteWorkerTestStates,
+        [idx]: { testing: false, result },
+      };
+      if (result.ok && result.normalized_url && worker.remote_url !== result.normalized_url) {
+        worker.remote_url = result.normalized_url;
+        void saveGpuWorkersConfig();
+      }
+    } catch (e: any) {
+      remoteWorkerTestStates = {
+        ...remoteWorkerTestStates,
+        [idx]: {
+          testing: false,
+          result: {
+            ok: false,
+            normalized_url: url,
+            error: e?.message ?? String(e),
+          },
+        },
+      };
     }
   }
 
@@ -3646,15 +3743,22 @@
           <div class="px-5 pb-5 space-y-4">
             {#if config}
               <div class="rounded-lg border border-neutral-800 bg-neutral-950/50 p-3 space-y-3">
-                <div class="flex items-center justify-between">
+                <div class="flex flex-wrap items-center justify-between gap-2">
                   <p class="text-xs text-neutral-300">{locale.t("settings.gpu.worker_config")}</p>
-                  <div class="flex items-center gap-2">
+                  <div class="flex flex-wrap items-center gap-2">
                     <button
                       type="button"
                       class="rounded border border-neutral-700 bg-neutral-800 px-2 py-1 text-xs text-neutral-200 hover:border-indigo-500"
                       onclick={addGpuWorker}
                     >
                       {locale.t("common.add")}
+                    </button>
+                    <button
+                      type="button"
+                      class="rounded border border-neutral-700 bg-neutral-800 px-2 py-1 text-xs text-neutral-200 hover:border-indigo-500"
+                      onclick={addRemoteGpuWorker}
+                    >
+                      {locale.t("settings.gpu.add_remote")}
                     </button>
                     <button
                       type="button"
@@ -3671,37 +3775,121 @@
                 {:else}
                   <div class="space-y-2">
                     {#each config.gpu_workers as worker, idx}
-                      <div class="grid grid-cols-12 gap-2 items-center rounded border border-neutral-800 bg-neutral-900/60 p-2">
-                        <label class="col-span-2 text-[10px] text-neutral-400">
-                          {locale.t("settings.gpu.field.gpu")}
-                          <input type="number" bind:value={worker.gpu_index} oninput={() => autoSave()} class="mt-1 w-full rounded border border-neutral-700 bg-neutral-800 px-2 py-1 text-xs text-neutral-100" />
-                        </label>
-                        <label class="col-span-2 text-[10px] text-neutral-400">
-                          {locale.t("settings.gpu.field.port")}
-                          <input type="number" bind:value={worker.port} oninput={() => autoSave()} class="mt-1 w-full rounded border border-neutral-700 bg-neutral-800 px-2 py-1 text-xs text-neutral-100" />
-                        </label>
-                        <label class="col-span-4 text-[10px] text-neutral-400">
-                          {locale.t("settings.gpu.field.label")}
-                          <input type="text" bind:value={worker.label} oninput={() => autoSave()} class="mt-1 w-full rounded border border-neutral-700 bg-neutral-800 px-2 py-1 text-xs text-neutral-100" />
-                        </label>
-                        <label class="col-span-2 text-[10px] text-neutral-400">
-                          {locale.t("settings.gpu.vram")}
-                          <select bind:value={worker.vram_mode} onchange={() => autoSave()} class="mt-1 w-full rounded border border-neutral-700 bg-neutral-800 px-2 py-1 text-xs text-neutral-100">
-                            <option value="">{locale.t("settings.gpu.vram_mode.default")}</option>
-                            <option value="high">{locale.t("settings.gpu.vram_mode.high")}</option>
-                            <option value="normal">{locale.t("settings.gpu.vram_mode.normal")}</option>
-                            <option value="low">{locale.t("settings.gpu.vram_mode.low")}</option>
-                            <option value="none">{locale.t("settings.gpu.vram_mode.none")}</option>
-                          </select>
-                        </label>
-                        <div class="col-span-2 flex items-center justify-end gap-2">
-                          <label class="inline-flex items-center gap-1 text-[10px] text-neutral-300">
-                            <input type="checkbox" bind:checked={worker.enabled} onchange={() => autoSave()} class="accent-indigo-500" />
-                            {locale.t("settings.gpu.enabled_label")}
-                          </label>
-                          <button type="button" class="text-xs text-red-300 hover:text-red-200" onclick={() => removeGpuWorker(idx)}>{locale.t("common.delete")}</button>
+                      {#if typeof worker.remote_url === "string"}
+                        {@const testState = remoteWorkerTestStates[idx]}
+                        {@const urlValid = isValidRemoteWorkerUrl(worker.remote_url)}
+                        <div class="rounded border border-neutral-800 bg-neutral-900/60 p-2 space-y-2">
+                          <div class="grid grid-cols-1 sm:grid-cols-12 gap-2 items-center">
+                            <label class="sm:col-span-3 text-[10px] text-neutral-400">
+                              <span class="inline-flex items-center gap-1.5">
+                                {locale.t("settings.gpu.field.label")}
+                                <span class="rounded bg-indigo-500/20 px-1 py-0.5 text-[9px] text-indigo-300">{locale.t("settings.gpu.remote_badge")}</span>
+                              </span>
+                              <input
+                                type="text"
+                                bind:value={worker.label}
+                                onchange={() => saveGpuWorkersConfig()}
+                                class="mt-1 w-full rounded border border-neutral-700 bg-neutral-800 px-2 py-1 text-xs text-neutral-100"
+                              />
+                            </label>
+                            <label class="sm:col-span-5 text-[10px] text-neutral-400">
+                              {locale.t("settings.gpu.field.remote_url")}
+                              <input
+                                type="url"
+                                placeholder="http://127.0.0.1:18188"
+                                bind:value={worker.remote_url}
+                                onchange={() => {
+                                  if (urlValid) void saveGpuWorkersConfig();
+                                }}
+                                class="mt-1 w-full rounded border {urlValid ? 'border-neutral-700' : 'border-red-500/70'} bg-neutral-800 px-2 py-1 text-xs font-mono text-neutral-100"
+                              />
+                            </label>
+                            <div class="sm:col-span-4 flex flex-wrap items-center justify-end gap-2 pt-1 sm:pt-3">
+                              <label
+                                class="inline-flex items-center gap-1 text-[10px] text-neutral-300"
+                                title={locale.t("settings.gpu.on_demand_tip")}
+                              >
+                                <input
+                                  type="checkbox"
+                                  checked={worker.on_demand ?? false}
+                                  onchange={(e) => {
+                                    worker.on_demand = (e.target as HTMLInputElement).checked;
+                                    void saveGpuWorkersConfig();
+                                  }}
+                                  class="accent-indigo-500"
+                                />
+                                {locale.t("settings.gpu.on_demand")}
+                              </label>
+                              <label class="inline-flex items-center gap-1 text-[10px] text-neutral-300">
+                                <input
+                                  type="checkbox"
+                                  bind:checked={worker.enabled}
+                                  onchange={() => saveGpuWorkersConfig()}
+                                  class="accent-indigo-500"
+                                />
+                                {locale.t("settings.gpu.enabled_label")}
+                              </label>
+                              <button
+                                type="button"
+                                class="rounded border border-neutral-700 bg-neutral-800 px-2 py-1 text-[11px] text-neutral-200 hover:border-indigo-500 disabled:opacity-50"
+                                disabled={!urlValid || testState?.testing}
+                                onclick={() => handleTestRemoteWorker(idx)}
+                              >
+                                {testState?.testing ? locale.t("settings.gpu.testing") : locale.t("settings.gpu.test")}
+                              </button>
+                              <button type="button" class="text-xs text-red-300 hover:text-red-200" onclick={() => removeGpuWorker(idx)}>{locale.t("common.delete")}</button>
+                            </div>
+                          </div>
+                          {#if !urlValid}
+                            <p class="text-[11px] text-red-400">{locale.t("settings.gpu.invalid_remote_url")}</p>
+                          {:else if testState?.result}
+                            {#if testState.result.ok}
+                              <p class="text-[11px] text-green-400">
+                                {locale.t("settings.gpu.test_ok", {
+                                  device: testState.result.device_name || locale.t("settings.gpu.remote_default_label"),
+                                  vram: testState.result.vram_total_mb ? `${Math.round(testState.result.vram_total_mb / 1024)} GB` : "—",
+                                })}
+                              </p>
+                            {:else}
+                              <p class="text-[11px] text-red-400">
+                                {locale.t("settings.gpu.test_failed", { error: testState.result.error || "Unknown error" })}
+                              </p>
+                            {/if}
+                          {/if}
                         </div>
-                      </div>
+                      {:else}
+                        <div class="grid grid-cols-1 sm:grid-cols-12 gap-2 items-center rounded border border-neutral-800 bg-neutral-900/60 p-2">
+                          <label class="sm:col-span-2 text-[10px] text-neutral-400">
+                            {locale.t("settings.gpu.field.gpu")}
+                            <input type="number" bind:value={worker.gpu_index} oninput={() => saveGpuWorkersConfig()} class="mt-1 w-full rounded border border-neutral-700 bg-neutral-800 px-2 py-1 text-xs text-neutral-100" />
+                          </label>
+                          <label class="sm:col-span-2 text-[10px] text-neutral-400">
+                            {locale.t("settings.gpu.field.port")}
+                            <input type="number" bind:value={worker.port} oninput={() => saveGpuWorkersConfig()} class="mt-1 w-full rounded border border-neutral-700 bg-neutral-800 px-2 py-1 text-xs text-neutral-100" />
+                          </label>
+                          <label class="sm:col-span-4 text-[10px] text-neutral-400">
+                            {locale.t("settings.gpu.field.label")}
+                            <input type="text" bind:value={worker.label} oninput={() => saveGpuWorkersConfig()} class="mt-1 w-full rounded border border-neutral-700 bg-neutral-800 px-2 py-1 text-xs text-neutral-100" />
+                          </label>
+                          <label class="sm:col-span-2 text-[10px] text-neutral-400">
+                            {locale.t("settings.gpu.vram")}
+                            <select bind:value={worker.vram_mode} onchange={() => saveGpuWorkersConfig()} class="mt-1 w-full rounded border border-neutral-700 bg-neutral-800 px-2 py-1 text-xs text-neutral-100">
+                              <option value="">{locale.t("settings.gpu.vram_mode.default")}</option>
+                              <option value="high">{locale.t("settings.gpu.vram_mode.high")}</option>
+                              <option value="normal">{locale.t("settings.gpu.vram_mode.normal")}</option>
+                              <option value="low">{locale.t("settings.gpu.vram_mode.low")}</option>
+                              <option value="none">{locale.t("settings.gpu.vram_mode.none")}</option>
+                            </select>
+                          </label>
+                          <div class="sm:col-span-2 flex items-center justify-end gap-2">
+                            <label class="inline-flex items-center gap-1 text-[10px] text-neutral-300">
+                              <input type="checkbox" bind:checked={worker.enabled} onchange={() => saveGpuWorkersConfig()} class="accent-indigo-500" />
+                              {locale.t("settings.gpu.enabled_label")}
+                            </label>
+                            <button type="button" class="text-xs text-red-300 hover:text-red-200" onclick={() => removeGpuWorker(idx)}>{locale.t("common.delete")}</button>
+                          </div>
+                        </div>
+                      {/if}
                     {/each}
                   </div>
                 {/if}

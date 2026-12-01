@@ -23,7 +23,7 @@ async fn wait_for_configured_workers_ready(
     process::wait_all_workers_ready(&state, 120).await;
 
     let mut ready_any = false;
-    for worker in &state.gpu_manager.workers {
+    for worker in state.gpu_manager.workers_snapshot() {
         let status = *worker.status.read().await;
         if status != WorkerStatus::Idle {
             continue;
@@ -32,7 +32,7 @@ async fn wait_for_configured_workers_ready(
         if let Err(e) = websocket::connect_websocket_for_worker_desktop(
             app.clone(),
             &state,
-            worker,
+            &worker,
             event_tx.clone(),
         )
         .await

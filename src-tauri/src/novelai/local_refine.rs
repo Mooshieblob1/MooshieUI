@@ -295,8 +295,8 @@ mod tests {
             server_url: format!("http://127.0.0.1:{port}"),
             ..Default::default()
         }));
-        *state.gpu_manager.workers[0].status.write().await =
-            crate::comfyui::gpu_manager::WorkerStatus::Idle;
+        let worker0 = state.gpu_manager.worker(0).unwrap();
+        *worker0.status.write().await = crate::comfyui::gpu_manager::WorkerStatus::Idle;
         state.prompt_queue.insert("nai-test", Some("alice".into()));
         let sink = EventSink::new(
             Arc::clone(&state),
@@ -317,7 +317,7 @@ mod tests {
             .is_owned_by("nai-test", &Some("alice".into())));
         assert_eq!(state.prompt_queue.related_ids("nai-test"), vec!["nai-test"]);
         assert_eq!(state.prompt_queue.worker_of("nai-test"), None);
-        assert!(state.gpu_manager.workers[0].is_available().await);
+        assert!(worker0.is_available().await);
         let submitted = server.await.unwrap();
         assert_eq!(submitted["prompt"], json!({"test": "workflow"}));
         assert_ne!(
@@ -340,8 +340,8 @@ mod tests {
             server_url: format!("http://127.0.0.1:{port}"),
             ..Default::default()
         }));
-        *state.gpu_manager.workers[0].status.write().await =
-            crate::comfyui::gpu_manager::WorkerStatus::Idle;
+        let worker0 = state.gpu_manager.worker(0).unwrap();
+        *worker0.status.write().await = crate::comfyui::gpu_manager::WorkerStatus::Idle;
         state.prompt_queue.insert("nai-test", None);
         let sink = EventSink::new(
             Arc::clone(&state),
@@ -349,7 +349,7 @@ mod tests {
             None,
         );
         assert!(run(&state, &sink, "nai-test", json!({})).await.is_err());
-        assert!(state.gpu_manager.workers[0].is_available().await);
+        assert!(worker0.is_available().await);
         assert_eq!(state.prompt_queue.worker_of("nai-test"), None);
         assert_eq!(state.prompt_queue.len(), 1);
         server.await.unwrap();

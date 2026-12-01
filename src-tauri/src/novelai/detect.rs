@@ -136,7 +136,7 @@ pub async fn detect_regions_cancellable(
 }
 
 async fn cancel_detect_prompt(state: &AppState, worker_id: u32, prompt_id: &str) {
-    let Some(worker) = state.gpu_manager.workers.get(worker_id as usize) else {
+    let Some(worker) = state.gpu_manager.worker(worker_id) else {
         return;
     };
     for (path, body) in [

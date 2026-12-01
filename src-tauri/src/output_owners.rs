@@ -48,6 +48,8 @@ pub struct OutputRecord {
     /// the admin or a prompt whose ownership was not bound yet; the prompt id
     /// is checked again at read time in that case.
     pub owner: Option<String>,
+    /// The worker id that produced this output, if known.
+    pub worker_id: Option<u32>,
     /// When the record stops being honoured. Monotonic, so a wall-clock jump
     /// while running neither extends nor cuts short a record's life.
     expires_at: Instant,
@@ -75,6 +77,7 @@ impl Inner {
         key: String,
         prompt_id: String,
         owner: Option<String>,
+        worker_id: Option<u32>,
         expires_at: Instant,
         recorded_unix: u64,
         now: Instant,
@@ -87,6 +90,7 @@ impl Inner {
             OutputRecord {
                 prompt_id,
                 owner,
+                worker_id,
                 expires_at,
                 recorded_unix,
                 seq,
@@ -139,6 +143,8 @@ struct PersistedOutput {
     prompt_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     owner: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    worker_id: Option<u32>,
     /// Wall-clock record time, Unix seconds.
     recorded_at: u64,
 }
@@ -199,22 +205,37 @@ impl OutputOwners {
 
     /// Remember that `prompt_id` (owned by `owner`, if known) produced a file.
     pub fn record(&self, subfolder: &str, filename: &str, prompt_id: &str, owner: Option<String>) {
+        self.record_with_worker(subfolder, filename, prompt_id, owner, None);
+    }
+
+    /// Remember that `prompt_id` (owned by `owner`, if known, on `worker_id`) produced a file.
+    pub fn record_with_worker(
+        &self,
+        subfolder: &str,
+        filename: &str,
+        prompt_id: &str,
+        owner: Option<String>,
+        worker_id: Option<u32>,
+    ) {
         self.record_at(
             subfolder,
             filename,
             prompt_id,
             owner,
+            worker_id,
             Instant::now(),
             unix_now(),
         );
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn record_at(
         &self,
         subfolder: &str,
         filename: &str,
         prompt_id: &str,
         owner: Option<String>,
+        worker_id: Option<u32>,
         now: Instant,
         now_unix: u64,
     ) {
@@ -224,6 +245,7 @@ impl OutputOwners {
             key,
             prompt_id.to_string(),
             owner,
+            worker_id,
             now + self.ttl,
             now_unix,
             now,
@@ -349,6 +371,7 @@ impl OutputOwners {
                         filename: filename.to_string(),
                         prompt_id: record.prompt_id.clone(),
                         owner: record.owner.clone(),
+                        worker_id: record.worker_id,
                         recorded_at: record.recorded_unix,
                     }
                 })
@@ -401,6 +424,7 @@ impl OutputOwners {
                 key,
                 entry.prompt_id,
                 entry.owner,
+                entry.worker_id,
                 now + remaining,
                 recorded,
                 now,
@@ -570,11 +594,11 @@ mod output_owner_tests {
         let ttl = Duration::from_secs(60);
         let owners = OutputOwners::with_limits(100, ttl);
         let t0 = Instant::now();
-        owners.record_at("", "old.png", "p1", None, t0, 1_000);
+        owners.record_at("", "old.png", "p1", None, None, t0, 1_000);
         assert!(owners.lookup_at("", "old.png", t0).is_some());
         assert!(owners.lookup_at("", "old.png", t0 + ttl).is_none());
         // The next record past the TTL drops the stale entry entirely.
-        owners.record_at("", "new.png", "p2", None, t0 + ttl, 1_060);
+        owners.record_at("", "new.png", "p2", None, None, t0 + ttl, 1_060);
         assert_eq!(owners.len(), 1);
     }
 
@@ -705,7 +729,7 @@ mod output_owner_tests {
         assert!(owners.lookup_at("", "middle.png", t0).is_some());
         assert!(owners.lookup_at("", "newest.png", t0).is_some());
         // Eviction order follows record time: the middle entry goes first.
-        owners.record_at("", "next.png", "p4", None, t0, now_unix);
+        owners.record_at("", "next.png", "p4", None, None, t0, now_unix);
         assert!(owners.lookup_at("", "middle.png", t0).is_none());
         assert!(owners.lookup_at("", "newest.png", t0).is_some());
     }
