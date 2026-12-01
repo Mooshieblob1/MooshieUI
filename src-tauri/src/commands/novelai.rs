@@ -56,7 +56,7 @@ pub async fn novelai_generate(
     // Desktop is always the instance owner, so this is the config key. It is
     // resolved here rather than inside the spawned task so a missing key is a
     // command error the caller shows inline.
-    let credential = novelai::resolve_credential(state.inner(), None).await?;
+    let credential = novelai::resolve_credential_for_params(state.inner(), None, &params).await?;
     // The desktop app is the owner, whose runs become MCP setups.
     crate::mcp::setups::remember(&params);
 

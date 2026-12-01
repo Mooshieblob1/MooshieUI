@@ -3785,9 +3785,10 @@ async fn dispatch_command(
             // Whose key pays. Resolved before the id is minted and before the
             // queue insert, so an account with no key of its own gets an inline
             // error rather than a queued prompt that can only fail.
-            let credential = crate::novelai::resolve_credential(&state, username)
-                .await
-                .map_err(|e| e.to_string())?;
+            let credential =
+                crate::novelai::resolve_credential_for_params(&state, username, &params)
+                    .await
+                    .map_err(|e| e.to_string())?;
             // The MCP server acts as the owner, so only the owner's runs
             // become setups it can reuse.
             if username.is_none() {

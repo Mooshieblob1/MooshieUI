@@ -33,7 +33,11 @@
   import { idle } from "./lib/stores/idle.svelte.js";
   import { gallery, isVideoImage, GALLERY_MAX_RATING } from "./lib/stores/gallery.svelte.js";
   import { directorTools, directorToolsAvailable } from "./lib/stores/directorTools.svelte.js";
-  import { naiImageEnhance, naiImageEnhanceAvailable } from "./lib/stores/naiImageEnhance.svelte.js";
+  import {
+    naiImageEnhance,
+    naiImageEnhanceAvailable,
+    naiPostProcessModalAvailable,
+  } from "./lib/stores/naiImageEnhance.svelte.js";
   import { models } from "./lib/stores/models.svelte.js";
   import { novelai } from "./lib/stores/novelai.svelte.js";
   import { needsKrea2RefusalLora } from "./lib/utils/krea2Encoder.js";
@@ -1632,6 +1636,20 @@
               label: locale.t("novelai.enhance.tab_variations"),
               action: () =>
                 naiImageEnhance.open(image, image.thumbnailUrl || image.url || null, "variations"),
+            },
+          ]
+        : []),
+      ...(naiPostProcessModalAvailable() && !isVideoImage(image)
+        ? [
+            {
+              label: locale.t("novelai.enhance.tab_local_refine"),
+              action: () =>
+                naiImageEnhance.open(image, image.thumbnailUrl || image.url || null, "local_refine"),
+            },
+            {
+              label: locale.t("novelai.enhance.tab_face_detail"),
+              action: () =>
+                naiImageEnhance.open(image, image.thumbnailUrl || image.url || null, "face_detail"),
             },
           ]
         : []),
@@ -5044,6 +5062,22 @@
             <svg xmlns="http://www.w3.org/2000/svg" class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20l9-9"/><path d="M14.5 6.5l3 3"/><path d="M13 3.5l1 2.2 2.2 1-2.2 1-1 2.2-1-2.2-2.2-1 2.2-1z"/><path d="M19 13l.7 1.6 1.6.7-1.6.7-.7 1.6-.7-1.6-1.6-.7 1.6-.7z"/></svg>
           </button>
         {/if}
+        {#if naiPostProcessModalAvailable()}
+          <button
+            title={locale.t("novelai.enhance.tab_local_refine")}
+            class="flex items-center justify-center w-8 h-8 rounded-lg bg-neutral-800/80 hover:bg-neutral-700 text-indigo-300 hover:text-indigo-200 transition-colors"
+            onclick={() => gallery.selectedImage && naiImageEnhance.open(gallery.selectedImage, gallery.lightboxUrl ?? null, "local_refine")}
+          >
+            <svg xmlns="http://www.w3.org/2000/svg" class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="17 11 12 6 7 11"/><polyline points="17 18 12 13 7 18"/></svg>
+          </button>
+          <button
+            title={locale.t("novelai.enhance.tab_face_detail")}
+            class="flex items-center justify-center w-8 h-8 rounded-lg bg-neutral-800/80 hover:bg-neutral-700 text-indigo-300 hover:text-indigo-200 transition-colors"
+            onclick={() => gallery.selectedImage && naiImageEnhance.open(gallery.selectedImage, gallery.lightboxUrl ?? null, "face_detail")}
+          >
+            <svg xmlns="http://www.w3.org/2000/svg" class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><circle cx="9" cy="10" r="1"/><circle cx="15" cy="10" r="1"/><path d="M8.5 14.5a4 4 0 0 0 7 0"/></svg>
+          </button>
+        {/if}
         <button
           title={locale.t("gallery.make_video")}
           class="flex items-center justify-center w-8 h-8 rounded-lg bg-neutral-800/80 hover:bg-neutral-700 text-neutral-300 hover:text-neutral-100 transition-colors"
@@ -5284,6 +5318,22 @@
                       onclick={() => naiImageEnhance.open(tile, batchTileSrc(tile))}
                     >
                       <svg xmlns="http://www.w3.org/2000/svg" class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20l9-9"/><path d="M14.5 6.5l3 3"/><path d="M13 3.5l1 2.2 2.2 1-2.2 1-1 2.2-1-2.2-2.2-1 2.2-1z"/><path d="M19 13l.7 1.6 1.6.7-1.6.7-.7 1.6-.7-1.6-1.6-.7 1.6-.7z"/></svg>
+                    </button>
+                  {/if}
+                  {#if naiPostProcessModalAvailable()}
+                    <button
+                      title={locale.t("novelai.enhance.tab_local_refine")}
+                      class="flex items-center justify-center w-7 h-7 rounded-lg bg-neutral-900/80 hover:bg-neutral-700 text-indigo-300 hover:text-indigo-200 transition-colors"
+                      onclick={() => naiImageEnhance.open(tile, batchTileSrc(tile), "local_refine")}
+                    >
+                      <svg xmlns="http://www.w3.org/2000/svg" class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="17 11 12 6 7 11"/><polyline points="17 18 12 13 7 18"/></svg>
+                    </button>
+                    <button
+                      title={locale.t("novelai.enhance.tab_face_detail")}
+                      class="flex items-center justify-center w-7 h-7 rounded-lg bg-neutral-900/80 hover:bg-neutral-700 text-indigo-300 hover:text-indigo-200 transition-colors"
+                      onclick={() => naiImageEnhance.open(tile, batchTileSrc(tile), "face_detail")}
+                    >
+                      <svg xmlns="http://www.w3.org/2000/svg" class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><circle cx="9" cy="10" r="1"/><circle cx="15" cy="10" r="1"/><path d="M8.5 14.5a4 4 0 0 0 7 0"/></svg>
                     </button>
                   {/if}
                   <button

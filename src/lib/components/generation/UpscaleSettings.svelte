@@ -257,7 +257,9 @@
     <!-- Upscale Model (only for model method) -->
     {#if generation.upscaleMethod === "model"}
       <div>
-        <label class="block text-xs text-neutral-400 mb-1">{locale.t('generation.upscale.model')}<InfoTip text={locale.t('generation.upscale.model_tip')} /></label>
+        <label class="block text-xs text-neutral-400 mb-1">
+          {locale.t('generation.upscale.model')}<InfoTip text={recommendedModels.find(r => r.filename === generation.upscaleModel)?.description || locale.t('generation.upscale.model_tip')} />
+        </label>
         <select
           value={generation.upscaleModel ?? ""}
           onchange={(e) => handleModelSelect((e.target as HTMLSelectElement).value)}
@@ -269,9 +271,6 @@
             <option value={opt.value}>{opt.label}</option>
           {/each}
         </select>
-        {#if generation.upscaleModel && recommendedModels.find(r => r.filename === generation.upscaleModel)?.description}
-          <p class="text-[11px] text-neutral-500 mt-1">{recommendedModels.find(r => r.filename === generation.upscaleModel)!.description}</p>
-        {/if}
         {#if downloading}
           <div class="mt-2 bg-neutral-800/80 rounded-lg px-3 py-2">
             <div class="flex items-center justify-between text-[11px] text-neutral-400 mb-1">

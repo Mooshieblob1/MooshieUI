@@ -46,6 +46,18 @@ export const ENHANCE_MID_SCALE = 1.5;
 export const UPSCALE_ACTION = "upscale";
 
 /**
+ * Mirrors `FACE_DETAIL_ACTION` in `novelai/mod.rs`. Runs the face detailer
+ * pipeline on-demand on an existing image.
+ */
+export const FACE_DETAIL_ACTION = "face_detail";
+
+/**
+ * Mirrors `LOCAL_REFINE_ACTION` in `novelai/mod.rs`. Runs the local ComfyUI
+ * refine/upscale chain on-demand without paying NovelAI Anlas.
+ */
+export const LOCAL_REFINE_ACTION = "local_refine";
+
+/**
  * That upscaler enlarges by a fixed 2x. Mirrors `UPSCALE_SCALE`.
  *
  * Nothing in the UI can change it: the endpoint takes no factor at all. It was

@@ -9,7 +9,11 @@
   import { locale } from "../../stores/locale.svelte.js";
   import { directorTools, directorToolsAvailable } from "../../stores/directorTools.svelte.js";
   import { imageEditor } from "../../stores/imageEditor.svelte.js";
-  import { naiImageEnhance, naiImageEnhanceAvailable } from "../../stores/naiImageEnhance.svelte.js";
+  import {
+    naiImageEnhance,
+    naiImageEnhanceAvailable,
+    naiPostProcessModalAvailable,
+  } from "../../stores/naiImageEnhance.svelte.js";
   import { generate, uploadImageBytes, downloadModel, saveVideoToGalleryManual } from "../../utils/api.js";
   import {
     loadOutputImageForGenerationInput,
@@ -333,15 +337,17 @@
       // noise controls NovelAI offers. The local upscale chain is a different
       // operation with none of those choices, so hand the image to the Enhance
       // modal and let the user set them.
-      if (naiImageEnhanceAvailable()) {
-        // The modal loads the real bytes, which only a persisted output has; a
-        // preview still held as a blob has nothing to read.
+      if (naiPostProcessModalAvailable()) {
         const source = getActiveSavedImage();
         if (!source) {
           gallery.showToast(locale.t("preview.not_available"), "info");
           return;
         }
-        naiImageEnhance.open(source, previewSrc ?? progress.lastOutputImage);
+        naiImageEnhance.open(
+          source,
+          previewSrc ?? progress.lastOutputImage,
+          naiImageEnhanceAvailable() ? "enhance" : "local_refine",
+        );
         return;
       }
 
@@ -438,11 +444,24 @@
     untrack(() => progress.setActiveMode(mode));
   });
 
+  function detailFacesPreview() {
+    const source = getActiveSavedImage();
+    if (!source) {
+      gallery.showToast(locale.t("preview.not_available"), "info");
+      return;
+    }
+    naiImageEnhance.open(source, previewSrc ?? progress.lastOutputImage, "face_detail");
+  }
+
   /** What the Refine button does here: NovelAI's Enhance, or the local upscale
    *  chain. Naming it after the operation keeps the paid pass from looking like
    *  the free one. */
   const refineLabel = $derived(
-    naiImageEnhanceAvailable() ? locale.t("novelai.enhance.action") : locale.t("preview.upscale")
+    naiImageEnhanceAvailable()
+      ? locale.t("novelai.enhance.action")
+      : naiPostProcessModalAvailable()
+        ? locale.t("novelai.enhance.tab_local_refine")
+        : locale.t("preview.upscale")
   );
 
   function getSavedImageForUrl(url: string | null) {
@@ -737,6 +756,15 @@
               <path fill-rule="evenodd" d="M3 4a1 1 0 011-1h4a1 1 0 010 2H6.414l2.293 2.293a1 1 0 01-1.414 1.414L5 6.414V8a1 1 0 01-2 0V4zm9 1a1 1 0 110-2h4a1 1 0 011 1v4a1 1 0 11-2 0V6.414l-2.293 2.293a1 1 0 11-1.414-1.414L13.586 5H12zm-9 7a1 1 0 112 0v1.586l2.293-2.293a1 1 0 011.414 1.414L6.414 15H8a1 1 0 110 2H4a1 1 0 01-1-1v-4zm13 3a1 1 0 01-1 1h-4a1 1 0 110-2h1.586l-2.293-2.293a1 1 0 011.414-1.414L15 13.586V12a1 1 0 112 0v4z" clip-rule="evenodd"/>
             </svg>
             {refineLabel}
+          </button>
+        {/if}
+        {#if naiPostProcessModalAvailable()}
+          <button
+            onclick={detailFacesPreview}
+            class="flex items-center gap-1.5 bg-neutral-700 hover:bg-neutral-600 text-white text-xs font-medium px-2.5 py-1.5 rounded-lg shadow-lg transition-colors"
+            title={locale.t('novelai.enhance.tab_face_detail')}
+          >
+            {locale.t('novelai.enhance.tab_face_detail')}
           </button>
         {/if}
         <button

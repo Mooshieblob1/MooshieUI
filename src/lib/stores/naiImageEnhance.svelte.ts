@@ -48,7 +48,12 @@ export type { EnhanceScaleChoice } from "../utils/novelaiEnhance.js";
  * splitting them would mean paying for that read again on every switch, plus
  * three copies of the cost quote that has to agree with it.
  */
-export type NaiImageAction = "enhance" | "upscale" | "variations";
+export type NaiImageAction =
+  | "enhance"
+  | "upscale"
+  | "variations"
+  | "local_refine"
+  | "face_detail";
 
 /**
  * How much bigger a button has to be than the one before it to be offered.
@@ -59,6 +64,18 @@ export type NaiImageAction = "enhance" | "upscale" | "variations";
  * loses both 1.5x and Max this way and is offered 1x alone.
  */
 const MIN_MEANINGFUL_MAX_SCALE = 1.05;
+
+export function naiLocalRefineNeedsCheckpoint(): boolean {
+  const method = generation.upscaleMethod;
+  if (method === "seedvr2") return false;
+  if (
+    (method === "model" || method === "algorithmic") &&
+    generation.upscaleDenoise <= 0.001
+  ) {
+    return false;
+  }
+  return true;
+}
 
 class NaiImageEnhanceStore {
   /** The image to enhance. Non-null exactly while the modal is open. */
@@ -215,8 +232,20 @@ class NaiImageEnhanceStore {
       this.imageBase64 === null
     )
       return false;
-    // The only action with a limit of its own. The other two work on anything
-    // that decoded.
+    if (this.action === "local_refine") {
+      return (
+        !naiLocalRefineNeedsCheckpoint() ||
+        Boolean(generation.novelaiSettings.local_checkpoint)
+      );
+    }
+    if (this.action === "face_detail") {
+      const face = generation.novelaiSettings.face_detail;
+      if (face.detailer_engine === "local") {
+        return Boolean(generation.novelaiSettings.local_checkpoint);
+      }
+      return novelai.apiKeyConfigured;
+    }
+    if (!novelai.apiKeyConfigured) return false;
     if (this.action === "upscale") return this.upscaleAvailable;
     return true;
   }
@@ -312,4 +341,12 @@ export const naiImageEnhance = new NaiImageEnhanceStore();
  */
 export function naiImageEnhanceAvailable(): boolean {
   return generation.isNovelAi && novelai.apiKeyConfigured;
+}
+
+/**
+ * Whether any post-process tab (including Local Refine / Local Face Detail)
+ * can be opened on an existing image in NovelAI mode.
+ */
+export function naiPostProcessModalAvailable(): boolean {
+  return generation.isNovelAi;
 }

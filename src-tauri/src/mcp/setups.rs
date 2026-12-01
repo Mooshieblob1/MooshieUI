@@ -157,6 +157,7 @@ pub fn snapshot(params: &GenerationParams) -> Option<GenerationParams> {
         nai.local_positive_prompt = None;
         nai.local_negative_prompt = None;
         nai.face_detail.custom_prompt.clear();
+        nai.face_detail.keep_character_reference = false;
         nai.multi_char_pr.enabled = false;
         nai.focused_inpainting = false;
         nai.outpaint_max_resolution = false;
@@ -923,12 +924,20 @@ mod tests {
         nai.focused_inpainting = true;
         nai.outpaint_max_resolution = true;
         nai.outpaint_upscale_2x = true;
+        nai.face_detail.keep_character_reference = true;
         p.novelai = Some(nai);
         let snap = snapshot(&p).expect("txt2img snapshot");
         let snapped_nai = snap.novelai.expect("novelai params");
         assert!(!snapped_nai.focused_inpainting);
         assert!(!snapped_nai.outpaint_max_resolution);
         assert!(!snapped_nai.outpaint_upscale_2x);
+        assert!(!snapped_nai.face_detail.keep_character_reference);
+
+        for action in ["face_detail", "local_refine"] {
+            let mut action_run = p.clone();
+            action_run.novelai.as_mut().unwrap().action = action.into();
+            assert!(snapshot(&action_run).is_none());
+        }
     }
 
     #[test]
