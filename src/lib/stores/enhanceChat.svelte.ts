@@ -53,6 +53,7 @@ import type { NaiVariant } from "../utils/naiPrompt.js";
 import type { NaiCanonPriority } from "../utils/naiSavedCharacters.js";
 import type { NaiLanguage } from "../utils/naiLanguage.js";
 import type { PendingLearnedFact } from "../utils/characterMemory.js";
+import type { GenericiseCurrentPrompt, GenericiseSource } from "../utils/enhanceGenericise.js";
 
 /**
  * The Enhance chat: a conversation with the prompt assistant in a modal chat
@@ -304,6 +305,8 @@ export function currentEnhanceFlow(): EnhanceFlow {
 export interface GenericiseRequestOptions {
   explicitAnswerPrompt?: string | null;
   displayLabel?: string;
+  resolvedSource?: GenericiseSource;
+  currentSnapshot?: GenericiseCurrentPrompt;
 }
 
 /** What one request sent, kept so the answer can be asked for again. */
