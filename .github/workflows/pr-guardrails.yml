@@ -298,6 +298,11 @@ jobs:
           npx esbuild scripts/tests/taggerFormat.test.ts --bundle --platform=node --format=esm --outfile="$RUNNER_TEMP/taggerFormat.test.mjs" --log-level=warning
           node --test "$RUNNER_TEMP/taggerFormat.test.mjs"
 
+      - name: Generation error classification tests
+        run: |
+          npx esbuild scripts/tests/generationErrors.test.ts --bundle --platform=node --format=esm --outfile="$RUNNER_TEMP/generationErrors.test.mjs" --log-level=warning
+          node --test "$RUNNER_TEMP/generationErrors.test.mjs"
+
       - name: Release artifact checks
         run: python3 -m unittest discover -s scripts -p test_release_artifacts.py
 

@@ -1,5 +1,6 @@
 import { triggerSync } from "../utils/syncTrigger.js";
 import { userScopedKey } from "../utils/ipc.js";
+import { serverPrefsAvailable } from "../utils/serverPrefs.js";
 import { MODEL_FAMILY_LABELS, familyUsesTagPrompts, modelFamilyLabel } from "../utils/modelFamily.js";
 import { registeredFamilies } from "../utils/architectures.js";
 import {
@@ -285,6 +286,7 @@ class SavedCharactersStore {
    * so one deleted stays deleted. Saved and synced with the cards.
    */
   private seenSamples: string[] = [];
+  private quotaWarned = false;
 
   constructor() {
     this.loadSettings();
@@ -1057,15 +1059,67 @@ class SavedCharactersStore {
     if (this.addSamples()) this.saveSettings();
   }
 
-  saveSettings(): void {
+  private writeLocalCache(): void {
+    const key = userScopedKey(STORAGE_KEY);
     try {
       localStorage.setItem(
-        userScopedKey(STORAGE_KEY),
+        key,
         JSON.stringify({ characters: this.characters, samples: this.seenSamples }),
       );
+      this.quotaWarned = false;
     } catch (e) {
-      console.error("Failed to save saved characters:", e);
+      const isQuota =
+        (typeof DOMException !== "undefined" &&
+          e instanceof DOMException &&
+          (e.name === "QuotaExceededError" ||
+            e.name === "NS_ERROR_DOM_QUOTA_REACHED" ||
+            e.code === 22)) ||
+        (e as { name?: string } | null)?.name === "QuotaExceededError";
+      if (!isQuota) {
+        console.error("Failed to save saved characters:", e);
+        return;
+      }
+      if (serverPrefsAvailable) {
+        try {
+          localStorage.removeItem(key);
+        } catch {
+          /* ignore */
+        }
+        if (!this.quotaWarned) {
+          this.quotaWarned = true;
+          console.warn(
+            "Saved characters cache exceeded browser localStorage quota; keeping full data in user prefs.",
+          );
+        }
+        return;
+      }
+      const slim = this.characters.map((c) => ({
+        ...c,
+        reference: null,
+        preciseReferences: undefined,
+      }));
+      try {
+        localStorage.setItem(
+          key,
+          JSON.stringify({ characters: slim, samples: this.seenSamples }),
+        );
+        if (!this.quotaWarned) {
+          this.quotaWarned = true;
+          console.warn(
+            "Saved characters exceeded localStorage quota; stored slim cache without inline references.",
+          );
+        }
+      } catch (slimErr) {
+        if (!this.quotaWarned) {
+          this.quotaWarned = true;
+          console.warn("Saved characters exceeded localStorage quota:", slimErr);
+        }
+      }
     }
+  }
+
+  saveSettings(): void {
+    this.writeLocalCache();
     triggerSync();
   }
 
@@ -1080,10 +1134,7 @@ class SavedCharactersStore {
       // A copy saved before samples existed gets them now, once.
       this.seenSamples = sanitizeSeen(data.samples);
       this.addSamples();
-      localStorage.setItem(
-        userScopedKey(STORAGE_KEY),
-        JSON.stringify({ characters: this.characters, samples: this.seenSamples }),
-      );
+      this.writeLocalCache();
     } catch (e) {
       console.error("Failed to apply server prefs (characters):", e);
     }
