@@ -3638,22 +3638,18 @@ async fn dispatch_command(
             {
                 // Skipped for a remote ComfyUI or remote worker, whose LoRAs live on that server.
                 let config = state.config.read().await;
+                let active_loras = if params.mode == "video" {
+                    &params.video_loras
+                } else {
+                    &params.loras
+                };
                 crate::commands::api::validate_generation_loras_for_worker(
                     &config,
                     &state.gpu_manager,
                     preferred_worker,
-                    &params.loras,
+                    active_loras,
                 )
                 .map_err(|e| e.to_string())?;
-                if params.mode == "video" {
-                    crate::commands::api::validate_generation_loras_for_worker(
-                        &config,
-                        &state.gpu_manager,
-                        preferred_worker,
-                        &params.video_loras,
-                    )
-                    .map_err(|e| e.to_string())?;
-                }
             }
             // The MCP server acts as the owner, so only the owner's runs
             // become setups it can reuse.

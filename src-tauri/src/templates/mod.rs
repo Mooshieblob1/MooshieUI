@@ -33,7 +33,8 @@ use crate::comfyui::types::{BaseSources, GenerationParams, PromptSegment, StageC
 /// CLIP, or VAE (SeedVR2 self-contained restoration or pure pixel upscale with
 /// `upscale_denoise <= 0.001`).
 pub fn is_checkpoint_free_refine(params: &GenerationParams) -> bool {
-    params.refine_only
+    params.mode != "video"
+        && params.refine_only
         && params.upscale_enabled
         && !params.facefix_enabled
         && params.detail_segments.is_empty()
