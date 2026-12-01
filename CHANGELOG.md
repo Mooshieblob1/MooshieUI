@@ -1,5 +1,20 @@
 # Changelog
 
+## What's New in v2.4.19
+
+### Remote & On-Demand GPU Workers
+- **Remote and on-demand ComfyUI workers**: added **Add Remote** under **Settings > GPU** so a local AutoLaunch install can register an external ComfyUI URL or lazy-wake proxy alongside local GPUs, with inline **Remote URL** validation, **On-demand** mode (default on for remote workers so automatic local jobs never wake paid or sleeping cloud GPUs), a live **Test** button (`/system_stats`), and remote VRAM/status cards in GPU Status.
+- **Target GPU selector and remote parity**: added a compact **Target GPU** selector (`Auto (Local)` default, shown only when a remote or on-demand worker is enabled) that switches model, sampler, embedding, and node listings to the chosen worker, routes image/mask uploads and history/output/queue/interrupt calls to the owning worker, skips local disk model/LoRA validation and local auto-downloads for remote targets, and fails explicitly rather than silently falling back to a local GPU when an explicitly targeted worker is offline.
+
+### Prompt Assistant & Easy AI Setup
+- **3-path Easy AI Setup wizard**: replaced the local-only first-run assistant prompt with **Easy AI Setup** (**Set up Prompt Assistant**), offering three paths: **Use an AI subscription you already pay for** (ChatGPT, **SuperGrok (xAI)**, or **Google AI**), **Easy Cloud AI (OpenRouter)** with one-click **Sign in with OpenRouter** (or **Paste an API key instead**), and **Run privately on my PC (Local)**.
+- **Curated OpenRouter presets and 402/429 recovery**: added live OpenRouter account/credit status readouts, three curated **Model preset** cards (**Free Starter**, **Everyday / Best Value**, and **Best Quality**) synced with a 24-hour cache and built-in fallback, collapsible **Advanced / Custom model** controls, and inline HTTP 402/429 recovery buttons (**Add credits**, **Switch preset**, **Switch to Local model**) across AI Settings, Enhance, Describe Image, and Comic Runner.
+
+### Fixes
+- **Enhance V5 saved-character roster priority**: prioritized saved characters explicitly referenced in the request when assembling the NovelAI V5 Enhance character roster so named cast members are not crowded out by unrelated cards.
+
+---
+
 ## What's New in v2.4.18
 
 ### NovelAI Face Detailer
