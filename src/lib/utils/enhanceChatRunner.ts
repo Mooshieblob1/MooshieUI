@@ -65,7 +65,7 @@ import { withOppositeOutfitUc } from "./naiOutfits.js";
 import { parseNaiResponse, serializeNaiFields } from "./naiParse.js";
 import type { NaiExistingPrompt } from "./naiPrompt.js";
 import { NAI_UC_HEAVY, naiV5Variant } from "./novelaiModels.js";
-import { naiSavedCharacterDirective } from "./naiSavedCharacters.js";
+import { naiSavedCharacterDirective, selectNaiSavedCharacters } from "./naiSavedCharacters.js";
 
 /**
  * Whether a message can go out: text, an image, or (general and H3) a
@@ -720,7 +720,9 @@ async function runNai(request: ChatRequest, signal: AbortSignal, tabId: string |
   // Rated here as well as in the store, because only this side has the saved
   // characters themselves: an explicit request leaves out the ones drawn as
   // minors, and refuses when it names one.
-  const earlierNaiTurns = enhancerSessions.turns("nai", tabId ?? undefined).map((t) => t.user);
+  const earlierNaiSessions = enhancerSessions.turns("nai", tabId ?? undefined);
+  const earlierNaiTurns = earlierNaiSessions.map((t) => t.user);
+  const earlierNaiAssistantTurns = earlierNaiSessions.map((t) => t.assistant);
   const texts = naiRequestTexts(text, existing, earlierNaiTurns);
   const livePrompt =
     !existing && hasLivePromptContent("nai", snap) && safePassiveLivePrompt(texts, [snap.base, ...snap.characters])
@@ -731,6 +733,25 @@ async function runNai(request: ChatRequest, signal: AbortSignal, tabId: string |
     savedCharacters.currentCharacters.map((c) => ({ ...c, notes: notes.get(c.id) ?? "" })),
     rateRequest(texts),
     texts,
+  );
+  const activeCharacterIds = generation.novelaiSettings.director_references
+    .filter((ref) => ref.enabled !== false && ref.source_character_id)
+    .map((ref) => ref.source_character_id as string);
+  const selectedRoster = selectNaiSavedCharacters(
+    roster.map((c) => ({
+      ...c,
+      variantOf: c.parentId ? savedCharacters.characters.find((p) => p.id === c.parentId)?.name : undefined,
+    })),
+    {
+      currentText: text,
+      earlierUserTexts: earlierNaiTurns,
+      contextTexts: [
+        ...(existing ? [existing.base, ...existing.characters] : []),
+        ...(livePrompt ? [livePrompt.base, ...livePrompt.characters] : []),
+        ...earlierNaiAssistantTurns,
+      ],
+      activeCharacterIds,
+    },
   );
   const recipeMatchTexts = naiRequestTexts(
     text,
@@ -758,10 +779,7 @@ async function runNai(request: ChatRequest, signal: AbortSignal, tabId: string |
       recipes: renderUserRecipesDirective(activeRecipes, "nai") || undefined,
       // NovelAI mode, so these are the characters saved under NovelAI.
       savedCharacters: naiSavedCharacterDirective(
-        roster.map((c) => ({
-          ...c,
-          variantOf: c.parentId ? savedCharacters.characters.find((p) => p.id === c.parentId)?.name : undefined,
-        })),
+        selectedRoster,
         enhanceChat.canonPriority,
       ),
     },
@@ -799,7 +817,7 @@ async function runNai(request: ChatRequest, signal: AbortSignal, tabId: string |
     });
   }
   const learned = parseLearnedLines(parsed.memory);
-  const sentIds = new Set(roster.filter((c) => c.notes).map((c) => c.id));
+  const sentIds = new Set(selectedRoster.filter((c) => c.notes).map((c) => c.id));
   file("nai", request, result.sessionUser, result.reply, prompt, {
     variant,
     language,
