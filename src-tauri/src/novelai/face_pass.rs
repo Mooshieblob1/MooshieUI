@@ -9,10 +9,12 @@
 //! `comfyui/mooshie_nodes.py`. The two must agree, because the panel's sliders
 //! drive both engines and a user switching between them expects the same crop.
 
+use std::collections::{HashMap, HashSet};
+
 use image::RgbaImage;
 
 use crate::novelai::params::{NovelAiCharacter, NovelAiFaceDetail};
-use crate::templates::face_detect::FaceBox;
+use crate::templates::face_detect::{DetectedRegion, FaceBox};
 
 /// The Opus free window's pixel ceiling.
 ///
@@ -30,19 +32,51 @@ pub const FREE_STEPS: u32 = 28;
 /// NovelAI's dimension grid.
 const DIMENSION_STEP: u32 = 64;
 
-/// Framing that is always appended and never derived.
+/// Framing that is always appended and never derived for face detectors.
 ///
 /// The point of the whole prompt exercise is that a face crop must not be
 /// conditioned on full-body composition, so the one thing the prompt is
 /// allowed to assert unconditionally is that it *is* a face crop.
 pub const FRAMING_ANCHOR: &[&str] = &["portrait", "close-up", "face focus"];
 
+/// Pick the trailing framing anchor from the selected detector weight name so
+/// hand/eye/person detectors are not told to paint faces over non-face crops.
+pub fn framing_anchor_for_detector(detector_model: &str) -> &'static [&'static str] {
+    let lower = detector_model.to_ascii_lowercase();
+    if lower.contains("hand") {
+        &["detailed hands", "fingers", "close-up"]
+    } else if lower.contains("eye") {
+        &["detailed eyes", "close-up", "eye focus"]
+    } else if lower.contains("person") || lower.contains("body") {
+        &["detailed", "high quality"]
+    } else {
+        FRAMING_ANCHOR
+    }
+}
+
+/// True when an unpadded detection already fills at least `max_face_ratio` of
+/// the image's short side and repainting at `<= 1024` px would blur detail.
+pub fn should_skip_large_face(
+    face: &FaceBox,
+    image_w: u32,
+    image_h: u32,
+    max_face_ratio: f64,
+) -> bool {
+    if max_face_ratio <= 0.0 || !max_face_ratio.is_finite() {
+        return false;
+    }
+    let short_side = image_w.min(image_h);
+    if short_side == 0 {
+        return false;
+    }
+    let face_long = face.width().max(face.height()).max(0) as f64;
+    face_long / f64::from(short_side) >= max_face_ratio
+}
+
 /// Tagger output that describes a defect rather than the face.
 ///
 /// The crop is being re-rendered because it looks wrong, so any tag the tagger
-/// reads off that wrongness would ask NovelAI to reproduce it. Rating and
-/// copyright tags are dropped by the caller for the same reason: neither says
-/// anything about a face, and a series name pulls style.
+/// reads off that wrongness would ask NovelAI to reproduce it.
 const DEFECT_TAGS: &[&str] = &[
     "blurry",
     "blurry_background",
@@ -52,18 +86,64 @@ const DEFECT_TAGS: &[&str] = &[
     "jpeg_artifacts",
     "bad_anatomy",
     "bad_hands",
-    "3d",
-    "realistic",
-    "photorealistic",
-    "monochrome",
-    "greyscale",
-    "sketch",
     "artist_name",
     "watermark",
     "signature",
     "web_address",
     "censored",
     "mosaic_censoring",
+];
+
+/// Style tags that the tagger often hallucinates on weak/pale face crops; dropped
+/// unless the user's own prompt explicitly asks for that medium or style.
+const CONDITIONAL_STYLE_TAGS: &[&str] = &[
+    "3d",
+    "realistic",
+    "photorealistic",
+    "monochrome",
+    "greyscale",
+    "grayscale",
+    "sketch",
+];
+
+/// Medium, style, and lighting descriptors from the main prompt worth carrying
+/// onto every face crop so the repainted face keeps the image's look.
+const STYLE_MEDIUM_TAGS: &[&str] = &[
+    "monochrome",
+    "greyscale",
+    "grayscale",
+    "sketch",
+    "watercolor",
+    "watercolor_(medium)",
+    "oil_painting_(medium)",
+    "traditional_media",
+    "cel_shading",
+    "retro_artstyle",
+    "1980s_(style)",
+    "1990s_(style)",
+    "pixel_art",
+    "lineart",
+    "chromatic_aberration",
+    "backlighting",
+    "dramatic_lighting",
+    "rim_lighting",
+    "chiaroscuro",
+    "flat_color",
+    "anime_coloring",
+    "painterly",
+    "sepia",
+    "3d",
+    "realistic",
+    "photorealistic",
+    "impressionism",
+    "gouache_(medium)",
+    "ink_(medium)",
+    "pencil_(medium)",
+    "marker_(medium)",
+    "pastel_(medium)",
+    "high_contrast",
+    "soft_lighting",
+    "neon_lights",
 ];
 
 /// Round down onto NovelAI's grid, never below one full step.
@@ -228,6 +308,66 @@ pub fn nearest_character<'a>(
         })
 }
 
+/// Match active characters onto detected face/region boxes (`region_idx -> char_idx`).
+///
+/// A single active character always claims every face even when `use_coords` is
+/// off ("AI's Choice"). Multi-character prompts use 1-to-1 Hungarian assignment
+/// against coordinates (`use_coords = true`) or cropped tagger cues + gender
+/// signals (`use_coords = false`).
+pub fn match_characters_to_faces(
+    characters: &[NovelAiCharacter],
+    use_coords: bool,
+    regions: &[DetectedRegion],
+    det_tags: &[Vec<String>],
+    image_w: u32,
+    image_h: u32,
+) -> HashMap<usize, usize> {
+    let mut out = HashMap::new();
+    if regions.is_empty() {
+        return out;
+    }
+    let active: Vec<(usize, &NovelAiCharacter)> = characters
+        .iter()
+        .enumerate()
+        .filter(|(_, c)| c.enabled && !c.prompt.trim().is_empty())
+        .collect();
+    if active.is_empty() {
+        return out;
+    }
+    if active.len() == 1 {
+        let char_idx = active[0].0;
+        for reg_idx in 0..regions.len() {
+            out.insert(reg_idx, char_idx);
+        }
+        return out;
+    }
+
+    let assigned = crate::novelai::char_pr_pass::assign_regions_to_characters(
+        &active, regions, det_tags, use_coords, image_w, image_h,
+    );
+    for (char_idx, reg_idx) in assigned {
+        out.insert(reg_idx, char_idx);
+    }
+    out
+}
+
+/// Merge a matched character's undesired content into the base negative prompt.
+pub fn merge_negative_prompts(base_neg: &str, char_neg: Option<&str>) -> String {
+    let Some(extra) = char_neg.map(str::trim).filter(|s| !s.is_empty()) else {
+        return base_neg.to_string();
+    };
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut out: Vec<String> = Vec::new();
+    for item in base_neg.split(',').chain(extra.split(',')) {
+        let trimmed = item.trim();
+        let key = canonical(trimmed);
+        if key.is_empty() || !seen.insert(key) {
+            continue;
+        }
+        out.push(trimmed.to_string());
+    }
+    out.join(", ")
+}
 /// Which sources actually fed the prompt. Logged, and asserted on in tests:
 /// the one outcome that must never happen is the base prompt reaching a face
 /// crop whole, which is the live hazard in the local `facefix` chain today.
@@ -253,36 +393,172 @@ fn canonical(tag: &str) -> String {
     tag.trim().to_lowercase().replace(' ', "_")
 }
 
-/// Pull `artist:` items back out of the prompt.
-///
-/// The tagger has an artist head but its recall is poor, and on NovelAI the
-/// artist tag is most of the style. Taking it from the prompt keeps the crop
-/// in the same style as the render it is being pasted into.
-fn artist_items(prompt: &str) -> Vec<String> {
+/// Strip outer ComfyUI `(tag:1.1)` / `[tag]` / `{tag}` and NovelAI
+/// `weight::tag::` wrappers while keeping qualifiers like `watercolor (medium)`
+/// intact.
+fn unwrap_prompt_item(raw: &str) -> &str {
+    let mut s = raw.trim();
+    loop {
+        let prev = s;
+        if s.ends_with("::") {
+            let body = &s[..s.len() - 2];
+            if let Some(pos) = body.find("::") {
+                let prefix = body[..pos].trim();
+                if prefix.is_empty() || prefix.parse::<f32>().is_ok() {
+                    s = body[pos + 2..].trim();
+                }
+            }
+        }
+        if s.len() >= 2 {
+            let bytes = s.as_bytes();
+            let pair = (bytes[0], bytes[s.len() - 1]);
+            if matches!(pair, (b'(', b')') | (b'[', b']') | (b'{', b'}')) {
+                let inner = s[1..s.len() - 1].trim();
+                if matches!(pair, (b'(', b')') | (b'[', b']')) {
+                    if let Some(idx) = inner.rfind(':') {
+                        if idx > 0 && inner[idx + 1..].trim().parse::<f32>().is_ok() {
+                            s = inner[..idx].trim_end();
+                            continue;
+                        }
+                    }
+                }
+                s = inner;
+                continue;
+            }
+        }
+        if s == prev {
+            break;
+        }
+    }
+    s
+}
+
+fn is_corpus_artist(token: &str) -> bool {
+    let c = crate::prompt_assistant::grounding::corpus();
+    let canon = crate::prompt_assistant::grounding::normalize(token);
+    if canon.is_empty() {
+        return false;
+    }
+    c.artists.contains(&canon)
+        || c.alias_to_canonical
+            .get(&canon)
+            .is_some_and(|resolved| c.artists.contains(resolved))
+}
+
+/// Pull explicit `artist:` tags, bare artist names from the Danbooru corpus,
+/// `@artist` / `by artist` forms, and style/medium/lighting descriptors back out
+/// of the prompt so crops retain the render's style without full-scene leakage.
+fn style_and_artist_items(prompt: &str) -> Vec<String> {
+    let c = crate::prompt_assistant::grounding::corpus();
     prompt
         .split(',')
         .map(str::trim)
+        .filter(|item| !item.is_empty())
         .filter(|item| {
-            item.trim_start_matches(['(', '[', '{'])
-                .to_lowercase()
-                .starts_with("artist:")
+            let clean = unwrap_prompt_item(item);
+            if clean.is_empty() {
+                return false;
+            }
+            let lower = clean.to_ascii_lowercase();
+            if lower.starts_with("artist:") {
+                return true;
+            }
+            if let Some(rest) = clean.strip_prefix('@') {
+                return is_corpus_artist(rest);
+            }
+            if let Some(rest) = lower.strip_prefix("by ") {
+                return is_corpus_artist(rest);
+            }
+            let canon = crate::prompt_assistant::grounding::normalize(clean);
+            if canon.is_empty() {
+                return false;
+            }
+            if STYLE_MEDIUM_TAGS.contains(&canon.as_str()) {
+                return true;
+            }
+            !c.tags.contains_key(&canon) && is_corpus_artist(clean)
         })
         .map(str::to_string)
         .collect()
 }
 
-/// Keep only tagger output that belongs on a face.
+/// Keep only tagger output that belongs on a face crop.
 ///
-/// A tagger run on a face crop structurally cannot emit `full body` or
-/// `cowboy shot`, which is the whole reason it is preferred to parsing the
-/// prompt. What it can emit is the damage it is being asked to repair, which
-/// is what [`DEFECT_TAGS`] removes.
-fn usable_tagger_tags(tags: &[String]) -> Vec<String> {
+/// [`DEFECT_TAGS`] strips repair targets (`blurry`, `lowres`, etc.), while
+/// [`CONDITIONAL_STYLE_TAGS`] strips medium/style hallucinations (`3d`,
+/// `monochrome`, `sketch`) unless the user's own prompt explicitly requests them.
+fn usable_tagger_tags(tags: &[String], base_prompt: &str) -> Vec<String> {
+    let prompt_canonicals: HashSet<String> = base_prompt
+        .split(',')
+        .map(|item| canonical(unwrap_prompt_item(item)))
+        .filter(|key| !key.is_empty())
+        .collect();
+
     tags.iter()
         .filter(|tag| !tag.trim().is_empty())
-        .filter(|tag| !DEFECT_TAGS.contains(&canonical(tag).as_str()))
+        .filter(|tag| {
+            let canon = canonical(tag);
+            if DEFECT_TAGS.contains(&canon.as_str()) {
+                return false;
+            }
+            if CONDITIONAL_STYLE_TAGS.contains(&canon.as_str()) {
+                return prompt_canonicals.contains(&canon);
+            }
+            true
+        })
         .map(|tag| tag.trim().replace('_', " "))
         .collect()
+}
+
+/// Build the prompt one crop is rendered with, choosing the trailing anchor from
+/// `detector_model`.
+pub fn build_face_prompt_for_detector(
+    detail: &NovelAiFaceDetail,
+    base_prompt: &str,
+    character_prompt: Option<&str>,
+    tagger_tags: &[String],
+    detector_model: &str,
+) -> (String, FacePromptTier) {
+    let mode = detail.prompt_mode.trim().to_lowercase();
+    let anchor = framing_anchor_for_detector(detector_model);
+
+    if mode == "custom" {
+        let custom = detail.custom_prompt.trim();
+        if !custom.is_empty() {
+            return (custom.to_string(), FacePromptTier::Custom);
+        }
+        // An empty custom prompt is a half-configured panel, not a request to
+        // fall back to the user's scene prompt.
+        return (join_unique(&[], &[], anchor), FacePromptTier::Generic);
+    }
+    if mode == "generic" {
+        return (join_unique(&[], &[], anchor), FacePromptTier::Generic);
+    }
+
+    // `auto`. Identity comes from the character box when the face maps to one,
+    // because that text describes one person rather than the whole scene.
+    let identity_source = character_prompt
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(base_prompt);
+    let identity = crate::prompt_assistant::grounding::extract_face_tags(identity_source);
+    let mut identity_items: Vec<String> = style_and_artist_items(base_prompt);
+    identity_items.extend(
+        identity
+            .split(',')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string),
+    );
+    let tagger_items = usable_tagger_tags(tagger_tags, base_prompt);
+
+    let tier = match (identity_items.is_empty(), tagger_items.is_empty()) {
+        (false, false) => FacePromptTier::Merged,
+        (true, false) => FacePromptTier::TaggerOnly,
+        (false, true) => FacePromptTier::IdentityOnly,
+        (true, true) => FacePromptTier::AnchorOnly,
+    };
+    (join_unique(&identity_items, &tagger_items, anchor), tier)
 }
 
 /// Build the prompt one face crop is rendered with.
@@ -297,59 +573,28 @@ pub fn build_face_prompt(
     character_prompt: Option<&str>,
     tagger_tags: &[String],
 ) -> (String, FacePromptTier) {
-    let mode = detail.prompt_mode.trim().to_lowercase();
-
-    if mode == "custom" {
-        let custom = detail.custom_prompt.trim();
-        if !custom.is_empty() {
-            return (custom.to_string(), FacePromptTier::Custom);
-        }
-        // An empty custom prompt is a half-configured panel, not a request to
-        // fall back to the user's scene prompt.
-        return (join_unique(&[], &[]), FacePromptTier::Generic);
-    }
-    if mode == "generic" {
-        return (join_unique(&[], &[]), FacePromptTier::Generic);
-    }
-
-    // `auto`. Identity comes from the character box when the face maps to one,
-    // because that text describes one person rather than the whole scene.
-    let identity_source = character_prompt
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or(base_prompt);
-    let identity = crate::prompt_assistant::grounding::extract_face_tags(identity_source);
-    let mut identity_items: Vec<String> = artist_items(base_prompt);
-    identity_items.extend(
-        identity
-            .split(',')
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_string),
-    );
-    let tagger_items = usable_tagger_tags(tagger_tags);
-
-    let tier = match (identity_items.is_empty(), tagger_items.is_empty()) {
-        (false, false) => FacePromptTier::Merged,
-        (true, false) => FacePromptTier::TaggerOnly,
-        (false, true) => FacePromptTier::IdentityOnly,
-        (true, true) => FacePromptTier::AnchorOnly,
-    };
-    (join_unique(&identity_items, &tagger_items), tier)
+    build_face_prompt_for_detector(
+        detail,
+        base_prompt,
+        character_prompt,
+        tagger_tags,
+        &detail.detector_model,
+    )
 }
 
 /// Join identity, tagger and anchor into one prompt, first occurrence winning.
 ///
 /// Order is deliberate: identity first because NovelAI weights early tokens
 /// more heavily, the anchor last because it only has to be present.
-fn join_unique(identity: &[String], tagger: &[String]) -> String {
-    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+fn join_unique(identity: &[String], tagger: &[String], anchor: &[&str]) -> String {
+    let mut seen: HashSet<String> = HashSet::new();
     let mut out: Vec<String> = Vec::new();
-    let anchor = FRAMING_ANCHOR
+    for item in identity
         .iter()
-        .map(|s| s.to_string())
-        .collect::<Vec<_>>();
-    for item in identity.iter().chain(tagger.iter()).chain(anchor.iter()) {
+        .map(String::as_str)
+        .chain(tagger.iter().map(String::as_str))
+        .chain(anchor.iter().copied())
+    {
         let key = canonical(item);
         if key.is_empty() || !seen.insert(key) {
             continue;
@@ -359,49 +604,61 @@ fn join_unique(identity: &[String], tagger: &[String]) -> String {
     out.join(", ")
 }
 
-/// How wide the feather ramp is for a crop of this size.
+/// How wide the feather ramp is for an unmasked square crop.
 ///
 /// The floor of a sixth of the short side is what hides NovelAI's slight
 /// colour shift at low strength: a 20 px feather on a 1024 px crop is a hard
-/// edge by comparison. Ported from the Python node, which applies the same
-/// floor at its call site.
+/// edge by comparison.
 pub fn feather_extent(w: u32, h: u32, feather: u32) -> u32 {
     let requested = feather.max(w.min(h) / 6);
     requested.min(w.min(h) / 3)
 }
 
+/// Feather extent when a segmentation mask already isolates the silhouette.
+pub fn feather_extent_masked(w: u32, h: u32, feather: u32) -> u32 {
+    feather.max(12).min(w.min(h) / 3)
+}
+
 /// One axis of the separable blend mask: 1.0 in the middle, a raised cosine
-/// falling to 0 at both ends.
-fn ramp_vector(len: u32, feather: u32) -> Vec<f32> {
-    let len = len as usize;
-    let mut v = vec![1.0f32; len];
-    let f = (feather as usize).min(len / 2);
-    if f == 0 {
+/// falling to 0 at interior edges while preserving canvas-boundary edges at 1.0.
+fn boundary_ramp(len: u32, feather: u32, fade_start: bool, fade_end: bool) -> Vec<f32> {
+    let len_usize = len as usize;
+    let mut v = vec![1.0f32; len_usize];
+    let f = (feather as usize).min(len_usize / 2);
+    if f == 0 || (!fade_start && !fade_end) {
         return v;
     }
     for i in 0..f {
-        // `linspace(0, pi, f)` in the Python node: both endpoints included, so
-        // the outermost pixel is fully transparent.
+        // `linspace(0, pi, f)`: both endpoints included so interior boundaries reach 0.0.
         let t = if f == 1 {
             0.0
         } else {
             std::f32::consts::PI * i as f32 / (f - 1) as f32
         };
         let value = 0.5 * (1.0 - t.cos());
-        v[i] = value;
-        v[len - 1 - i] = value;
+        if fade_start {
+            v[i] = value;
+        }
+        if fade_end {
+            v[len_usize - 1 - i] = v[len_usize - 1 - i].min(value);
+        }
     }
     v
 }
 
-/// Paste a rendered face back over its source rectangle.
-///
-/// `patch` must already be the crop's pixel size. The blend is done in pixel
-/// space rather than with a NovelAI mask on purpose: NovelAI's masks are hard
-/// and effectively latent-resolution, and infill would switch the request to
-/// the model's inpainting variant, which on some V5 models is a different
-/// model entirely.
-pub fn composite_face(base: &mut RgbaImage, patch: &RgbaImage, plan: &CropPlan, feather: u32) {
+#[cfg(test)]
+fn ramp_vector(len: u32, feather: u32) -> Vec<f32> {
+    boundary_ramp(len, feather, true, true)
+}
+
+/// Match repainted crop RGB exposure and colour tone to the base image over the
+/// transition ring so low-strength seams blend without haloing.
+pub fn match_crop_color(
+    base: &RgbaImage,
+    patch: &mut RgbaImage,
+    plan: &CropPlan,
+    mask_alpha: Option<&[f32]>,
+) {
     let w = plan
         .w
         .min(patch.width())
@@ -414,17 +671,155 @@ pub fn composite_face(base: &mut RgbaImage, patch: &RgbaImage, plan: &CropPlan, 
         return;
     }
 
-    let extent = feather_extent(w, h, feather);
-    let vertical = ramp_vector(h, extent);
-    let horizontal = ramp_vector(w, extent);
+    let mut samples_b: [Vec<f64>; 3] = [Vec::new(), Vec::new(), Vec::new()];
+    let mut samples_p: [Vec<f64>; 3] = [Vec::new(), Vec::new(), Vec::new()];
+
+    if let Some(mask) = mask_alpha {
+        for y in 0..h {
+            let row_offset = (y as usize) * (plan.w as usize);
+            for x in 0..w {
+                let a = mask.get(row_offset + x as usize).copied().unwrap_or(0.0);
+                if (0.05..=0.6).contains(&a) {
+                    let bpx = base.get_pixel(plan.x + x, plan.y + y).0;
+                    let ppx = patch.get_pixel(x, y).0;
+                    for c in 0..3 {
+                        samples_b[c].push(f64::from(bpx[c]));
+                        samples_p[c].push(f64::from(ppx[c]));
+                    }
+                }
+            }
+        }
+    }
+
+    if samples_b[0].len() < 16 {
+        for c in 0..3 {
+            samples_b[c].clear();
+            samples_p[c].clear();
+        }
+        let bx = (w / 7).max(2).min(w / 2);
+        let by = (h / 7).max(2).min(h / 2);
+        for y in 0..h {
+            for x in 0..w {
+                if x < bx || x >= w - bx || y < by || y >= h - by {
+                    let bpx = base.get_pixel(plan.x + x, plan.y + y).0;
+                    let ppx = patch.get_pixel(x, y).0;
+                    for c in 0..3 {
+                        samples_b[c].push(f64::from(bpx[c]));
+                        samples_p[c].push(f64::from(ppx[c]));
+                    }
+                }
+            }
+        }
+    }
+
+    let n = samples_b[0].len();
+    if n < 4 {
+        return;
+    }
+
+    let mut gains = [1.0f64; 3];
+    let mut biases = [0.0f64; 3];
+    for c in 0..3 {
+        let nf = n as f64;
+        let mean_b = samples_b[c].iter().sum::<f64>() / nf;
+        let mean_p = samples_p[c].iter().sum::<f64>() / nf;
+        let var_b = samples_b[c]
+            .iter()
+            .map(|&v| {
+                let d = v - mean_b;
+                d * d
+            })
+            .sum::<f64>()
+            / nf;
+        let var_p = samples_p[c]
+            .iter()
+            .map(|&v| {
+                let d = v - mean_p;
+                d * d
+            })
+            .sum::<f64>()
+            / nf;
+        let std_b = var_b.sqrt();
+        let std_p = var_p.sqrt();
+        let gain = if std_p > 1.0 {
+            (std_b / std_p).clamp(0.8, 1.25)
+        } else {
+            1.0
+        };
+        let bias = (mean_b - gain * mean_p).clamp(-24.0, 24.0);
+        gains[c] = gain;
+        biases[c] = bias;
+    }
 
     for y in 0..h {
         for x in 0..w {
-            let alpha = vertical[y as usize] * horizontal[x as usize];
+            let px = patch.get_pixel_mut(x, y);
+            for c in 0..3 {
+                let adjusted = f64::from(px.0[c]) * gains[c] + biases[c];
+                px.0[c] = adjusted.round().clamp(0.0, 255.0) as u8;
+            }
+        }
+    }
+}
+
+/// Paste a rendered face back over its source rectangle, optionally masked by a
+/// segmentation alpha map and toned via transition-ring colour matching.
+pub fn composite_face_masked(
+    base: &mut RgbaImage,
+    patch: &RgbaImage,
+    plan: &CropPlan,
+    mask_alpha: Option<&[f32]>,
+    feather: u32,
+    color_match: bool,
+) {
+    let w = plan
+        .w
+        .min(patch.width())
+        .min(base.width().saturating_sub(plan.x));
+    let h = plan
+        .h
+        .min(patch.height())
+        .min(base.height().saturating_sub(plan.y));
+    if w == 0 || h == 0 {
+        return;
+    }
+
+    let mut adjusted_storage;
+    let src_patch = if color_match {
+        adjusted_storage = patch.clone();
+        match_crop_color(base, &mut adjusted_storage, plan, mask_alpha);
+        &adjusted_storage
+    } else {
+        patch
+    };
+
+    let extent = if mask_alpha.is_some() {
+        feather_extent_masked(w, h, feather)
+    } else {
+        feather_extent(w, h, feather)
+    };
+    let fade_left = plan.x > 0;
+    let fade_right = plan.x.saturating_add(w) < base.width();
+    let fade_top = plan.y > 0;
+    let fade_bottom = plan.y.saturating_add(h) < base.height();
+
+    let vertical = boundary_ramp(h, extent, fade_top, fade_bottom);
+    let horizontal = boundary_ramp(w, extent, fade_left, fade_right);
+
+    for y in 0..h {
+        let vy = vertical[y as usize];
+        let row_offset = (y as usize) * (plan.w as usize);
+        for x in 0..w {
+            let border_alpha = vy * horizontal[x as usize];
+            let mask = mask_alpha
+                .and_then(|m| m.get(row_offset + x as usize).copied())
+                .unwrap_or(1.0)
+                .clamp(0.0, 1.0);
+            let alpha = border_alpha * mask;
             if alpha <= 0.0 {
                 continue;
             }
-            let src = patch.get_pixel(x, y).0;
+            let src = src_patch.get_pixel(x, y).0;
             let dst = base.get_pixel_mut(plan.x + x, plan.y + y);
             for c in 0..3 {
                 let blended = f32::from(src[c]) * alpha + f32::from(dst.0[c]) * (1.0 - alpha);
@@ -432,6 +827,17 @@ pub fn composite_face(base: &mut RgbaImage, patch: &RgbaImage, plan: &CropPlan, 
             }
         }
     }
+}
+
+/// Paste a rendered face back over its source rectangle.
+///
+/// `patch` must already be the crop's pixel size. The blend is done in pixel
+/// space rather than with a NovelAI mask on purpose: NovelAI's masks are hard
+/// and effectively latent-resolution, and infill would switch the request to
+/// the model's inpainting variant, which on some V5 models is a different
+/// model entirely.
+pub fn composite_face(base: &mut RgbaImage, patch: &RgbaImage, plan: &CropPlan, feather: u32) {
+    composite_face_masked(base, patch, plan, None, feather, false);
 }
 
 #[cfg(test)]
@@ -722,5 +1128,167 @@ mod tests {
         };
         // Would run 60 px past the edge; must clip rather than panic.
         composite_face(&mut base, &patch, &plan, 10);
+    }
+
+    #[test]
+    fn bare_artist_and_style_tags_are_preserved_without_scene_leakage() {
+        let (prompt, tier) = build_face_prompt(
+            &detail("auto"),
+            "1.2::watercolor (medium)::, @wlop, dramatic lighting, 1girl, blue hair, city street, standing",
+            None,
+            &["smile".into()],
+        );
+        assert_eq!(tier, FacePromptTier::Merged);
+        assert!(
+            prompt.contains("watercolor (medium)"),
+            "style lost: {prompt}"
+        );
+        assert!(
+            prompt.contains("dramatic lighting"),
+            "lighting lost: {prompt}"
+        );
+        assert!(prompt.contains("1girl"), "identity lost: {prompt}");
+        assert!(prompt.contains("blue hair"), "identity lost: {prompt}");
+        assert!(!prompt.contains("city street"), "scene leaked: {prompt}");
+        assert!(!prompt.contains("standing"), "pose leaked: {prompt}");
+    }
+
+    #[test]
+    fn conditional_style_tags_are_suppressed_unless_prompt_asks_for_them() {
+        let (clean, _) = build_face_prompt(
+            &detail("auto"),
+            "1girl, red eyes",
+            None,
+            &["monochrome".into(), "3d".into(), "smile".into()],
+        );
+        assert!(
+            !clean.contains("monochrome"),
+            "hallucinated style kept: {clean}"
+        );
+        assert!(!clean.contains("3d"), "hallucinated style kept: {clean}");
+        assert!(clean.contains("smile"), "face tag dropped: {clean}");
+
+        let (explicit, _) = build_face_prompt(
+            &detail("auto"),
+            "monochrome, 1girl, red eyes",
+            None,
+            &["monochrome".into(), "3d".into(), "smile".into()],
+        );
+        assert!(
+            explicit.contains("monochrome"),
+            "explicit style dropped: {explicit}"
+        );
+        assert!(!explicit.contains("3d"), "unasked style leaked: {explicit}");
+    }
+
+    #[test]
+    fn detector_aware_anchors_adapt_for_hands_eyes_and_person() {
+        let (hand_p, _) =
+            build_face_prompt_for_detector(&detail("generic"), "", None, &[], "hand_yolov8s.pt");
+        assert_eq!(hand_p, "detailed hands, fingers, close-up");
+
+        let (eye_p, _) =
+            build_face_prompt_for_detector(&detail("generic"), "", None, &[], "eye_mesh_v2.pt");
+        assert_eq!(eye_p, "detailed eyes, close-up, eye focus");
+
+        let (person_p, _) = build_face_prompt_for_detector(
+            &detail("generic"),
+            "",
+            None,
+            &[],
+            "person_yolov8m-seg.pt",
+        );
+        assert_eq!(person_p, "detailed, high quality");
+    }
+
+    #[test]
+    fn large_faces_respect_max_face_ratio() {
+        let big = face(100, 100, 800, 800); // 700px on 1000x1000 = 0.7
+        assert!(!should_skip_large_face(&big, 1000, 1000, 0.0));
+        assert!(should_skip_large_face(&big, 1000, 1000, 0.65));
+        assert!(!should_skip_large_face(&big, 1000, 1000, 0.8));
+    }
+
+    #[test]
+    fn match_characters_to_faces_assigns_single_and_disambiguates_multi() {
+        let regions = vec![
+            DetectedRegion {
+                bbox: face(100, 100, 300, 300),
+                mask_png: None,
+            },
+            DetectedRegion {
+                bbox: face(700, 100, 900, 300),
+                mask_png: None,
+            },
+        ];
+        // Single active character claims every face even with `use_coords = false`.
+        let one_char = vec![NovelAiCharacter {
+            prompt: "1girl, blue hair".into(),
+            enabled: true,
+            ..Default::default()
+        }];
+        let single_map = match_characters_to_faces(&one_char, false, &regions, &[], 1000, 1000);
+        assert_eq!(single_map.get(&0), Some(&0));
+        assert_eq!(single_map.get(&1), Some(&0));
+
+        // Two characters without `use_coords`: tagger cues match boy vs girl.
+        let two_chars = vec![
+            NovelAiCharacter {
+                prompt: "1boy, blonde hair".into(),
+                enabled: true,
+                ..Default::default()
+            },
+            NovelAiCharacter {
+                prompt: "1girl, black hair".into(),
+                enabled: true,
+                ..Default::default()
+            },
+        ];
+        let det_tags = vec![
+            vec!["1girl".into(), "black_hair".into()],
+            vec!["1boy".into(), "blonde_hair".into()],
+        ];
+        let multi_map =
+            match_characters_to_faces(&two_chars, false, &regions, &det_tags, 1000, 1000);
+        assert_eq!(multi_map.get(&0), Some(&1));
+        assert_eq!(multi_map.get(&1), Some(&0));
+    }
+
+    #[test]
+    fn merge_negative_prompts_deduplicates_preserving_order() {
+        let merged = merge_negative_prompts(
+            "lowres, blurry, bad eyes",
+            Some("bad_eyes, monochrome, ugly"),
+        );
+        assert_eq!(merged, "lowres, blurry, bad eyes, monochrome, ugly");
+        assert_eq!(merge_negative_prompts("lowres", None), "lowres");
+    }
+
+    #[test]
+    fn color_match_and_masked_composite_keep_canvas_edges_and_reduce_shift() {
+        let mut base = RgbaImage::from_pixel(100, 100, image::Rgba([100, 100, 100, 255]));
+        let mut patch = RgbaImage::from_pixel(40, 40, image::Rgba([140, 140, 140, 255]));
+        let plan = CropPlan {
+            x: 0,
+            y: 30,
+            w: 40,
+            h: 40,
+            req_w: 1024,
+            req_h: 1024,
+        };
+        match_crop_color(&base, &mut patch, &plan, None);
+        assert!(
+            patch.get_pixel(20, 20).0[0] < 130,
+            "expected downward shift, got {}",
+            patch.get_pixel(20, 20).0[0]
+        );
+
+        let bright_patch = RgbaImage::from_pixel(40, 40, image::Rgba([200, 200, 200, 255]));
+        let mask = vec![1.0f32; 40 * 40];
+        composite_face_masked(&mut base, &bright_patch, &plan, Some(&mask), 10, false);
+        // `plan.x == 0` touches the left canvas border, so the border edge stays painted.
+        assert_eq!(base.get_pixel(0, 50).0[0], 200);
+        // Interior right edge (`x == 39`) is away from the canvas edge, so it fades to base.
+        assert_eq!(base.get_pixel(39, 50).0[0], 100);
     }
 }

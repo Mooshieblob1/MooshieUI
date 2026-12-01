@@ -159,10 +159,10 @@ pub fn build_params(params: &GenerationParams, input_filename: &str) -> Option<G
         out.cfg = cfg;
     }
 
-    // LoRAs, ControlNet, style transfer and `<segment:...>` refinement all
-    // belong to the NovelAI request the user was composing. Carrying them into
-    // the local pass would apply weights the user never asked for here, and
-    // would fail outright when a LoRA does not match the refiner.
+    // LoRAs, ControlNet, style transfer, hidden local sampler/canvas toggles and
+    // `<segment:...>` refinement all belong to whatever mode set them before.
+    // Carrying them unseen into a NovelAI refiner pass would silently distort or
+    // break the refinement.
     out.loras = Vec::new();
     out.controlnet = None;
     out.style_transfer_enabled = false;
@@ -173,6 +173,22 @@ pub fn build_params(params: &GenerationParams, input_filename: &str) -> Option<G
     out.positive_regions = Vec::new();
     out.positive_segments = Vec::new();
     out.negative_segments = Vec::new();
+    out.int8_fast_enabled = false;
+    out.smart_guidance = false;
+    out.nag_enabled = false;
+    out.apg_enabled = false;
+    out.vpred_rescale_cfg = false;
+    out.anima_teacache_enabled = false;
+    out.moody_moss_hd = false;
+    out.moody_moss = None;
+    out.transparent_background = false;
+    out.self_correction = false;
+    out.guide_image_enabled = false;
+    out.guide_image = None;
+    out.pause_at_step = None;
+    out.resume_stages.clear();
+    out.resume_edit_image = None;
+    out.resume_edit_mask = None;
 
     // A NovelAI request carries its prompt as the user wrote it, NovelAI weight
     // syntax included, and `CLIPTextEncode` would take `1.2::tag::` and `{tag}`
@@ -204,17 +220,23 @@ pub fn build_params(params: &GenerationParams, input_filename: &str) -> Option<G
         out.facefix_guide_size = face.guide_size;
         out.facefix_feather = face.feather;
         out.facefix_max_faces = face.max_faces;
+        out.facefix_use_seg_mask = Some(face.use_seg_mask);
+        out.facefix_color_match = Some(face.color_match);
+        out.facefix_max_face_ratio = face.max_face_ratio;
         out.facefix_steps = face.steps.max(1);
         // NovelAI `strength` and ComfyUI `denoise` are the same dial under two
         // names, and the panel shows one slider for both engines.
         out.facefix_denoise = face.strength;
-        // The tagger runs on a Rust-side crop, and this path never makes one:
-        // cropping happens inside the Python node. So `auto` degrades to the
-        // prompt-identity tier, which is what an empty tag list yields. The
-        // point of routing through here at all is the fallback chain, which
-        // ends at the framing anchor instead of the whole scene prompt.
-        let (prompt, _tier) =
-            crate::novelai::face_pass::build_face_prompt(face, &out.positive_prompt, None, &[]);
+        // The tagger runs on a Rust-side crop when `populate_local_facefix_per_face`
+        // runs; when upscaling shifts geometry or detection falls back to the node,
+        // `facefix_prompt_override` ensures the full scene prompt never reaches a face crop.
+        let (prompt, _tier) = crate::novelai::face_pass::build_face_prompt_for_detector(
+            face,
+            &out.positive_prompt,
+            None,
+            &[],
+            &face.detector_model,
+        );
         out.facefix_prompt_override = Some(prompt);
         out.facefix_auto_prompt = false;
     }
@@ -861,5 +883,39 @@ mod tests {
         // that is being run in Rust instead.
         let out = build_params(&with_nai(face_only_nai("novelai")), "nai.png").expect("derived");
         assert!(!out.facefix_enabled);
+    }
+
+    #[test]
+    fn hidden_local_flags_are_cleared_for_novelai_refiners() {
+        let mut p = with_nai(local_nai());
+        p.int8_fast_enabled = true;
+        p.smart_guidance = true;
+        p.nag_enabled = true;
+        p.apg_enabled = true;
+        p.vpred_rescale_cfg = true;
+        p.anima_teacache_enabled = true;
+        p.moody_moss_hd = true;
+        p.moody_moss = Some(Default::default());
+        p.transparent_background = true;
+        p.self_correction = true;
+        p.guide_image_enabled = true;
+        p.guide_image = Some("guide.png".into());
+        p.pause_at_step = Some(10);
+
+        let out = build_params(&p, "nai.png").expect("derived");
+        assert!(!out.int8_fast_enabled);
+        assert!(!out.smart_guidance);
+        assert!(!out.nag_enabled);
+        assert!(!out.apg_enabled);
+        assert!(!out.vpred_rescale_cfg);
+        assert!(!out.anima_teacache_enabled);
+        assert!(!out.moody_moss_hd);
+        assert!(out.moody_moss.is_none());
+        assert!(!out.transparent_background);
+        assert!(!out.self_correction);
+        assert!(!out.guide_image_enabled);
+        assert!(out.guide_image.is_none());
+        assert!(out.pause_at_step.is_none());
+        assert!(out.resume_stages.is_empty());
     }
 }

@@ -427,13 +427,14 @@ async fn resolve_planned_regions(
         )));
     }
 
-    match detect::detect_regions(
+    match detect::detect_regions_cancellable(
         state,
         png.to_vec(),
         &cfg.detector_model,
         cfg.threshold,
         10,
         true,
+        || state.prompt_queue.is_cancelled(prompt_id),
     )
     .await
     {

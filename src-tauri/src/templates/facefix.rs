@@ -158,6 +158,86 @@ pub fn append_facefix_chain(
         without_spatial_conditioning(workflow, next_id, result.positive_source.clone())
     };
 
+    let use_seg_mask = params.facefix_use_seg_mask.unwrap_or(true);
+    let color_match = params.facefix_color_match.unwrap_or(true);
+    let max_face_ratio = params.facefix_max_face_ratio;
+    let ref_cfg = super::cascade::refiner_cfg(params);
+
+    if !params.facefix_per_face.is_empty() {
+        let mut current = current_image;
+        for pf in &params.facefix_per_face {
+            let pos_id = next_id.to_string();
+            workflow.insert(
+                pos_id.clone(),
+                json!({
+                    "class_type": "CLIPTextEncode",
+                    "inputs": {
+                        "clip": [result.clip_source.0.clone(), result.clip_source.1],
+                        "text": pf.positive_prompt
+                    }
+                }),
+            );
+            *next_id += 1;
+
+            let neg_source = if let Some(neg_text) = pf
+                .negative_prompt
+                .as_deref()
+                .filter(|s| !s.trim().is_empty())
+            {
+                let neg_id = next_id.to_string();
+                workflow.insert(
+                    neg_id.clone(),
+                    json!({
+                        "class_type": "CLIPTextEncode",
+                        "inputs": {
+                            "clip": [result.clip_source.0.clone(), result.clip_source.1],
+                            "text": neg_text
+                        }
+                    }),
+                );
+                *next_id += 1;
+                (neg_id, 0)
+            } else {
+                face_negative.clone()
+            };
+
+            let detailer_id = next_id.to_string();
+            workflow.insert(
+                detailer_id.clone(),
+                json!({
+                    "class_type": "MooshieFaceDetailer",
+                    "inputs": {
+                        "image": [current.0, current.1],
+                        "model": [refiner_model.0, refiner_model.1],
+                        "vae": [result.vae_source.0.clone(), result.vae_source.1],
+                        "positive": [pos_id, 0],
+                        "negative": [neg_source.0, neg_source.1],
+                        "detector_model": detector_model,
+                        "seed": super::offset_seed(seed, pf.seed_offset),
+                        "steps": params.facefix_steps,
+                        "cfg": ref_cfg,
+                        "sampler_name": params.sampler_name,
+                        "scheduler": params.scheduler,
+                        "denoise": params.facefix_denoise,
+                        "guide_size": params.facefix_guide_size,
+                        "bbox_threshold": params.facefix_bbox_threshold,
+                        "bbox_padding": params.facefix_bbox_padding,
+                        "feather": params.facefix_feather,
+                        "max_faces": params.facefix_max_faces,
+                        "use_seg_mask": use_seg_mask,
+                        "color_match": color_match,
+                        "max_face_ratio": max_face_ratio,
+                        "fixed_box_json": pf.box_json,
+                        "fixed_mask_b64": pf.mask_b64.as_deref().unwrap_or("")
+                    }
+                }),
+            );
+            *next_id += 1;
+            current = (detailer_id, 0);
+        }
+        return current;
+    }
+
     let detailer_id = next_id.to_string();
     workflow.insert(
         detailer_id.clone(),
@@ -172,7 +252,7 @@ pub fn append_facefix_chain(
                 "detector_model": detector_model,
                 "seed": super::offset_seed(seed, 2),
                 "steps": params.facefix_steps,
-                "cfg": super::cascade::refiner_cfg(params),
+                "cfg": ref_cfg,
                 "sampler_name": params.sampler_name,
                 "scheduler": params.scheduler,
                 "denoise": params.facefix_denoise,
@@ -180,7 +260,10 @@ pub fn append_facefix_chain(
                 "bbox_threshold": params.facefix_bbox_threshold,
                 "bbox_padding": params.facefix_bbox_padding,
                 "feather": params.facefix_feather,
-                "max_faces": params.facefix_max_faces
+                "max_faces": params.facefix_max_faces,
+                "use_seg_mask": use_seg_mask,
+                "color_match": color_match,
+                "max_face_ratio": max_face_ratio
             }
         }),
     );
@@ -309,5 +392,65 @@ mod tests {
         assert_eq!(lllite["class_type"], "AnimaLLLiteApply");
         let detailer = single(&workflow, "MooshieFaceDetailer");
         assert_eq!(detailer["inputs"]["model"], lllite["inputs"]["model"]);
+    }
+
+    #[test]
+    fn per_face_plans_chain_separate_detailer_nodes_with_masks_and_negatives() {
+        let mut p = with_facefix(params("txt2img", "sdxl"));
+        p.facefix_use_seg_mask = Some(true);
+        p.facefix_color_match = Some(true);
+        p.facefix_max_face_ratio = 0.6;
+        p.facefix_per_face = vec![
+            crate::comfyui::types::PerFacePlan {
+                box_json: "[10,20,110,120]".into(),
+                mask_b64: Some("MASK_A".into()),
+                positive_prompt: "1girl, blue hair, portrait".into(),
+                negative_prompt: Some("lowres, mustache".into()),
+                seed_offset: 2,
+            },
+            crate::comfyui::types::PerFacePlan {
+                box_json: "[200,20,300,120]".into(),
+                mask_b64: None,
+                positive_prompt: "1boy, short hair, portrait".into(),
+                negative_prompt: None,
+                seed_offset: 3,
+            },
+        ];
+
+        let workflow = build(&p);
+        let detailers: Vec<_> = workflow
+            .as_object()
+            .expect("workflow map")
+            .values()
+            .filter(|n| n["class_type"] == "MooshieFaceDetailer")
+            .collect();
+        assert_eq!(detailers.len(), 2);
+
+        let first = detailers
+            .iter()
+            .find(|n| n["inputs"]["fixed_box_json"] == "[10,20,110,120]")
+            .expect("first face node");
+        assert_eq!(first["inputs"]["fixed_mask_b64"], "MASK_A");
+        assert_eq!(first["inputs"]["use_seg_mask"], true);
+        assert_eq!(first["inputs"]["color_match"], true);
+        assert_eq!(first["inputs"]["max_face_ratio"], 0.6);
+        assert_eq!(
+            linked(&workflow, &first["inputs"]["positive"])["inputs"]["text"],
+            "1girl, blue hair, portrait"
+        );
+        assert_eq!(
+            linked(&workflow, &first["inputs"]["negative"])["inputs"]["text"],
+            "lowres, mustache"
+        );
+
+        let second = detailers
+            .iter()
+            .find(|n| n["inputs"]["fixed_box_json"] == "[200,20,300,120]")
+            .expect("second face node");
+        assert_eq!(second["inputs"]["fixed_mask_b64"], "");
+        assert_eq!(
+            linked(&workflow, &second["inputs"]["positive"])["inputs"]["text"],
+            "1boy, short hair, portrait"
+        );
     }
 }

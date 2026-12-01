@@ -264,6 +264,12 @@ export interface NovelAiFaceDetail {
   anlas_policy: string;
   /** General-tag confidence floor for the tagger run on the crop. */
   tagger_threshold: number;
+  /** Blend using the detector's segmentation mask instead of a padded square. */
+  use_seg_mask: boolean;
+  /** Match repainted crop border exposure/color to the base image. */
+  color_match: boolean;
+  /** Skip faces whose unpadded box exceeds this fraction of the short side (0 = off). */
+  max_face_ratio: number;
 }
 
 /**

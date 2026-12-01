@@ -1629,6 +1629,9 @@ async fn run_inner(
             );
             notify_local_pass(sink, prompt_id, "skipped", "transparency");
         } else if let [png] = images.as_slice() {
+            // Releasing here frees the NovelAI account lock while ComfyUI runs.
+            // If a face pass runs afterwards, `NovelAiClient` re-acquires a turn.
+            client.release();
             match run_local_post_process(state, sink, prompt_id, params, png).await {
                 Ok(Some(refined)) => images = vec![refined],
                 Ok(None) => return Ok(RunOutcome::HandedOff),
@@ -1792,6 +1795,275 @@ fn resolve_local_pass_model_path(
     Ok(())
 }
 
+/// Best-effort deletion of a temporary image uploaded into local ComfyUI's
+/// `input/` directory once it is no longer needed.
+pub(crate) async fn cleanup_local_comfy_input(state: &AppState, filename: &str) {
+    let Some(name) = std::path::Path::new(filename)
+        .file_name()
+        .and_then(|s| s.to_str())
+    else {
+        return;
+    };
+    let path = {
+        let cfg = state.config.read().await;
+        if !crate::commands::api::generation_models_are_local(&cfg) {
+            return;
+        }
+        let base = cfg.comfyui_path.trim();
+        if base.is_empty() {
+            return;
+        }
+        std::path::PathBuf::from(base).join("input").join(name)
+    };
+    let _ = tokio::fs::remove_file(path).await;
+}
+
+/// Pre-compute per-face boxes, masks, and matched character prompts/negatives
+/// for ComfyUI `MooshieFaceDetailer` when running faces directly on the NovelAI
+/// base image without an intervening upscale geometry change.
+async fn populate_local_facefix_per_face(
+    state: &Arc<AppState>,
+    prompt_id: &str,
+    params: &GenerationParams,
+    derived: &mut GenerationParams,
+    png: &[u8],
+) -> Result<(), AppError> {
+    if !derived.facefix_enabled || derived.upscale_enabled {
+        return Ok(());
+    }
+    let Some(nai) = params.novelai.as_ref() else {
+        return Ok(());
+    };
+    let face = &nai.face_detail;
+    let regions = match detect::detect_regions_cancellable(
+        state,
+        png.to_vec(),
+        &face.detector_model,
+        face.threshold,
+        face.max_faces,
+        face.use_seg_mask,
+        || state.prompt_queue.is_cancelled(prompt_id),
+    )
+    .await
+    {
+        Ok(r) => r,
+        Err(err) => {
+            if state.prompt_queue.is_cancelled(prompt_id) {
+                return Err(err);
+            }
+            log::info!(
+                "NovelAI {prompt_id}: local per-face preplan fell back to node detection ({err})"
+            );
+            return Ok(());
+        }
+    };
+    if regions.is_empty() {
+        return Ok(());
+    }
+
+    let mut base = face_detail::decode_rgba(png.to_vec()).await?;
+    crate::novelai::infill::scrub_stealth_alpha_if_opaque(&mut base);
+    let (image_w, image_h) = (base.width(), base.height());
+
+    let mut regions = regions;
+    regions.sort_by(|a, b| {
+        b.bbox
+            .confidence
+            .partial_cmp(&a.bbox.confidence)
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+
+    let planned: Vec<(
+        crate::templates::face_detect::DetectedRegion,
+        face_pass::CropPlan,
+    )> = regions
+        .into_iter()
+        .filter_map(|region| {
+            if face_pass::should_skip_large_face(
+                &region.bbox,
+                image_w,
+                image_h,
+                face.max_face_ratio,
+            ) {
+                return None;
+            }
+            let plan = face_pass::plan_crop(
+                &region.bbox,
+                image_w,
+                image_h,
+                face.padding,
+                face.guide_size,
+                false,
+            )?;
+            Some((region, plan))
+        })
+        .collect();
+    if planned.is_empty() {
+        return Ok(());
+    }
+
+    let active_chars = nai
+        .characters
+        .iter()
+        .filter(|c| c.enabled && !c.prompt.trim().is_empty())
+        .count();
+    let need_tagger = face.prompt_mode.trim().eq_ignore_ascii_case("auto")
+        || (active_chars > 1 && !nai.use_coords);
+    let mut det_tags: Vec<Vec<String>> = Vec::with_capacity(planned.len());
+    for (_, plan) in &planned {
+        if state.prompt_queue.is_cancelled(prompt_id) {
+            return Err(AppError::Other("Generation cancelled".into()));
+        }
+        if !need_tagger {
+            det_tags.push(Vec::new());
+            continue;
+        }
+        let crop = image::imageops::crop_imm(&base, plan.x, plan.y, plan.w, plan.h).to_image();
+        let sent = face_detail::resize_rgba(crop, plan.req_w, plan.req_h).await?;
+        let tags = face_detail::run_wd_tagger(
+            state,
+            image::DynamicImage::ImageRgba8(sent),
+            face.tagger_threshold as f32,
+        )
+        .await;
+        det_tags.push(tags);
+    }
+
+    let kept_regions: Vec<_> = planned.iter().map(|(r, _)| r.clone()).collect();
+    let char_map = face_pass::match_characters_to_faces(
+        &nai.characters,
+        nai.use_coords,
+        &kept_regions,
+        &det_tags,
+        image_w,
+        image_h,
+    );
+
+    derived.facefix_per_face = kept_regions
+        .iter()
+        .enumerate()
+        .map(|(idx, region)| {
+            let matched_char = char_map.get(&idx).map(|&ci| &nai.characters[ci]);
+            let char_prompt = matched_char.map(|c| prompt_syntax::from_novelai(&c.prompt));
+            let (pos_prompt, _) = face_pass::build_face_prompt_for_detector(
+                face,
+                &derived.positive_prompt,
+                char_prompt.as_deref(),
+                &det_tags[idx],
+                &face.detector_model,
+            );
+            let neg_prompt = matched_char.and_then(|c| {
+                let cn = prompt_syntax::from_novelai(&c.negative_prompt);
+                let trimmed = cn.trim();
+                (!trimmed.is_empty()).then(|| {
+                    face_pass::merge_negative_prompts(&derived.negative_prompt, Some(trimmed))
+                })
+            });
+            crate::comfyui::types::PerFacePlan {
+                box_json: format!(
+                    "[{},{},{},{}]",
+                    region.bbox.x1, region.bbox.y1, region.bbox.x2, region.bbox.y2
+                ),
+                mask_b64: if face.use_seg_mask {
+                    region
+                        .mask_png
+                        .as_ref()
+                        .map(|bytes| base64::engine::general_purpose::STANDARD.encode(bytes))
+                } else {
+                    None
+                },
+                positive_prompt: pos_prompt,
+                negative_prompt: neg_prompt,
+                seed_offset: 2 + idx as u64,
+            }
+        })
+        .collect();
+
+    Ok(())
+}
+
+async fn prepare_local_post_process_workflow(
+    state: &Arc<AppState>,
+    prompt_id: &str,
+    params: &GenerationParams,
+    input_name: &str,
+    png: &[u8],
+    collect: bool,
+) -> Result<serde_json::Value, AppError> {
+    let mut derived = crate::templates::upscale_standalone::build_params(params, input_name)
+        .ok_or_else(|| AppError::Other("Local post-process is not applicable".into()))?;
+    resolve_local_pass_model_path(&*state.config.read().await, &mut derived)?;
+    // A split-file model needs all three names. An unresolved companion reaches
+    // ComfyUI as `clip_name: ""`, which is rejected during graph validation with
+    // no mention of the model that caused it, so refuse it here where the
+    // message can say which half is missing.
+    if derived.use_split_model {
+        let missing: Vec<&str> = [
+            ("text encoder", derived.clip_model.as_deref()),
+            ("VAE", derived.vae.as_deref()),
+        ]
+        .into_iter()
+        .filter(|(_, name)| name.unwrap_or("").trim().is_empty())
+        .map(|(label, _)| label)
+        .collect();
+        if !missing.is_empty() {
+            return Err(AppError::Other(format!(
+                "Local post-process model {} is a split-file model and no {} is installed for it; pick a full checkpoint or install the companion file",
+                derived.checkpoint,
+                missing.join(" or "),
+            )));
+        }
+    }
+    crate::templates::validate_generation_params(&derived).map_err(AppError::Other)?;
+    populate_local_facefix_per_face(state, prompt_id, params, &mut derived, png).await?;
+    // What the pass will actually load. The failure modes here are all "the
+    // wrong file name reached a loader", and the graph is derived rather than
+    // user-authored, so the names are worth one line in the log.
+    log::info!(
+        "NovelAI {prompt_id}: local pass model={} split={} clip={:?} clip_type={:?} vae={:?} source_category={:?} path={:?}",
+        derived.checkpoint,
+        derived.use_split_model,
+        derived.clip_model,
+        derived.clip_type,
+        derived.vae,
+        derived.model_source_category,
+        derived.resolved_model_path,
+    );
+    // Every knob the local pass reads comes from the upscale and face-fix
+    // panels rather than from the NovelAI panel, so when a slider looks like it
+    // did nothing this line is what says whether it reached the graph.
+    log::info!(
+        "NovelAI {prompt_id}: local pass upscale={} method={} model={:?} scale={} downscale={} steps={} denoise={} cfg={} sampler={}/{} tiling={} tile_size={} facefix={} facefix_steps={} facefix_denoise={} per_face={}",
+        derived.upscale_enabled,
+        derived.upscale_method,
+        derived.upscale_model,
+        derived.upscale_scale,
+        derived.upscale_model_downscale_ratio,
+        derived.upscale_steps,
+        derived.upscale_denoise,
+        derived.cfg,
+        derived.sampler_name,
+        derived.scheduler,
+        derived.upscale_tiling || derived.use_split_model,
+        derived.upscale_tile_size,
+        derived.facefix_enabled,
+        derived.facefix_steps,
+        derived.facefix_denoise,
+        derived.facefix_per_face.len(),
+    );
+    if collect {
+        // NAI accepts PNG. Keep the intermediate lossless and avoid JXL/WebP
+        // conversion followed immediately by another decode for face crops.
+        derived.output_format = "png".into();
+        derived.output_bit_depth = "8bit".into();
+    }
+    Ok(crate::templates::build_workflow(
+        &derived,
+        params.seed,
+        false,
+    ))
+}
+
 /// Run the local ComfyUI upscale/face-fix chain.
 ///
 /// With NovelAI faces enabled, collect the result privately and return it for
@@ -1816,93 +2088,50 @@ async fn run_local_post_process(
         deliver_image(sink, prompt_id, png).await;
     }
 
-    let filename = format!("{prompt_id}.png");
+    let filename = format!("mooshie-nai-refine-{prompt_id}.png");
     let upload = state
         .upload_image_from_bytes(png.to_vec(), filename)
         .await?;
+    let uploaded_name = upload.name.clone();
 
     let input_name = if upload.subfolder.is_empty() {
         upload.name
     } else {
         format!("{}/{}", upload.subfolder, upload.name)
     };
-    let mut derived = crate::templates::upscale_standalone::build_params(params, &input_name)
-        .ok_or_else(|| AppError::Other("Local post-process is not applicable".into()))?;
-    resolve_local_pass_model_path(&*state.config.read().await, &mut derived)?;
-    // A split-file model needs all three names. An unresolved companion reaches
-    // ComfyUI as `clip_name: ""`, which is rejected during graph validation with
-    // no mention of the model that caused it, so refuse it here where the
-    // message can say which half is missing.
-    if derived.use_split_model {
-        let missing: Vec<&str> = [
-            ("text encoder", derived.clip_model.as_deref()),
-            ("VAE", derived.vae.as_deref()),
-        ]
-        .into_iter()
-        .filter(|(_, name)| name.unwrap_or("").trim().is_empty())
-        .map(|(label, _)| label)
-        .collect();
-        if !missing.is_empty() {
-            return Err(AppError::Other(format!(
-                "Local post-process model {} is a split-file model and no {} is installed for it; pick a full checkpoint or install the companion file",
-                derived.checkpoint,
-                missing.join(" or "),
-            )));
-        }
-    }
-    // What the pass will actually load. The failure modes here are all "the
-    // wrong file name reached a loader", and the graph is derived rather than
-    // user-authored, so the names are worth one line in the log.
-    log::info!(
-        "NovelAI {prompt_id}: local pass model={} split={} clip={:?} clip_type={:?} vae={:?} source_category={:?} path={:?}",
-        derived.checkpoint,
-        derived.use_split_model,
-        derived.clip_model,
-        derived.clip_type,
-        derived.vae,
-        derived.model_source_category,
-        derived.resolved_model_path,
-    );
-    // Every knob the local pass reads comes from the upscale and face-fix
-    // panels rather than from the NovelAI panel, so when a slider looks like it
-    // did nothing this line is what says whether it reached the graph.
-    log::info!(
-        "NovelAI {prompt_id}: local pass upscale={} method={} model={:?} scale={} downscale={} steps={} denoise={} cfg={} sampler={}/{} tiling={} tile_size={} facefix={} facefix_steps={} facefix_denoise={}",
-        derived.upscale_enabled,
-        derived.upscale_method,
-        derived.upscale_model,
-        derived.upscale_scale,
-        derived.upscale_model_downscale_ratio,
-        derived.upscale_steps,
-        derived.upscale_denoise,
-        derived.cfg,
-        derived.sampler_name,
-        derived.scheduler,
-        derived.upscale_tiling || derived.use_split_model,
-        derived.upscale_tile_size,
-        derived.facefix_enabled,
-        derived.facefix_steps,
-        derived.facefix_denoise,
-    );
     let collect = novelai_face_pass_requested(params);
+
+    let prepared =
+        prepare_local_post_process_workflow(state, prompt_id, params, &input_name, png, collect)
+            .await;
+    let workflow = match prepared {
+        Ok(wf) => wf,
+        Err(err) => {
+            cleanup_local_comfy_input(state, &uploaded_name).await;
+            return Err(err);
+        }
+    };
+
     if collect {
-        // NAI accepts PNG. Keep the intermediate lossless and avoid JXL/WebP
-        // conversion followed immediately by another decode for face crops.
-        derived.output_format = "png".into();
-        derived.output_bit_depth = "8bit".into();
-    }
-    let workflow = crate::templates::build_workflow(&derived, params.seed, false);
-    if collect {
-        let refined = local_refine::run(state, sink, prompt_id, workflow).await?;
+        let run_res = local_refine::run(state, sink, prompt_id, workflow).await;
+        cleanup_local_comfy_input(state, &uploaded_name).await;
+        let refined = run_res?;
         let restored = crate::metadata::copy_png_text_chunks(png, &refined);
         return Ok(Some(restored.unwrap_or(refined)));
     }
 
     let timeout = std::time::Duration::from_secs(300);
-    let (worker_id, response) = state
+    let (worker_id, response) = match state
         .gpu_manager
         .submit_prompt(workflow, &state.client_id, timeout)
-        .await?;
+        .await
+    {
+        Ok(pair) => pair,
+        Err(err) => {
+            cleanup_local_comfy_input(state, &uploaded_name).await;
+            return Err(err);
+        }
+    };
 
     // From here the ComfyUI websocket owns the prompt: it resolves the alias
     // back to `prompt_id`, finishes the queue entry and releases the worker.
