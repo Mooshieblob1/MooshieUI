@@ -238,6 +238,11 @@ jobs:
           npx esbuild scripts/tests/naiPromptCache.test.ts --bundle --platform=node --format=esm --outfile="$RUNNER_TEMP/naiPromptCache.test.mjs" --log-level=warning
           node --test "$RUNNER_TEMP/naiPromptCache.test.mjs"
 
+      - name: NAI V5 saved character selection tests
+        run: |
+          npx esbuild scripts/tests/naiSavedCharacters.test.ts --bundle --platform=node --format=esm --outfile="$RUNNER_TEMP/naiSavedCharacters.test.mjs" --log-level=warning
+          node --test "$RUNNER_TEMP/naiSavedCharacters.test.mjs"
+
       - name: Segment detail parser tests
         run: |
           npx esbuild scripts/tests/promptSegmentDetail.test.ts --bundle --platform=node --format=esm --outfile="$RUNNER_TEMP/promptSegmentDetail.test.mjs" --log-level=warning

@@ -32,7 +32,6 @@
   import { parseNaiResponse } from "../../utils/naiParse.js";
   import { NAI_LANGUAGES } from "../../utils/naiLanguage.js";
   import type { NaiLanguageChoice } from "../../utils/naiLanguage.js";
-  import { NAI_SAVED_CHARACTER_LIMIT } from "../../utils/naiSavedCharacters.js";
   import type { NaiCanonPriority } from "../../utils/naiSavedCharacters.js";
   import {
     naiV5Variant,
@@ -123,13 +122,12 @@
           ? locale.t("prompt_assistant.enhance_nai")
           : locale.t("prompt_assistant.enhance"),
   );
-  // The saved characters a V5 answer is told about, named under the box so
-  // the user knows "Julie" will resolve to one of them.
+  // The saved characters V5 Enhance knows about, listed under the box so the
+  // user knows which saved names will resolve to their cards.
   const savedNames = $derived(
     savedCharacters.currentCharacters
-      .slice(0, NAI_SAVED_CHARACTER_LIMIT)
-      .map((c) => c.name.trim())
-      .filter(Boolean),
+      .filter((c) => c.name.trim() && c.prompt.trim())
+      .map((c) => c.name.trim()),
   );
   /** At least two filled boxes on a V5 model, which is when isolating means anything. */
   const canIsolateCurrent = $derived(
