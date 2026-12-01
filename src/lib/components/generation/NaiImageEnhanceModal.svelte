@@ -29,7 +29,10 @@
   import { gallery } from "../../stores/gallery.svelte.js";
   import { generation } from "../../stores/generation.svelte.js";
   import { locale } from "../../stores/locale.svelte.js";
-  import { naiImageEnhance } from "../../stores/naiImageEnhance.svelte.js";
+  import {
+    naiImageEnhance,
+    naiLocalRefineNeedsCheckpoint,
+  } from "../../stores/naiImageEnhance.svelte.js";
   import { novelai } from "../../stores/novelai.svelte.js";
   import { progress } from "../../stores/progress.svelte.js";
   import { savedCharacters } from "../../stores/savedCharacters.svelte.js";
@@ -56,6 +59,8 @@
     novelAiUsesMediumEffort,
   } from "../../utils/novelaiModels.js";
   import {
+    FACE_DETAIL_ACTION,
+    LOCAL_REFINE_ACTION,
     MAGNITUDE_MAX,
     MAGNITUDE_MIN,
     UPSCALE_ACTION,
@@ -68,11 +73,13 @@
   import type { NaiImageAction } from "../../stores/naiImageEnhance.svelte.js";
   import type { GenerationParams, OutputImage } from "../../types/index.js";
 
-  /** The tab strip, in the order the three actions escalate in price. */
+  /** The tab strip for NovelAI cloud actions and free local / face passes. */
   const TABS: { action: NaiImageAction; label: string }[] = [
     { action: "enhance", label: "novelai.enhance.tab_enhance" },
     { action: "upscale", label: "novelai.enhance.tab_upscale" },
     { action: "variations", label: "novelai.enhance.tab_variations" },
+    { action: "local_refine", label: "novelai.enhance.tab_local_refine" },
+    { action: "face_detail", label: "novelai.enhance.tab_face_detail" },
   ];
 
   /**
@@ -221,26 +228,49 @@
     ),
   );
 
+  const face = $derived(generation.novelaiSettings.face_detail);
+  const localRefineNeedsCkpt = $derived(naiLocalRefineNeedsCheckpoint());
+  const localRefineSize = $derived.by(() => {
+    if (!naiImageEnhance.hasSourceSize) return { width: 0, height: 0 };
+    const s = Math.max(0.5, generation.upscaleScale || 1);
+    return {
+      width: Math.round(naiImageEnhance.sourceWidth * s),
+      height: Math.round(naiImageEnhance.sourceHeight * s),
+    };
+  });
+
   const headerKey = $derived(
     action === "upscale"
       ? "novelai.enhance.upscale_title"
       : action === "variations"
         ? "novelai.enhance.variations_title"
-        : "novelai.enhance.title",
+        : action === "local_refine"
+          ? "novelai.enhance.local_refine_title"
+          : action === "face_detail"
+            ? "novelai.enhance.face_detail_title"
+            : "novelai.enhance.title",
   );
   const subtitleKey = $derived(
     action === "upscale"
       ? "novelai.enhance.upscale_subtitle"
       : action === "variations"
         ? "novelai.enhance.variations_subtitle"
-        : "novelai.enhance.subtitle",
+        : action === "local_refine"
+          ? "novelai.enhance.local_refine_subtitle"
+          : action === "face_detail"
+            ? "novelai.enhance.face_detail_subtitle"
+            : "novelai.enhance.subtitle",
   );
   const runKey = $derived(
     action === "upscale"
       ? "novelai.enhance.tab_upscale"
       : action === "variations"
         ? "novelai.enhance.tab_variations"
-        : "novelai.enhance.run",
+        : action === "local_refine"
+          ? "novelai.enhance.tab_local_refine"
+          : action === "face_detail"
+            ? "novelai.enhance.tab_face_detail"
+            : "novelai.enhance.run",
   );
   /** What the footer quotes: the size that comes back, and what it costs. */
   const footerSize = $derived(
@@ -248,10 +278,21 @@
       ? naiImageEnhance.upscaleSize
       : action === "variations"
         ? naiImageEnhance.oneXSize
-        : naiImageEnhance.targetSize,
+        : action === "local_refine"
+          ? localRefineSize
+          : action === "face_detail"
+            ? naiImageEnhance.sourceSize
+            : naiImageEnhance.targetSize,
   );
   const footerCost = $derived(
     action === "upscale" ? upscaleCost : action === "variations" ? variationsCost : totalCost,
+  );
+  const footerCostText = $derived(
+    action === "local_refine" || (action === "face_detail" && face.detailer_engine === "local")
+      ? locale.t("novelai.enhance.free_local")
+      : action === "face_detail"
+        ? locale.t("novelai.enhance.face_detail_cost_note")
+        : costLabel(footerCost),
   );
 
   /** Integer position for the slider; the box beside it keeps the decimals. */
@@ -344,6 +385,51 @@
     return params;
   }
 
+  function localRefineParams(image: string): GenerationParams {
+    const params = baseParams(image);
+    const meta = naiImageEnhance.source?.metadata;
+    if (meta?.positive_prompt?.trim()) params.positive_prompt = meta.positive_prompt;
+    if (meta?.negative_prompt?.trim()) params.negative_prompt = meta.negative_prompt;
+    params.width = naiImageEnhance.sourceWidth || params.width;
+    params.height = naiImageEnhance.sourceHeight || params.height;
+    params.batch_size = 1;
+    params.save_pre_upscale_image = false;
+    params.upscale_enabled = true;
+    if (params.novelai) {
+      params.novelai.action = LOCAL_REFINE_ACTION;
+      params.novelai.local_post_process = true;
+      params.novelai.save_pre_face_detail = false;
+      params.novelai.face_detail = {
+        ...params.novelai.face_detail,
+        enabled: false,
+      };
+    }
+    return params;
+  }
+
+  function faceDetailParams(image: string): GenerationParams {
+    const params = baseParams(image);
+    const meta = naiImageEnhance.source?.metadata;
+    if (meta?.positive_prompt?.trim()) params.positive_prompt = meta.positive_prompt;
+    if (meta?.negative_prompt?.trim()) params.negative_prompt = meta.negative_prompt;
+    params.width = naiImageEnhance.sourceWidth || params.width;
+    params.height = naiImageEnhance.sourceHeight || params.height;
+    params.batch_size = 1;
+    params.save_pre_upscale_image = false;
+    params.upscale_enabled = false;
+    if (params.novelai) {
+      params.novelai.action = FACE_DETAIL_ACTION;
+      params.novelai.local_post_process =
+        params.novelai.face_detail.detailer_engine === "local";
+      params.novelai.save_pre_face_detail = false;
+      params.novelai.face_detail = {
+        ...params.novelai.face_detail,
+        enabled: true,
+      };
+    }
+    return params;
+  }
+
   async function run() {
     const image = naiImageEnhance.imageBase64;
     if (!image || !naiImageEnhance.canRun) return;
@@ -356,7 +442,11 @@
           ? upscaleParams(image)
           : current === "variations"
             ? variationParams(image)
-            : enhanceParams(image);
+            : current === "local_refine"
+              ? localRefineParams(image)
+              : current === "face_detail"
+                ? faceDetailParams(image)
+                : enhanceParams(image);
       const result = await requestGeneration(params);
       progress.enqueue(result.prompt_id, false, "image_edit", params);
       // A set of variations is one result in several pieces, so mark the run
@@ -383,7 +473,11 @@
             ? "novelai.enhance.upscale_started"
             : current === "variations"
               ? "novelai.enhance.variations_started"
-              : "novelai.enhance.started",
+              : current === "local_refine"
+                ? "novelai.enhance.local_refine_started"
+                : current === "face_detail"
+                  ? "novelai.enhance.face_detail_started"
+                  : "novelai.enhance.started",
         ),
         "success",
       );
@@ -428,7 +522,7 @@
     role="presentation"
   >
     <div
-      class="flex max-h-[90vh] w-full max-w-[560px] flex-col overflow-y-auto rounded-xl border border-neutral-700 bg-neutral-900 p-6 shadow-2xl sm:p-7"
+      class="flex max-h-[90vh] w-full max-w-[640px] flex-col overflow-y-auto rounded-xl border border-neutral-700 bg-neutral-900 p-6 shadow-2xl sm:p-7"
       role="dialog"
       aria-modal="true"
       tabindex="-1"
@@ -453,12 +547,12 @@
       </div>
 
       <!-- The entry points open the tab that was clicked; this is what makes the
-           other two reachable without closing and re-opening on the same image.
+           other tabs reachable without closing and re-opening on the same image.
            Switching costs nothing: the source is already decoded. -->
-      <div class="mb-4 flex gap-1 rounded-lg border border-neutral-700 bg-neutral-950 p-1">
+      <div class="mb-4 flex flex-wrap gap-1 rounded-lg border border-neutral-700 bg-neutral-950 p-1">
         {#each TABS as tab (tab.action)}
           <button
-            class="flex-1 rounded-md px-3 py-1.5 text-sm transition-colors {action === tab.action
+            class="flex-1 whitespace-nowrap rounded-md px-2.5 py-1.5 text-xs sm:text-sm transition-colors {action === tab.action
               ? 'bg-neutral-800 text-neutral-100'
               : 'text-neutral-400 hover:text-neutral-200'}"
             disabled={naiImageEnhance.busy}
@@ -510,6 +604,174 @@
                 })}
               </p>
             {/if}
+          {:else if action === "local_refine"}
+            <div class="space-y-3">
+              <div class="flex items-center justify-between gap-2">
+                <span class="text-sm font-medium text-neutral-300">
+                  {locale.t("generation.upscale.method")}
+                </span>
+                {#if !localRefineNeedsCkpt}
+                  <span class="rounded bg-emerald-500/15 px-2 py-0.5 text-[11px] text-emerald-300">
+                    {locale.t("generation.novelai.local.checkpoint_free_active")}
+                  </span>
+                {:else if generation.novelaiSettings.local_checkpoint}
+                  <span class="truncate max-w-[200px] text-xs text-neutral-400" title={generation.novelaiSettings.local_checkpoint}>
+                    {generation.novelaiSettings.local_checkpoint}
+                  </span>
+                {/if}
+              </div>
+              <div class="grid grid-cols-2 gap-2">
+                <select
+                  value={generation.upscaleMethod}
+                  disabled={naiImageEnhance.busy}
+                  onchange={(e) => {
+                    generation.upscaleMethod = (e.target as HTMLSelectElement).value as "model" | "algorithmic" | "seedvr2";
+                    generation.saveSettings();
+                  }}
+                  class="rounded-lg border border-neutral-700 bg-neutral-950 px-2.5 py-1.5 text-xs text-neutral-100 focus:border-indigo-500 focus:outline-none"
+                >
+                  <option value="model">{locale.t("generation.upscale.method_model_option")}</option>
+                  <option value="algorithmic">{locale.t("generation.upscale.method_algorithmic_option")}</option>
+                  <option value="seedvr2">{locale.t("generation.upscale.method_seedvr2_option")}</option>
+                </select>
+                <select
+                  value={String(generation.upscaleScale)}
+                  disabled={naiImageEnhance.busy}
+                  onchange={(e) => {
+                    generation.upscaleScale = Number((e.target as HTMLSelectElement).value);
+                    generation.saveSettings();
+                  }}
+                  class="rounded-lg border border-neutral-700 bg-neutral-950 px-2.5 py-1.5 text-xs text-neutral-100 focus:border-indigo-500 focus:outline-none"
+                >
+                  <option value="1">1x</option>
+                  <option value="1.5">1.5x</option>
+                  <option value="2">2x</option>
+                  <option value="4">4x</option>
+                </select>
+              </div>
+              {#if generation.upscaleMethod !== "seedvr2"}
+                <div>
+                  <div class="flex items-center justify-between text-xs text-neutral-400">
+                    <span>{locale.t("generation.upscale.denoise")}</span>
+                    <span class="tabular-nums">{generation.upscaleDenoise.toFixed(2)}</span>
+                  </div>
+                  <input
+                    type="range"
+                    min="0"
+                    max="0.85"
+                    step="0.05"
+                    disabled={naiImageEnhance.busy}
+                    value={generation.upscaleDenoise}
+                    oninput={(e) => {
+                      generation.upscaleDenoise = Number(e.currentTarget.value);
+                      generation.saveSettings();
+                    }}
+                    class="mt-1 w-full accent-indigo-500"
+                  />
+                </div>
+              {/if}
+              {#if localRefineNeedsCkpt && !generation.novelaiSettings.local_checkpoint}
+                <p class="text-xs text-amber-300/90">
+                  {locale.t("novelai.enhance.local_checkpoint_missing")}
+                </p>
+              {/if}
+            </div>
+          {:else if action === "face_detail"}
+            <div class="space-y-2.5">
+              <div class="grid grid-cols-2 gap-2">
+                <div>
+                  <span class="block text-xs text-neutral-400 mb-1">
+                    {locale.t("generation.nai_face_detail.engine")}
+                  </span>
+                  <select
+                    value={face.detailer_engine}
+                    disabled={naiImageEnhance.busy}
+                    onchange={(e) =>
+                      generation.updateNovelAiFaceDetail({
+                        detailer_engine: (e.target as HTMLSelectElement).value,
+                      })}
+                    class="w-full rounded-lg border border-neutral-700 bg-neutral-950 px-2.5 py-1.5 text-xs text-neutral-100 focus:border-indigo-500 focus:outline-none"
+                  >
+                    <option value="novelai">{locale.t("generation.nai_face_detail.engine_novelai")}</option>
+                    <option value="local">{locale.t("generation.nai_face_detail.engine_local")}</option>
+                  </select>
+                </div>
+                {#if face.detailer_engine !== "local"}
+                  <div>
+                    <span class="block text-xs text-neutral-400 mb-1">
+                      {locale.t("generation.nai_face_detail.repaint_mode")}
+                    </span>
+                    <select
+                      value={face.repaint_mode}
+                      disabled={naiImageEnhance.busy}
+                      onchange={(e) =>
+                        generation.updateNovelAiFaceDetail({
+                          repaint_mode: (e.target as HTMLSelectElement).value,
+                        })}
+                      class="w-full rounded-lg border border-neutral-700 bg-neutral-950 px-2.5 py-1.5 text-xs text-neutral-100 focus:border-indigo-500 focus:outline-none"
+                    >
+                      <option value="img2img">{locale.t("generation.nai_face_detail.repaint_img2img")}</option>
+                      <option value="infill">{locale.t("generation.nai_face_detail.repaint_infill")}</option>
+                    </select>
+                  </div>
+                {/if}
+              </div>
+              <div>
+                <span class="block text-xs text-neutral-400 mb-1">
+                  {locale.t("generation.nai_face_detail.prompt_mode")}
+                </span>
+                <select
+                  value={face.prompt_mode}
+                  disabled={naiImageEnhance.busy}
+                  onchange={(e) =>
+                    generation.updateNovelAiFaceDetail({
+                      prompt_mode: (e.target as HTMLSelectElement).value,
+                    })}
+                  class="w-full rounded-lg border border-neutral-700 bg-neutral-950 px-2.5 py-1.5 text-xs text-neutral-100 focus:border-indigo-500 focus:outline-none"
+                >
+                  <option value="auto">{locale.t("generation.nai_face_detail.prompt_auto")}</option>
+                  <option value="generic">{locale.t("generation.nai_face_detail.prompt_generic")}</option>
+                  <option value="custom">{locale.t("generation.nai_face_detail.prompt_custom")}</option>
+                </select>
+                {#if face.prompt_mode === "custom"}
+                  <textarea
+                    rows="2"
+                    disabled={naiImageEnhance.busy}
+                    value={face.custom_prompt}
+                    oninput={(e) =>
+                      generation.updateNovelAiFaceDetail({ custom_prompt: e.currentTarget.value })}
+                    placeholder={locale.t("generation.nai_face_detail.custom_prompt_placeholder")}
+                    class="mt-1.5 w-full rounded-lg border border-neutral-700 bg-neutral-950 px-2.5 py-1.5 text-xs text-neutral-100 focus:border-indigo-500 focus:outline-none resize-y"
+                  ></textarea>
+                {/if}
+              </div>
+              <div>
+                <div class="flex items-center justify-between text-xs text-neutral-400">
+                  <span>{locale.t("generation.nai_face_detail.strength")}</span>
+                  <span class="tabular-nums">{face.strength.toFixed(2)}</span>
+                </div>
+                <input
+                  type="range"
+                  min="0.05"
+                  max="1"
+                  step="0.05"
+                  disabled={naiImageEnhance.busy}
+                  value={face.strength}
+                  oninput={(e) =>
+                    generation.updateNovelAiFaceDetail({ strength: Number(e.currentTarget.value) })}
+                  class="mt-1 w-full accent-indigo-500"
+                />
+              </div>
+              {#if face.detailer_engine === "local" && !generation.novelaiSettings.local_checkpoint}
+                <p class="text-xs text-amber-300/90">
+                  {locale.t("generation.nai_face_detail.local_checkpoint_unset")}
+                </p>
+              {:else if face.detailer_engine !== "local" && !novelai.apiKeyConfigured}
+                <p class="text-xs text-amber-300/90">
+                  {locale.t("novelai.enhance.api_key_missing")}
+                </p>
+              {/if}
+            </div>
           {:else if action === "variations"}
             <div class="flex items-center justify-between">
               <span class="text-sm font-medium text-neutral-300">
@@ -733,31 +995,33 @@
         </button>
       {/if}
 
-      <!-- Stated rather than duplicated. The generation panel's prompt boxes are
-           the prompt boxes for both img2img passes, and a user who wants to add
-           to one types it there. The upscaler sends no prompt at all, which is
-           why it says something different. -->
-      <p
-        class="mt-4 rounded-lg border border-neutral-700 bg-neutral-950 px-3 py-2 text-xs text-neutral-400"
-      >
-        {action === "upscale"
-          ? locale.t("novelai.enhance.upscale_prompt_note")
-          : locale.t("novelai.enhance.prompt_note")}
-      </p>
-
-      {#if action !== "upscale" && activeRefSummary.count > 0}
+      {#if action !== "local_refine" && action !== "face_detail"}
+        <!-- Stated rather than duplicated. The generation panel's prompt boxes are
+             the prompt boxes for both img2img passes, and a user who wants to add
+             to one types it there. The upscaler sends no prompt at all, which is
+             why it says something different. -->
         <p
-          class="mt-2 rounded-lg border border-amber-500/45 bg-amber-500/10 px-3 py-2 text-xs text-amber-200"
+          class="mt-4 rounded-lg border border-neutral-700 bg-neutral-950 px-3 py-2 text-xs text-neutral-400"
         >
-          {locale.t("generation.novelai.reference.image_enhance_active", {
-            count: String(activeRefSummary.count),
-            modes: activeRefTargets.detailed,
-            anlas: String(
-              activeRefSummary.anlas *
-                (action === "variations" ? naiImageEnhance.variationCount : 1),
-            ),
-          })}
+          {action === "upscale"
+            ? locale.t("novelai.enhance.upscale_prompt_note")
+            : locale.t("novelai.enhance.prompt_note")}
         </p>
+
+        {#if action !== "upscale" && activeRefSummary.count > 0}
+          <p
+            class="mt-2 rounded-lg border border-amber-500/45 bg-amber-500/10 px-3 py-2 text-xs text-amber-200"
+          >
+            {locale.t("generation.novelai.reference.image_enhance_active", {
+              count: String(activeRefSummary.count),
+              modes: activeRefTargets.detailed,
+              anlas: String(
+                activeRefSummary.anlas *
+                  (action === "variations" ? naiImageEnhance.variationCount : 1),
+              ),
+            })}
+          </p>
+        {/if}
       {/if}
 
       {#if naiImageEnhance.error}
@@ -773,7 +1037,7 @@
             {#if action === "variations"}
               &times; {naiImageEnhance.variationCount}
             {/if}
-            &middot; {costLabel(footerCost)}
+            &middot; {footerCostText}
           {/if}
         </span>
         <div class="flex items-center gap-2">

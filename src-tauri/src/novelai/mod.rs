@@ -71,6 +71,19 @@ impl std::fmt::Debug for NaiCredential {
     }
 }
 
+/// Resolve whose NovelAI key pays for this request, skipping key lookup when
+/// the requested action stays entirely on the local ComfyUI backend.
+pub async fn resolve_credential_for_params(
+    state: &Arc<AppState>,
+    username: Option<&str>,
+    params: &GenerationParams,
+) -> Result<NaiCredential, AppError> {
+    if !requires_api_key(params) {
+        return Ok(NaiCredential::new(String::new()));
+    }
+    resolve_credential(state, username).await
+}
+
 /// Resolve whose NovelAI key pays for this request.
 ///
 /// `None` means the desktop app, a localhost caller, or an admin account:
@@ -644,6 +657,12 @@ pub fn build_request(params: &GenerationParams) -> Result<serde_json::Value, App
 /// for it.
 pub const UPSCALE_ACTION: &str = "upscale";
 
+/// Standalone on-demand face detailing action on an existing image.
+pub const FACE_DETAIL_ACTION: &str = "face_detail";
+
+/// Standalone on-demand local ComfyUI refine/upscale action on an existing image.
+pub const LOCAL_REFINE_ACTION: &str = "local_refine";
+
 /// NovelAI's upscaler enlarges by a fixed 2x. Not sent: the endpoint takes no
 /// factor, and NovelAI's web client records an upscale as twice the source
 /// size. (It was 4x on the old api.novelai.net route.) Mirrored by
@@ -676,6 +695,110 @@ pub fn is_upscale_request(params: &GenerationParams) -> bool {
         .novelai
         .as_ref()
         .is_some_and(|nai| nai.action == UPSCALE_ACTION)
+}
+
+/// Is this request an on-demand face detailing pass on an existing image?
+pub fn is_face_detail_request(params: &GenerationParams) -> bool {
+    params
+        .novelai
+        .as_ref()
+        .is_some_and(|nai| nai.action == FACE_DETAIL_ACTION)
+}
+
+/// Is this request an on-demand local ComfyUI refine/upscale pass?
+pub fn is_local_refine_request(params: &GenerationParams) -> bool {
+    params
+        .novelai
+        .as_ref()
+        .is_some_and(|nai| nai.action == LOCAL_REFINE_ACTION)
+}
+
+/// Whether this request needs a NovelAI API key before queueing.
+pub fn requires_api_key(params: &GenerationParams) -> bool {
+    if is_local_refine_request(params) {
+        return false;
+    }
+    if is_face_detail_request(params) {
+        return params
+            .novelai
+            .as_ref()
+            .is_none_or(|nai| nai.face_detail.uses_novelai_engine());
+    }
+    true
+}
+
+fn require_input_image<'a>(params: &'a GenerationParams, label: &str) -> Result<&'a str, AppError> {
+    params
+        .input_image
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| AppError::Other(format!("{label} needs an image to work on.")))
+}
+
+fn normalize_local_refine_params(params: &GenerationParams) -> GenerationParams {
+    let mut derived = params.clone();
+    derived.save_pre_upscale_image = false;
+    derived.upscale_enabled = true;
+    if let Some(nai) = derived.novelai.as_mut() {
+        nai.action = "generate".to_string();
+        nai.local_post_process = true;
+        nai.face_detail.enabled = false;
+        nai.save_pre_face_detail = false;
+    }
+    derived
+}
+
+fn normalize_face_detail_params(params: &GenerationParams) -> GenerationParams {
+    let mut derived = params.clone();
+    derived.save_pre_upscale_image = false;
+    derived.upscale_enabled = false;
+    if let Some(nai) = derived.novelai.as_mut() {
+        nai.action = "generate".to_string();
+        nai.face_detail.enabled = true;
+        nai.save_pre_face_detail = false;
+        if !nai.face_detail.uses_novelai_engine() {
+            nai.local_post_process = true;
+        }
+    }
+    derived
+}
+
+fn local_refine_preflight(params: &GenerationParams) -> Result<(), AppError> {
+    require_input_image(params, "Local refine")?;
+    let probe = normalize_local_refine_params(params);
+    if !crate::templates::upscale_standalone::can_run(&probe) {
+        return Err(AppError::Other(
+            "Local refine requires a local checkpoint unless using SeedVR2 or pure pixel upscale (denoise = 0)."
+                .into(),
+        ));
+    }
+    Ok(())
+}
+
+fn face_detail_preflight(params: &GenerationParams) -> Result<(), AppError> {
+    require_input_image(params, "Face detail")?;
+    let nai = params
+        .novelai
+        .as_ref()
+        .ok_or_else(|| AppError::Other("Missing NovelAI parameters.".into()))?;
+    if !nai.face_detail.uses_novelai_engine() {
+        let has_ckpt = nai
+            .local_checkpoint
+            .as_deref()
+            .is_some_and(|c| !c.trim().is_empty());
+        if !has_ckpt {
+            return Err(AppError::Other(
+                "Local face detailer requires a local checkpoint.".into(),
+            ));
+        }
+    } else if models::find(&params.checkpoint).is_none() {
+        return Err(AppError::Other(format!(
+            "Unknown NovelAI model: {}",
+            params.checkpoint
+        )));
+    }
+    Ok(())
 }
 
 /// Read an upscale request, or say why it is not one that can be sent.
@@ -720,6 +843,10 @@ pub fn upscale_input(params: &GenerationParams) -> Result<UpscaleInput, String> 
 pub fn preflight(params: &GenerationParams) -> Result<(), AppError> {
     if is_upscale_request(params) {
         upscale_input(params).map(|_| ()).map_err(AppError::Other)
+    } else if is_local_refine_request(params) {
+        local_refine_preflight(params)
+    } else if is_face_detail_request(params) {
+        face_detail_preflight(params)
     } else {
         build_request(params).map(|_| ())
     }
@@ -1470,6 +1597,13 @@ async fn run_inner(
     params: &GenerationParams,
     credential: &NaiCredential,
 ) -> Result<RunOutcome, AppError> {
+    if is_local_refine_request(params) {
+        return run_on_demand_local_refine(state, sink, prompt_id, params).await;
+    }
+    if is_face_detail_request(params) {
+        return run_on_demand_face_detail(state, sink, prompt_id, params, credential).await;
+    }
+
     // Queued behind any other generation on this account, and dropped from the
     // line if the user cancels while it waits.
     let client = NovelAiClient::new(&state.http_client, credential.as_str())?
@@ -1802,6 +1936,104 @@ async fn run_upscale(
     }
 
     // `node: null` is the frontend's completion signal.
+    sink.emit(
+        "comfyui:executing",
+        serde_json::json!({ "prompt_id": prompt_id, "node": serde_json::Value::Null }),
+    );
+    state.prompt_queue.cleanup_alias(prompt_id);
+    Ok(RunOutcome::Completed)
+}
+
+fn decode_input_png(params: &GenerationParams, label: &str) -> Result<Vec<u8>, AppError> {
+    use base64::Engine as _;
+    let raw = require_input_image(params, label)?;
+    let stripped = payload::strip_data_url(raw).trim();
+    base64::engine::general_purpose::STANDARD
+        .decode(stripped)
+        .map_err(|e| AppError::Other(format!("{label} image could not be decoded: {e}")))
+}
+
+/// Run an on-demand local ComfyUI refine/upscale pass on an existing image
+/// without paying NovelAI Anlas or re-running the base generation.
+async fn run_on_demand_local_refine(
+    state: &Arc<AppState>,
+    sink: &EventSink,
+    prompt_id: &str,
+    params: &GenerationParams,
+) -> Result<RunOutcome, AppError> {
+    let png = decode_input_png(params, "Local refine")?;
+    let derived = normalize_local_refine_params(params);
+    if let Some(refined) =
+        run_local_post_process(state, sink, prompt_id, &derived, &png, 0, false, false).await?
+    {
+        emit_post_process_info(sink, prompt_id, &derived, true, false);
+        deliver_image(sink, prompt_id, &refined).await;
+        sink.emit(
+            "comfyui:executing",
+            serde_json::json!({ "prompt_id": prompt_id, "node": serde_json::Value::Null }),
+        );
+        state.prompt_queue.cleanup_alias(prompt_id);
+        return Ok(RunOutcome::Completed);
+    }
+    Ok(RunOutcome::HandedOff)
+}
+
+/// Run an on-demand face detailing pass on an existing image using either the
+/// NovelAI face detailer or the local ComfyUI face-fix chain.
+async fn run_on_demand_face_detail(
+    state: &Arc<AppState>,
+    sink: &EventSink,
+    prompt_id: &str,
+    params: &GenerationParams,
+    credential: &NaiCredential,
+) -> Result<RunOutcome, AppError> {
+    let png = decode_input_png(params, "Face detail")?;
+    let derived = normalize_face_detail_params(params);
+    let uses_novelai = derived
+        .novelai
+        .as_ref()
+        .is_none_or(|nai| nai.face_detail.uses_novelai_engine());
+
+    if !uses_novelai {
+        if let Some(refined) =
+            run_local_post_process(state, sink, prompt_id, &derived, &png, 0, false, false).await?
+        {
+            emit_post_process_info(sink, prompt_id, &derived, false, true);
+            deliver_image(sink, prompt_id, &refined).await;
+            sink.emit(
+                "comfyui:executing",
+                serde_json::json!({ "prompt_id": prompt_id, "node": serde_json::Value::Null }),
+            );
+            state.prompt_queue.cleanup_alias(prompt_id);
+            return Ok(RunOutcome::Completed);
+        }
+        return Ok(RunOutcome::HandedOff);
+    }
+
+    let client = NovelAiClient::new(&state.http_client, credential.as_str())?
+        .cancel_when(|| state.prompt_queue.is_cancelled(prompt_id));
+    sink.emit(
+        "comfyui:progress",
+        serde_json::json!({
+            "prompt_id": prompt_id,
+            "value": 0,
+            "max": 1,
+            "node": "NovelAI faces",
+        }),
+    );
+    let result = face_detail::run_face_pass(state, sink, prompt_id, &derived, &client, &png).await;
+    client.release();
+    let composite = result?;
+
+    if state.prompt_queue.is_cancelled(prompt_id) {
+        state.prompt_queue.cleanup_alias(prompt_id);
+        return Ok(RunOutcome::Completed);
+    }
+
+    if let Some(out_png) = composite {
+        emit_post_process_info(sink, prompt_id, &derived, false, true);
+        deliver_image(sink, prompt_id, &out_png).await;
+    }
     sink.emit(
         "comfyui:executing",
         serde_json::json!({ "prompt_id": prompt_id, "node": serde_json::Value::Null }),
@@ -3038,5 +3270,48 @@ mod tests {
         assert_eq!(out.get_pixel(1350, 500).0, [240, 190, 90, 255]);
         assert_eq!(out.get_pixel(700, 0), src_img.get_pixel(500, 0));
         assert_eq!(out.get_pixel(700, 999), src_img.get_pixel(500, 999));
+    }
+
+    #[test]
+    fn on_demand_local_refine_and_face_detail_preflight_and_key_requirements() {
+        let mut p = upscale_params(832, 1216, Some("png"));
+        p.positive_prompt.clear();
+        p.upscale_method = "model".into();
+        p.upscale_denoise = 0.0;
+        {
+            let nai = p.novelai.as_mut().unwrap();
+            nai.action = LOCAL_REFINE_ACTION.into();
+            nai.local_checkpoint = None;
+        }
+        assert!(!requires_api_key(&p));
+        assert!(preflight(&p).is_ok());
+
+        // Non-zero denoise without SeedVR2 needs a local checkpoint.
+        p.upscale_denoise = 0.35;
+        assert!(preflight(&p).is_err());
+        p.novelai.as_mut().unwrap().local_checkpoint = Some("illustrious.safetensors".into());
+        assert!(preflight(&p).is_ok());
+
+        // SeedVR2 is checkpoint-free too.
+        p.novelai.as_mut().unwrap().local_checkpoint = None;
+        p.upscale_method = "seedvr2".into();
+        assert!(preflight(&p).is_ok());
+
+        // Face detail with local engine needs no NovelAI API key, needs local_checkpoint.
+        {
+            let nai = p.novelai.as_mut().unwrap();
+            nai.action = FACE_DETAIL_ACTION.into();
+            nai.face_detail.detailer_engine = "local".into();
+            nai.local_checkpoint = None;
+        }
+        assert!(!requires_api_key(&p));
+        assert!(preflight(&p).is_err());
+        p.novelai.as_mut().unwrap().local_checkpoint = Some("illustrious.safetensors".into());
+        assert!(preflight(&p).is_ok());
+
+        // Face detail with NovelAI engine requires API key + known NAI model, allows blank prompt.
+        p.novelai.as_mut().unwrap().face_detail.detailer_engine = "novelai".into();
+        assert!(requires_api_key(&p));
+        assert!(preflight(&p).is_ok());
     }
 }

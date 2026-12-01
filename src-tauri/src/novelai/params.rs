@@ -295,6 +295,21 @@ pub struct NovelAiFaceDetail {
     /// image's short side (`0.0` repaints every detected face).
     #[serde(default)]
     pub max_face_ratio: f64,
+    /// `img2img` (full padded crop) or `infill` (segmentation-masked inpaint,
+    /// falling back to `img2img` on V5 Curated which lacks native inpainting).
+    #[serde(default = "default_face_repaint_mode")]
+    pub repaint_mode: String,
+    /// Preserve enabled character Precise References on face crops (costume/style-only
+    /// refs and vibes are always stripped).
+    #[serde(default)]
+    pub keep_character_reference: bool,
+    /// `high` or `medium` (when supported by the active NovelAI model and no
+    /// active Precise References override it).
+    #[serde(default = "default_effort")]
+    pub effort: String,
+    /// Suppress NovelAI Variety+ (`skip_cfg_above_sigma`) on face crops.
+    #[serde(default = "default_true")]
+    pub disable_variety_plus: bool,
 }
 
 impl Default for NovelAiFaceDetail {
@@ -317,6 +332,10 @@ impl Default for NovelAiFaceDetail {
             use_seg_mask: true,
             color_match: true,
             max_face_ratio: 0.0,
+            repaint_mode: default_face_repaint_mode(),
+            keep_character_reference: false,
+            effort: default_effort(),
+            disable_variety_plus: true,
         }
     }
 }
@@ -646,6 +665,10 @@ fn default_local_pass_order() -> String {
 
 fn default_face_prompt_mode() -> String {
     "auto".to_string()
+}
+
+fn default_face_repaint_mode() -> String {
+    "img2img".to_string()
 }
 
 fn default_anlas_policy() -> String {

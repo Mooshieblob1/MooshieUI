@@ -281,6 +281,10 @@ export function createDefaultNovelAiFaceDetail(): NovelAiFaceDetail {
     use_seg_mask: true,
     color_match: true,
     max_face_ratio: 0.0,
+    repaint_mode: "img2img",
+    keep_character_reference: false,
+    effort: "high",
+    disable_variety_plus: true,
   };
 }
 

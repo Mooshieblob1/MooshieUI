@@ -144,6 +144,16 @@ pub async fn run_face_pass(
         .iter()
         .filter(|c| c.enabled && !c.prompt.trim().is_empty())
         .count();
+    let use_infill = detail.repaint_mode.eq_ignore_ascii_case("infill")
+        && supports_native_infill(&params.checkpoint);
+    if detail.repaint_mode.eq_ignore_ascii_case("infill")
+        && !supports_native_infill(&params.checkpoint)
+    {
+        log::info!(
+            "NovelAI {prompt_id}: face detail infill requested on '{}', which lacks native inpainting; falling back to img2img",
+            params.checkpoint
+        );
+    }
     let needs_upfront_tags = active_chars > 1 && !nai.use_coords;
     let mut pre_tags: Vec<Vec<String>> = Vec::new();
     if needs_upfront_tags {
@@ -180,7 +190,7 @@ pub async fn run_face_pass(
     );
 
     let total = planned.len();
-    let steps = crop_steps(&detail);
+    let steps = effective_crop_steps(params, &detail);
     let max_progress = (total as u32).saturating_mul(steps);
     let mut painted = 0usize;
     let mut failure: Option<&'static str> = None;
@@ -230,6 +240,36 @@ pub async fn run_face_pass(
             plan.req_h,
             tier
         );
+        let others: Vec<&_> = kept_regions
+            .iter()
+            .enumerate()
+            .filter(|(j, _)| *j != index)
+            .map(|(_, r)| r)
+            .collect();
+        let needs_seg_alpha = (detail.use_seg_mask && region.mask_png.is_some()) || use_infill;
+        let yolo_alpha = if needs_seg_alpha {
+            Some(crate::novelai::char_pr_pass::build_yolo_mask_alpha(
+                plan,
+                region,
+                &others,
+                detail.feather,
+            ))
+        } else {
+            None
+        };
+        let infill_mask_b64 = if use_infill {
+            yolo_alpha
+                .as_deref()
+                .and_then(|alpha| encode_infill_mask_b64(plan, alpha))
+        } else {
+            None
+        };
+        let mask_alpha = if detail.use_seg_mask && region.mask_png.is_some() {
+            yolo_alpha
+        } else {
+            None
+        };
+
         let node = format!("NovelAI face {}/{total}", index + 1);
         let done_before = index as u32 * steps;
         sink.emit(
@@ -249,11 +289,12 @@ pub async fn run_face_pass(
         let char_negative = matched_char
             .map(|c| super::prompt_syntax::from_novelai(&c.negative_prompt))
             .filter(|s| !s.trim().is_empty());
-        let crop_params = crop_request_with_negative(
+        let crop_params = crop_request_full(
             params,
             plan,
             &prompt,
             encoded,
+            infill_mask_b64,
             index,
             char_negative.as_deref(),
         );
@@ -265,6 +306,11 @@ pub async fn run_face_pass(
                 break;
             }
         };
+        let req_steps = body
+            .pointer("/parameters/steps")
+            .and_then(|v| v.as_u64())
+            .map_or(steps, |v| v as u32)
+            .max(1);
         if index > 0 {
             tokio::time::sleep(FACE_GAP).await;
         }
@@ -293,7 +339,7 @@ pub async fn run_face_pass(
                 sink.emit(
                     "comfyui:progress",
                     serde_json::json!({
-                        "prompt_id": prompt_id, "value": done_before + (step + 1).min(steps),
+                        "prompt_id": prompt_id, "value": done_before + (step + 1).min(req_steps),
                         "max": max_progress, "node": node,
                     }),
                 );
@@ -321,22 +367,6 @@ pub async fn run_face_pass(
                 failure = Some("readback_failed");
                 break;
             }
-        };
-        let mask_alpha = if detail.use_seg_mask && region.mask_png.is_some() {
-            let others: Vec<&_> = kept_regions
-                .iter()
-                .enumerate()
-                .filter(|(j, _)| *j != index)
-                .map(|(_, r)| r)
-                .collect();
-            Some(crate::novelai::char_pr_pass::build_yolo_mask_alpha(
-                plan,
-                region,
-                &others,
-                detail.feather,
-            ))
-        } else {
-            None
         };
         face_pass::composite_face_masked(
             &mut base,
@@ -395,6 +425,59 @@ pub(super) fn face_seed(seed: i64, index: usize) -> i64 {
     (seed.rem_euclid(modulus) + offset) % modulus
 }
 
+/// Whether `checkpoint` has a native inpainting model of its own.
+///
+/// V5 Curated currently substitutes V4.5 Curated for `infill`, so face
+/// crops stay on native `img2img` rather than changing model family mid-pass.
+fn supports_native_infill(checkpoint: &str) -> bool {
+    crate::novelai::models::find(checkpoint).is_some_and(|m| {
+        m.inpainting_id
+            .is_some_and(|id| id != crate::novelai::models::V45_CURATED_INPAINTING.id)
+    })
+}
+
+/// Convert crop-space alpha weights (`plan.w * plan.h`) into an 8x8-latent
+/// aligned binary PNG mask encoded as base64 for NovelAI `infill`.
+fn encode_infill_mask_b64(plan: &CropPlan, mask_alpha: &[f32]) -> Option<String> {
+    let w = plan.w as usize;
+    let h = plan.h as usize;
+    if w == 0 || h == 0 || mask_alpha.len() != w * h {
+        return None;
+    }
+    let mut gray = image::GrayImage::new(plan.w, plan.h);
+    for (idx, p) in gray.pixels_mut().enumerate() {
+        p.0[0] = if mask_alpha[idx] >= 0.35 { 255 } else { 0 };
+    }
+    let (_, full_mask) =
+        crate::novelai::infill::quantize_mask_to_latent_grid(&gray, plan.req_w, plan.req_h);
+    if !crate::novelai::infill::mask_has_selection(&full_mask) {
+        return None;
+    }
+    let png = crate::novelai::infill::encode_binary_mask_png(&full_mask).ok()?;
+    Some(base64::engine::general_purpose::STANDARD.encode(&png))
+}
+
+/// Retain only enabled Character references, stripping outfit-only and
+/// style-only cues so costume/scene details do not overwrite the face crop.
+fn retain_character_references(
+    refs: Vec<crate::novelai::params::NovelAiDirectorReference>,
+) -> Vec<crate::novelai::params::NovelAiDirectorReference> {
+    refs.into_iter()
+        .filter_map(|mut r| {
+            if !r.enabled || r.image.trim().is_empty() {
+                return None;
+            }
+            let normalized = match r.description.as_str() {
+                "character" | "character_mainoutfit" => "character",
+                "character&style" | "character&style_anyoutfit" => "character&style",
+                _ => return None,
+            };
+            r.description = normalized.to_string();
+            Some(r)
+        })
+        .collect()
+}
+
 /// The request for one face crop.
 ///
 /// Split out and pure so the things that must *not* survive into a face
@@ -402,11 +485,12 @@ pub(super) fn face_seed(seed: i64, index: usize) -> i64 {
 /// and the scene prompt. A character box that reached a face crop would place
 /// a second character inside it, and `use_coords` would move the one face
 /// there is off-centre.
-fn crop_request_with_negative(
+fn crop_request_full(
     params: &GenerationParams,
     plan: &CropPlan,
     prompt: &str,
     image: String,
+    mask_b64: Option<String>,
     index: usize,
     character_negative: Option<&str>,
 ) -> GenerationParams {
@@ -437,29 +521,65 @@ fn crop_request_with_negative(
         face_seed(params.seed, index)
     };
     out.input_image = Some(image);
-    out.mask_image = None;
+
+    let wants_infill = detail.repaint_mode.eq_ignore_ascii_case("infill")
+        && supports_native_infill(&out.checkpoint);
+    let active_mask = if wants_infill { mask_b64 } else { None };
+    let infill_active = active_mask.is_some();
+    out.mask_image = active_mask;
 
     if let Some(nai) = out.novelai.as_mut() {
-        nai.action = "img2img".to_string();
-        // The face panel sets its own steps, and Medium effort would pin them
-        // to 14 behind its back. Crops stay on the full checkpoint.
-        nai.effort = crate::novelai::models::EFFORT_HIGH.to_string();
+        nai.action = if infill_active { "infill" } else { "img2img" }.to_string();
+        nai.effort = if detail
+            .effort
+            .trim()
+            .eq_ignore_ascii_case(crate::novelai::models::EFFORT_MEDIUM)
+        {
+            crate::novelai::models::EFFORT_MEDIUM
+        } else {
+            crate::novelai::models::EFFORT_HIGH
+        }
+        .to_string();
+        if detail.disable_variety_plus {
+            nai.variety_plus = false;
+        }
         nai.strength = detail.strength;
+        if infill_active {
+            nai.inpaint_strength = detail.strength;
+            nai.add_original_image = true;
+        }
         // The crop is a real image, not a blank canvas: added noise only fights
         // the structure the pass is meant to preserve.
         nai.noise = 0.0;
         nai.characters = Vec::new();
         nai.use_coords = false;
-        // References belong to the whole scene: sending them on every face crop
-        // would charge extra Anlas per face and inject full-body/outfit cues.
+        // Vibe refs belong to the full scene composition; Character Precise Refs
+        // are optionally preserved (character-only, stripped of outfit tags).
         nai.vibes.clear();
-        nai.director_references.clear();
+        if detail.keep_character_reference {
+            let kept = std::mem::take(&mut nai.director_references);
+            nai.director_references = retain_character_references(kept);
+        } else {
+            nai.director_references.clear();
+        }
         // Nothing downstream of the face pass runs a second time.
         nai.local_post_process = false;
         nai.face_detail = Default::default();
         nai.multi_char_pr = Default::default();
     }
     out
+}
+
+#[cfg(test)]
+fn crop_request_with_negative(
+    params: &GenerationParams,
+    plan: &CropPlan,
+    prompt: &str,
+    image: String,
+    index: usize,
+    character_negative: Option<&str>,
+) -> GenerationParams {
+    crop_request_full(params, plan, prompt, image, None, index, character_negative)
 }
 
 #[cfg(test)]
@@ -471,6 +591,45 @@ fn crop_request(
     index: usize,
 ) -> GenerationParams {
     crop_request_with_negative(params, plan, prompt, image, index, None)
+}
+
+/// Steps one crop request will run, after the free-window clamp and Medium effort.
+fn effective_crop_steps(params: &GenerationParams, detail: &NovelAiFaceDetail) -> u32 {
+    if detail
+        .effort
+        .trim()
+        .eq_ignore_ascii_case(crate::novelai::models::EFFORT_MEDIUM)
+    {
+        if let Some(model) = crate::novelai::models::find(&params.checkpoint) {
+            let infill_ok = detail.repaint_mode.eq_ignore_ascii_case("infill")
+                && supports_native_infill(&params.checkpoint);
+            let effective_model = crate::novelai::models::effective_for_action(
+                model,
+                if infill_ok { "infill" } else { "img2img" },
+            );
+            let has_char_ref = detail.keep_character_reference
+                && (!infill_ok || effective_model.precise_reference_inpainting)
+                && params.novelai.as_ref().is_some_and(|n| {
+                    n.director_references.iter().any(|r| {
+                        r.enabled
+                            && !r.image.trim().is_empty()
+                            && matches!(
+                                r.description.as_str(),
+                                "character"
+                                    | "character_mainoutfit"
+                                    | "character&style"
+                                    | "character&style_anyoutfit"
+                            )
+                    })
+                });
+            if crate::novelai::models::uses_medium_effort(effective_model, &detail.effort)
+                && !has_char_ref
+            {
+                return crate::novelai::models::MEDIUM_EFFORT_STEPS;
+            }
+        }
+    }
+    crop_steps(detail)
 }
 
 /// Steps one crop request will run, after the free-window clamp.
@@ -929,6 +1088,118 @@ mod tests {
         assert_eq!(
             out.negative_prompt,
             "lowres, blurry, ugly, extra_eyes, bad teeth"
+        );
+    }
+
+    #[test]
+    fn infill_repaint_mode_sets_mask_and_inpaint_strength_on_v5_full() {
+        let mut base = params();
+        base.checkpoint = "nai-diffusion-5-full".into();
+        let detail = &mut base.novelai.as_mut().unwrap().face_detail;
+        detail.repaint_mode = "infill".into();
+        detail.strength = 0.45;
+
+        let alpha = vec![1.0_f32; (plan().w * plan().h) as usize];
+        let mask_b64 = encode_infill_mask_b64(&plan(), &alpha);
+        assert!(mask_b64.is_some());
+
+        let out = crop_request_full(&base, &plan(), "portrait", "AAAA".into(), mask_b64, 0, None);
+        assert!(out.mask_image.is_some());
+        let nai = out.novelai.as_ref().unwrap();
+        assert_eq!(nai.action, "infill");
+        assert!((nai.inpaint_strength - 0.45).abs() < 1e-9);
+        assert!(nai.add_original_image);
+
+        let body = build_request(&out).expect("valid infill crop request");
+        assert_eq!(body["action"], "infill");
+        assert!(body["parameters"].get("mask").is_some());
+    }
+
+    #[test]
+    fn infill_repaint_mode_falls_back_to_img2img_on_v5_curated() {
+        let mut base = params();
+        base.checkpoint = "nai-diffusion-5-curated".into();
+        base.novelai.as_mut().unwrap().face_detail.repaint_mode = "infill".into();
+
+        let out = crop_request_full(
+            &base,
+            &plan(),
+            "portrait",
+            "AAAA".into(),
+            Some("MASK".into()),
+            0,
+            None,
+        );
+        assert!(out.mask_image.is_none());
+        assert_eq!(out.novelai.as_ref().unwrap().action, "img2img");
+    }
+
+    #[test]
+    fn keep_character_reference_preserves_char_and_strips_outfit_and_vibes() {
+        use crate::novelai::params::{NovelAiDirectorReference, NovelAiVibe};
+
+        let mut base = params();
+        let nai = base.novelai.as_mut().unwrap();
+        nai.face_detail.keep_character_reference = true;
+        nai.vibes = vec![NovelAiVibe {
+            encoding: Some("encoded".into()),
+            strength: 0.6,
+            ..Default::default()
+        }];
+        nai.director_references = vec![
+            NovelAiDirectorReference {
+                image: "charpng".into(),
+                description: "character_mainoutfit".into(),
+                strength: 0.9,
+                fidelity: 1.0,
+                enabled: true,
+                ..Default::default()
+            },
+            NovelAiDirectorReference {
+                image: "outfitpng".into(),
+                description: "costume".into(),
+                strength: 1.0,
+                fidelity: 1.0,
+                enabled: true,
+                ..Default::default()
+            },
+        ];
+
+        let out = crop_request(&base, &plan(), "portrait", "AAAA".into(), 0);
+        let out_nai = out.novelai.unwrap();
+        assert!(out_nai.vibes.is_empty());
+        assert_eq!(out_nai.director_references.len(), 1);
+        assert_eq!(out_nai.director_references[0].image, "charpng");
+        assert_eq!(out_nai.director_references[0].description, "character");
+    }
+
+    #[test]
+    fn face_effort_and_disable_variety_plus_controls_apply_to_crop() {
+        let mut base = params();
+        base.checkpoint = "nai-diffusion-5-full".into();
+        let nai = base.novelai.as_mut().unwrap();
+        nai.variety_plus = true;
+        nai.face_detail.effort = "medium".into();
+        nai.face_detail.disable_variety_plus = true;
+
+        let out = crop_request(&base, &plan(), "portrait", "AAAA".into(), 0);
+        let body = build_request(&out).expect("valid medium crop");
+        assert_eq!(body["model"], "nai-diffusion-5-full-medium");
+        assert_eq!(body["parameters"]["steps"], 14);
+        assert!(body["parameters"]["skip_cfg_above_sigma"].is_null());
+
+        base.novelai
+            .as_mut()
+            .unwrap()
+            .face_detail
+            .disable_variety_plus = false;
+        let out_vp = crop_request(&base, &plan(), "portrait", "AAAA".into(), 0);
+        let body_vp = build_request(&out_vp).expect("valid variety crop");
+        assert!(
+            body_vp["parameters"]["skip_cfg_above_sigma"]
+                .as_f64()
+                .unwrap()
+                > 0.0
         );
     }
 }

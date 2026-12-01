@@ -270,6 +270,14 @@ export interface NovelAiFaceDetail {
   color_match: boolean;
   /** Skip faces whose unpadded box exceeds this fraction of the short side (0 = off). */
   max_face_ratio: number;
+  /** "img2img" | "infill". */
+  repaint_mode: string;
+  /** Keep enabled character Precise References on face crops (never outfits/vibes). */
+  keep_character_reference: boolean;
+  /** "high" | "medium" when supported by the model. */
+  effort: string;
+  /** Suppress NovelAI Variety+ (`skip_cfg_above_sigma`) on face crops. */
+  disable_variety_plus: boolean;
 }
 
 /**
