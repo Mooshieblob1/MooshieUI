@@ -4082,6 +4082,15 @@ async fn dispatch_command(
             let status = crate::cloud::key_status(&state, username).await;
             serde_json::to_value(status).map_err(|e| e.to_string())
         }
+        "check_comfy_credits_status" => {
+            let key = crate::cloud::resolve_comfy_api_key(&state, username).await;
+            let status = crate::prompt_assistant::comfy::fetch_credits_status(
+                &state.http_client,
+                key.as_deref(),
+            )
+            .await;
+            serde_json::to_value(status).map_err(|e| e.to_string())
+        }
         // Scene voice steps. Each account pays with its own ElevenLabs key
         // and keeps its own takes, so these are open to every account.
         "elevenlabs_subscription" => {
@@ -4199,6 +4208,20 @@ async fn dispatch_command(
                 .await
                 .map_err(|e| e.to_string())?;
             Ok(serde_json::json!(prompt_id))
+        }
+        "comfy_video_generate" => {
+            let params: crate::comfyui::types::GenerationParams =
+                serde_json::from_value(args["params"].clone())
+                    .map_err(|e| format!("Invalid params: {e}"))?;
+            let sink = crate::novelai::EventSink::new(
+                Arc::clone(&state),
+                #[cfg(feature = "desktop")]
+                None,
+            );
+            let resp = crate::cloud::video::comfy_h3::start(&state, username, params, sink)
+                .await
+                .map_err(|e| e.to_string())?;
+            serde_json::to_value(resp).map_err(|e| e.to_string())
         }
         "scene_keyframe" => {
             let request: crate::cloud::scene::keyframe::KeyframeRequest =
@@ -10615,6 +10638,8 @@ mod nai_key_tests {
             "scene_list_sfx",
             "scene_load_sfx",
             "scene_delete_sfx",
+            "check_comfy_credits_status",
+            "comfy_video_generate",
         ] {
             assert_eq!(min_role_for_command(command), UserRole::User);
         }

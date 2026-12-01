@@ -1,12 +1,20 @@
 import type { LlmPresetManifest, OpenRouterPresetId } from "../types/index.js";
 
 export const OPENROUTER_CREDITS_URL = "https://openrouter.ai/settings/credits";
+export const COMFY_CREDITS_URL = "https://platform.comfy.org/profile";
+export const COMFY_API_KEYS_URL = "https://platform.comfy.org/profile/api-keys";
 
-export type OpenRouterRecoveryKind = "insufficient_credits" | "rate_limited";
+export type OpenRouterRecoveryKind =
+  | "insufficient_credits"
+  | "rate_limited"
+  | "comfy_insufficient_credits"
+  | "comfy_rate_limited"
+  | "comfy_invalid_key";
 
 /**
- * Inspect an error message from the backend and decide if OpenRouter quick
- * recovery actions (add credits / switch preset / switch to local) apply.
+ * Inspect an error message from the backend and decide if OpenRouter or Comfy
+ * quick recovery actions (add credits / API keys / switch preset / switch to
+ * local) apply.
  */
 export function classifyOpenRouterError(
   msg: string,
@@ -14,6 +22,15 @@ export function classifyOpenRouterError(
 ): OpenRouterRecoveryKind | null {
   const lower = (msg ?? "").toLowerCase();
   if (!lower) return null;
+  if (lower.includes("comfy_insufficient_credits") || lower.includes("comfy_account_issue")) {
+    return "comfy_insufficient_credits";
+  }
+  if (lower.includes("comfy_invalid_key")) {
+    return "comfy_invalid_key";
+  }
+  if (lower.includes("comfy_rate_limited")) {
+    return "comfy_rate_limited";
+  }
   if (lower.includes("openrouter_insufficient_credits")) {
     return "insufficient_credits";
   }
@@ -23,9 +40,25 @@ export function classifyOpenRouterError(
   ) {
     return "rate_limited";
   }
-  const isOpenRouter =
-    (activeProvider ?? "").trim().toLowerCase() === "openrouter" ||
-    lower.includes("openrouter");
+  const providerLower = (activeProvider ?? "").trim().toLowerCase();
+  const isComfy = providerLower === "comfy" || lower.includes("api.comfy.org");
+  if (isComfy) {
+    if (
+      /\b402\b/.test(lower) ||
+      lower.includes("insufficient credits") ||
+      lower.includes("payment required")
+    ) {
+      return "comfy_insufficient_credits";
+    }
+    if (/\b(401|403)\b/.test(lower)) {
+      return "comfy_invalid_key";
+    }
+    if (/\b429\b/.test(lower) || lower.includes("rate limit")) {
+      return "comfy_rate_limited";
+    }
+    return null;
+  }
+  const isOpenRouter = providerLower === "openrouter" || lower.includes("openrouter");
   if (!isOpenRouter) return null;
   if (
     /\b402\b/.test(lower) ||

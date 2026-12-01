@@ -101,6 +101,13 @@ import {
   computeH3Dimensions,
   computeH3FrameLength,
 } from "../utils/videoParams.js";
+import {
+  COMFY_VIDEO_MODELS,
+  DEFAULT_COMFY_VIDEO_MODEL,
+  coerceComfyVideoModelForVariant,
+  comfyVideoModelSpec,
+  normalizeComfyVideoResolution,
+} from "../utils/comfyVideo.js";
 import type { NaiLanguageChoice } from "../utils/naiLanguage.js";
 import {
   clampMagnitude,
@@ -131,6 +138,7 @@ import type {
   VideoAcceleration,
   VideoTurboPreset,
   VideoVdnPrecision,
+  ComfyH3Model,
 } from "../types/index.js";
 import { models } from "./models.svelte.js";
 import { styles } from "./styles.svelte.js";
@@ -1158,6 +1166,42 @@ class GenerationStore {
   videoClipModel = $state<string | null>(null);
   videoVaeModel = $state<string | null>(null);
   videoAudioVaeModel = $state<string | null>(null);
+  /** Whether MiniMax H3 video runs via Comfy Cloud (Comfy Credits partner nodes). */
+  videoUseComfyCloud = $state(false);
+  videoComfyModel = $state<ComfyH3Model>(DEFAULT_COMFY_VIDEO_MODEL);
+  videoComfyResolution = $state<string>("768P");
+
+  setVideoUseComfyCloud(enabled: boolean): void {
+    this.videoUseComfyCloud = enabled;
+    this.coerceComfyVideoSettings();
+    this.saveSettings();
+  }
+
+  setVideoComfyModel(model: ComfyH3Model): void {
+    this.videoComfyModel = model;
+    if (!comfyVideoModelSpec(model).supportsRef2va && this.videoVariant === "ref2va") {
+      this.videoVariant = "fl2va";
+    }
+    this.coerceComfyVideoSettings();
+    this.saveSettings();
+  }
+
+  coerceComfyVideoSettings(): void {
+    this.videoComfyModel = this.videoUseComfyCloud
+      ? coerceComfyVideoModelForVariant(this.videoComfyModel, this.videoVariant)
+      : comfyVideoModelSpec(this.videoComfyModel).id;
+    this.videoComfyResolution = normalizeComfyVideoResolution(
+      this.videoComfyModel,
+      this.videoComfyResolution,
+    );
+    if (this.videoUseComfyCloud) {
+      const spec = comfyVideoModelSpec(this.videoComfyModel);
+      this.videoDurationSeconds = Math.max(
+        spec.minDuration,
+        Math.min(spec.maxDuration, Math.round(this.videoDurationSeconds || spec.minDuration)),
+      );
+    }
+  }
 
   /** Frame count the backend will use for the current duration. */
   get videoFrameLength(): number {
@@ -1221,6 +1265,13 @@ class GenerationStore {
 
   /** Whether the video mode has everything it needs to submit a generation. */
   get videoReady(): boolean {
+    if (this.videoUseComfyCloud) {
+      if (!this.positivePrompt.trim()) return false;
+      if (this.videoVariant === "ref2va" && this.videoRefImageFilenames.length === 0) {
+        return false;
+      }
+      return true;
+    }
     if (this.videoSaveDraft && (!this.videoDraftFits || !this.videoDraftNodesReady)) return false;
     if (this.videoAccelerationInstalling) return false;
     if (this.videoAcceleration !== "standard" && !this.videoAccelerationReady) return false;
@@ -3465,6 +3516,15 @@ class GenerationStore {
     if (saved.videoVaeModel !== undefined) this.videoVaeModel = saved.videoVaeModel;
     if (saved.videoAudioVaeModel !== undefined)
       this.videoAudioVaeModel = saved.videoAudioVaeModel;
+    if (saved.videoUseComfyCloud !== undefined)
+      this.videoUseComfyCloud = Boolean(saved.videoUseComfyCloud);
+    const savedComfyModel = COMFY_VIDEO_MODELS.find((m) => m.id === saved.videoComfyModel);
+    if (savedComfyModel) {
+      this.videoComfyModel = savedComfyModel.id;
+    }
+    if (typeof saved.videoComfyResolution === "string")
+      this.videoComfyResolution = saved.videoComfyResolution;
+    this.coerceComfyVideoSettings();
     // Merged over the defaults rather than assigned, so a settings blob
     // written by an older build still gets every field NovelAI now needs.
     if (saved.novelaiSettings !== undefined) {
@@ -3840,6 +3900,9 @@ class GenerationStore {
         videoClipModel: this.videoClipModel,
         videoVaeModel: this.videoVaeModel,
         videoAudioVaeModel: this.videoAudioVaeModel,
+        videoUseComfyCloud: this.videoUseComfyCloud,
+        videoComfyModel: this.videoComfyModel,
+        videoComfyResolution: this.videoComfyResolution,
         novelaiSettings: this.novelaiSettings,
         showNovelaiUsage: this.showNovelaiUsage,
         naiEnhanceLanguage: this.naiEnhanceLanguage,
@@ -4047,6 +4110,9 @@ class GenerationStore {
       videoClipModel: this.videoClipModel,
       videoVaeModel: this.videoVaeModel,
       videoAudioVaeModel: this.videoAudioVaeModel,
+      videoUseComfyCloud: this.videoUseComfyCloud,
+      videoComfyModel: this.videoComfyModel,
+      videoComfyResolution: this.videoComfyResolution,
       novelaiSettings: this.novelaiSettings,
       showNovelaiUsage: this.showNovelaiUsage,
       naiEnhanceLanguage: this.naiEnhanceLanguage,
@@ -5143,6 +5209,9 @@ class GenerationStore {
       // Node widgets rather than `timeline_data` keys, so they travel beside it.
       video_timeline_custom_motion: timeline?.useCustomMotion ?? false,
       video_timeline_custom_audio: timeline?.useCustomAudio ?? false,
+      video_comfy_cloud_enabled: this.videoUseComfyCloud,
+      video_comfy_model: this.videoComfyModel,
+      video_comfy_resolution: this.videoComfyResolution,
       // Null for every local generation, so the backend's NovelAI branch is
       // never reachable from one.
       novelai: this.novelAiParams(novelAiCharacters.characters),

@@ -6,6 +6,7 @@
 //! [`VideoModel`] variant, its capabilities and price, and a request builder
 //! in its provider module.
 
+pub mod comfy_h3;
 pub mod fal;
 
 use serde::{Deserialize, Serialize};

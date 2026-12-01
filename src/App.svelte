@@ -41,6 +41,7 @@
   } from "./lib/stores/naiImageEnhance.svelte.js";
   import { models } from "./lib/stores/models.svelte.js";
   import { novelai } from "./lib/stores/novelai.svelte.js";
+  import { comfyCredits } from "./lib/stores/comfyCredits.svelte.js";
   import { needsKrea2RefusalLora } from "./lib/utils/krea2Encoder.js";
   import { notifyKrea2RefusalLoraMissing } from "./lib/utils/krea2UncensoredSetup.js";
   import { BETA57_SCHEDULER } from "./lib/utils/samplingRecommendation.js";
@@ -3191,6 +3192,7 @@
 
     // Prompt assistant: detect hardware + pre-select recommended model at launch.
     promptAssistant.init();
+    void comfyCredits.ensureLoaded();
 
     // Set up event listeners BEFORE starting so we don't miss events
     await Promise.all([
@@ -3682,7 +3684,10 @@
           { duration_seconds: durationSeconds, fps: videoFps, generationTimeMs },
           true,
         );
-        if (typeof data.prompt_id === "string") animeScene.recordClip(data.prompt_id, videoFilename);
+        if (typeof data.prompt_id === "string") {
+          animeScene.recordClip(data.prompt_id, videoFilename);
+          if (data.prompt_id.startsWith("comfy-h3-")) void comfyCredits.refresh();
+        }
 
         // Play it in the progress preview. The gallery URL is Range-served, so
         // the preview never buffers the whole clip.

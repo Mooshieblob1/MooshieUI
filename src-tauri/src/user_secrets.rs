@@ -59,6 +59,8 @@ pub struct SecretsFile {
     pub fal_api_key: Option<SealedValue>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub segmind_api_key: Option<SealedValue>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub comfy_api_key: Option<SealedValue>,
 }
 
 /// Current `SecretsFile::version`, written on every save.
@@ -72,14 +74,16 @@ pub enum ProviderKey {
     ElevenLabs,
     Fal,
     Segmind,
+    Comfy,
 }
 
 impl ProviderKey {
-    pub const ALL: [ProviderKey; 4] = [
+    pub const ALL: [ProviderKey; 5] = [
         ProviderKey::NovelAi,
         ProviderKey::ElevenLabs,
         ProviderKey::Fal,
         ProviderKey::Segmind,
+        ProviderKey::Comfy,
     ];
 }
 
@@ -90,6 +94,7 @@ impl SecretsFile {
             ProviderKey::ElevenLabs => &self.elevenlabs_api_key,
             ProviderKey::Fal => &self.fal_api_key,
             ProviderKey::Segmind => &self.segmind_api_key,
+            ProviderKey::Comfy => &self.comfy_api_key,
         }
     }
 
@@ -99,6 +104,7 @@ impl SecretsFile {
             ProviderKey::ElevenLabs => &mut self.elevenlabs_api_key,
             ProviderKey::Fal => &mut self.fal_api_key,
             ProviderKey::Segmind => &mut self.segmind_api_key,
+            ProviderKey::Comfy => &mut self.comfy_api_key,
         }
     }
 }

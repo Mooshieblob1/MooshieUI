@@ -247,6 +247,12 @@ pub struct LlmProviderState {
 
 /// Project the provider-relevant slice of config, minus the secret.
 pub fn state_of(cfg: &AppConfig) -> LlmProviderState {
+    let api_key_configured = !cfg.llm_external_api_key.trim().is_empty()
+        || (cfg.llm_provider == "comfy"
+            && cfg
+                .comfy_api_key
+                .as_deref()
+                .is_some_and(|k| !k.trim().is_empty()));
     LlmProviderState {
         provider: cfg.llm_provider.clone(),
         base_url: cfg.llm_external_base_url.clone(),
@@ -254,7 +260,7 @@ pub fn state_of(cfg: &AppConfig) -> LlmProviderState {
         fallback_models: cfg.llm_fallback_models.clone(),
         openrouter_preset: cfg.llm_openrouter_preset.clone(),
         fallback_local: cfg.llm_fallback_local,
-        api_key_configured: !cfg.llm_external_api_key.trim().is_empty(),
+        api_key_configured,
         oauth: provider(&cfg.llm_provider).is_some_and(|p| p.oauth),
         companion: super::companion::is_companion(&cfg.llm_provider),
         signed_in: super::companion::connected(&cfg.llm_provider),
@@ -308,6 +314,14 @@ pub async fn select(
                 cfg.llm_external_model = free.primary_model.clone();
                 cfg.llm_fallback_models = fallback_list(&free.primary_model, &free.fallback_models);
                 cfg.llm_openrouter_preset = "free".to_string();
+            } else if provider_id == "comfy" {
+                cfg.llm_external_model = known.default_model.to_string();
+                let defaults: Vec<String> = super::comfy::COMFY_DEFAULT_FALLBACKS
+                    .iter()
+                    .map(|s| (*s).to_string())
+                    .collect();
+                cfg.llm_fallback_models = fallback_list(known.default_model, &defaults);
+                cfg.llm_openrouter_preset.clear();
             } else {
                 cfg.llm_external_model = known.default_model.to_string();
                 // Model names belong to the provider that serves them.
@@ -349,6 +363,15 @@ pub async fn store_key(
             return;
         }
         cfg.llm_external_api_key = api_key.trim().to_string();
+        if cfg.llm_provider == "comfy"
+            && !cfg.llm_external_api_key.is_empty()
+            && cfg
+                .comfy_api_key
+                .as_deref()
+                .is_none_or(|k| k.trim().is_empty())
+        {
+            cfg.comfy_api_key = Some(cfg.llm_external_api_key.clone());
+        }
         // A pasted key supersedes any signed-in session, and an empty one is
         // the sign-out path, so either way the OAuth session goes with it.
         clear_oauth_session(cfg);
@@ -767,14 +790,18 @@ pub async fn list_available_models(
     config: &RwLock<AppConfig>,
 ) -> Result<Vec<String>, AppError> {
     ensure_fresh_token(client, config).await;
-    let (provider_id, base_url, api_key) = {
+    let (provider_id, base_url, api_key, comfyui_path) = {
         let cfg = config.read().await;
         (
             cfg.llm_provider.clone(),
             cfg.llm_external_base_url.clone(),
             cfg.llm_api_key(),
+            cfg.comfyui_path.clone(),
         )
     };
+    if provider_id == "comfy" {
+        return Ok(super::comfy::list_models_for_install(Some(&comfyui_path)));
+    }
     super::server::list_models(client, &provider_id, &base_url, &api_key).await
 }
 

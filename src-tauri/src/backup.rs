@@ -31,6 +31,7 @@ pub const SECRET_CONFIG_KEYS: &[&str] = &[
     "elevenlabs_api_key",
     "fal_api_key",
     "segmind_api_key",
+    "comfy_api_key",
     "webhook_url",
     "network_proxy",
     "pip_index_url",
@@ -602,6 +603,7 @@ mod tests {
         cfg.elevenlabs_api_key = Some("secret-eleven-key".to_string());
         cfg.fal_api_key = Some("secret-fal-key".to_string());
         cfg.segmind_api_key = Some("secret-segmind-key".to_string());
+        cfg.comfy_api_key = Some("secret-comfy-key".to_string());
         cfg.webhook_url = Some("https://hooks.example.com/secret-token".to_string());
         cfg.network_proxy = Some("http://proxy-user:proxy-pass@10.0.0.1:3128".to_string());
         cfg.pip_index_url = Some("https://user:pass@pypi.internal/simple".to_string());
@@ -711,6 +713,7 @@ mod tests {
             "secret-eleven-key",
             "secret-fal-key",
             "secret-segmind-key",
+            "secret-comfy-key",
             "secret-token",
             "proxy-user:proxy-pass",
             "user:pass@pypi.internal",

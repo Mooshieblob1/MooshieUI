@@ -107,12 +107,13 @@ pub struct KeyEnvStatus {
 }
 
 pub fn owner_status(config: &crate::config::AppConfig) -> KeyEnvStatus {
-    let fields: [(&'static str, Option<&str>); 6] = [
+    let fields: [(&'static str, Option<&str>); 7] = [
         ("civitai", config.civitai_api_key.as_deref()),
         ("novelai", config.novelai_api_key.as_deref()),
         ("elevenlabs", config.elevenlabs_api_key.as_deref()),
         ("fal", config.fal_api_key.as_deref()),
         ("segmind", config.segmind_api_key.as_deref()),
+        ("comfy", config.comfy_api_key.as_deref()),
         ("llm", Some(config.llm_external_api_key.as_str())),
     ];
     KeyEnvStatus {

@@ -33,13 +33,15 @@ pub enum CloudProvider {
     ElevenLabs,
     Fal,
     Segmind,
+    Comfy,
 }
 
 impl CloudProvider {
-    pub const ALL: [CloudProvider; 3] = [
+    pub const ALL: [CloudProvider; 4] = [
         CloudProvider::ElevenLabs,
         CloudProvider::Fal,
         CloudProvider::Segmind,
+        CloudProvider::Comfy,
     ];
 
     /// The id the frontend sends, matching the serde form.
@@ -48,6 +50,7 @@ impl CloudProvider {
             CloudProvider::ElevenLabs => "elevenlabs",
             CloudProvider::Fal => "fal",
             CloudProvider::Segmind => "segmind",
+            CloudProvider::Comfy => "comfy",
         }
     }
 
@@ -63,6 +66,7 @@ impl CloudProvider {
             CloudProvider::ElevenLabs => "ElevenLabs",
             CloudProvider::Fal => "fal.ai",
             CloudProvider::Segmind => "Segmind",
+            CloudProvider::Comfy => "Comfy Credits",
         }
     }
 
@@ -71,6 +75,7 @@ impl CloudProvider {
             CloudProvider::ElevenLabs => ProviderKey::ElevenLabs,
             CloudProvider::Fal => ProviderKey::Fal,
             CloudProvider::Segmind => ProviderKey::Segmind,
+            CloudProvider::Comfy => ProviderKey::Comfy,
         }
     }
 
@@ -79,6 +84,7 @@ impl CloudProvider {
             CloudProvider::ElevenLabs => config.elevenlabs_api_key.clone(),
             CloudProvider::Fal => config.fal_api_key.clone(),
             CloudProvider::Segmind => config.segmind_api_key.clone(),
+            CloudProvider::Comfy => config.comfy_api_key.clone(),
         }
     }
 
@@ -87,6 +93,7 @@ impl CloudProvider {
             CloudProvider::ElevenLabs => &mut config.elevenlabs_api_key,
             CloudProvider::Fal => &mut config.fal_api_key,
             CloudProvider::Segmind => &mut config.segmind_api_key,
+            CloudProvider::Comfy => &mut config.comfy_api_key,
         }
     }
 }
@@ -199,10 +206,37 @@ pub async fn set_api_key(
             // cannot land in between and be overwritten by an older copy.
             let mut config = state.config.write().await;
             *provider.owner_key_mut(&mut config) = value.map(str::to_string);
+            if provider == CloudProvider::Comfy && value.is_none() && config.llm_provider == "comfy"
+            {
+                config.llm_external_api_key.clear();
+                config.llm_external_enabled = false;
+            }
             crate::config::save_config(&config).map_err(AppError::Other)?;
         }
     }
     Ok(configured)
+}
+
+/// Resolve the caller's Comfy Credits API key (`ck_...`), checking the dedicated
+/// CloudProvider::Comfy store first and falling back to the owner's active
+/// `"comfy"` LLM provider key when unset.
+pub async fn resolve_comfy_api_key(
+    state: &Arc<AppState>,
+    username: Option<&str>,
+) -> Option<String> {
+    if let Ok(cred) = resolve_credential(state, username, CloudProvider::Comfy).await {
+        return Some(cred.as_str().to_string());
+    }
+    if username.is_none() {
+        let cfg = state.config.read().await;
+        if cfg.llm_provider == "comfy" {
+            let key = cfg.llm_api_key();
+            if !key.trim().is_empty() {
+                return Some(key);
+            }
+        }
+    }
+    None
 }
 
 /// Which providers the caller has a key for. Never carries a key.
@@ -211,16 +245,22 @@ pub struct CloudKeyStatus {
     pub elevenlabs: bool,
     pub fal: bool,
     pub segmind: bool,
+    pub comfy: bool,
 }
 
 pub async fn key_status(state: &Arc<AppState>, username: Option<&str>) -> CloudKeyStatus {
     let mut status = CloudKeyStatus::default();
     for provider in CloudProvider::ALL {
-        let has = resolve_credential(state, username, provider).await.is_ok();
+        let has = if provider == CloudProvider::Comfy {
+            resolve_comfy_api_key(state, username).await.is_some()
+        } else {
+            resolve_credential(state, username, provider).await.is_ok()
+        };
         match provider {
             CloudProvider::ElevenLabs => status.elevenlabs = has,
             CloudProvider::Fal => status.fal = has,
             CloudProvider::Segmind => status.segmind = has,
+            CloudProvider::Comfy => status.comfy = has,
         }
     }
     status

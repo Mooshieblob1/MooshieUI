@@ -750,9 +750,7 @@ async fn send_external_chat(
     let mut req = client.post(url).json(body).timeout(timeout);
     if !api_key.is_empty() {
         if super::comfy::is_comfy_endpoint("", url) {
-            req = req
-                .header("X-API-KEY", api_key)
-                .header("Comfy-Usage-Source", "mooshieui");
+            req = super::comfy::attach_comfy_headers(req, api_key);
         } else {
             req = req.bearer_auth(api_key);
         }
@@ -952,6 +950,8 @@ pub async fn chat_external(
     } else {
         openai_user_content(user, images)
     };
+    let retry_user_content =
+        super::comfy::is_comfy_endpoint("", base_url).then(|| user_content.clone());
     let cache_prefix = if tuning.cache_system {
         system_cache_prefix()
     } else {
@@ -1006,6 +1006,30 @@ pub async fn chat_external(
             openai_body_with_shape(model, &messages, max_tokens, tuning, used_shape);
         resp = send_external_chat(client, active_url, api_key, &fallback_body, timeout).await?;
     }
+    // Comfy's OpenRouter Pydantic model (`OpenRouterChatRequest`) rejects
+    // undeclared fields like `max_tokens`/`temperature` or `cache_control`
+    // blocks if strict validation is active; retry once with minimal body.
+    if let Some(plain_user_content) =
+        retry_user_content.filter(|_| matches!(resp.status().as_u16(), 400 | 422))
+    {
+        let plain_messages =
+            super::history::openai_messages_with_cache(system, None, history, plain_user_content);
+        let mut minimal_body = json!({
+            "model": model,
+            "messages": plain_messages,
+            "stream": false
+        });
+        if tuning.nested {
+            if let Some(effort) = &tuning.effort {
+                minimal_body["reasoning"] = if tuning.exclude_reasoning {
+                    json!({ "effort": effort, "exclude": true })
+                } else {
+                    json!({ "effort": effort })
+                };
+            }
+        }
+        resp = send_external_chat(client, active_url, api_key, &minimal_body, timeout).await?;
+    }
     if !resp.status().is_success() {
         let status = resp.status();
         let detail = error_detail(resp).await;
@@ -1028,7 +1052,21 @@ pub async fn chat_external(
         ));
     }
     record_custom_shape(base_url, model, tuning, used_shape);
+    if super::comfy::is_comfy_endpoint("", base_url) {
+        if let Some(header_val) = resp
+            .headers()
+            .get(super::comfy::PRICE_CREDITS_HEADER)
+            .and_then(|v| v.to_str().ok())
+        {
+            log::info!("[prompt-assistant] Comfy credits used: {header_val}");
+        }
+    }
     let v = bounded_json(resp, RESPONSE_LIMIT, "external LLM response").await?;
+    if super::comfy::is_comfy_endpoint("", base_url) {
+        if let Some(cost) = v["usage"]["cost"].as_f64().filter(|c| c.is_finite()) {
+            log::info!("[prompt-assistant] Comfy OpenRouter usage cost USD: {cost:.6}");
+        }
+    }
     completion_content(&v, "The external model")
 }
 
@@ -1054,6 +1092,9 @@ pub struct Tuning {
     /// Whether this `(provider, model)` accepts Anthropic-style `cache_control`
     /// blocks on the system message (OpenRouter Anthropic models).
     pub cache_system: bool,
+    /// When `nested` is true, emit `reasoning.exclude: true` so reasoning traces
+    /// stay internal and don't trigger trace leakage (matching Comfy's OpenRouter node).
+    pub exclude_reasoning: bool,
 }
 
 impl Default for Tuning {
@@ -1066,6 +1107,7 @@ impl Default for Tuning {
             reasons: false,
             custom_thinking: super::reasoning::CustomThinking::Untouched,
             cache_system: false,
+            exclude_reasoning: false,
         }
     }
 }
@@ -1188,6 +1230,7 @@ pub async fn tuning_for(
                         nested: true,
                         reasons: true,
                         cache_system,
+                        exclude_reasoning: true,
                         ..Tuning::default()
                     }
                 }
@@ -1287,7 +1330,11 @@ fn openai_body_with_shape(
         CustomBodyShape::ReasoningEffort => {
             if let Some(effort) = &tuning.effort {
                 if tuning.nested {
-                    body["reasoning"] = json!({ "effort": effort });
+                    body["reasoning"] = if tuning.exclude_reasoning {
+                        json!({ "effort": effort, "exclude": true })
+                    } else {
+                        json!({ "effort": effort })
+                    };
                 } else {
                     body["reasoning_effort"] = json!(effort);
                 }
@@ -1357,10 +1404,40 @@ async fn comfy_user_content(
 /// cached "" as this model's considered answer and later callers saw an
 /// unexplained blank rather than a limit that wants raising.
 fn completion_content(v: &serde_json::Value, source: &str) -> Result<String, AppError> {
+    if let Some(err) = v.get("error").filter(|e| !e.is_null()) {
+        let code = err["code"]
+            .as_i64()
+            .map(|c| c.to_string())
+            .or_else(|| err["code"].as_u64().map(|c| c.to_string()))
+            .or_else(|| err["code"].as_str().map(str::to_string))
+            .unwrap_or_else(|| "unknown".to_string());
+        let msg = err["message"]
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("no message");
+        if code == "429" {
+            return Err(AppError::LlmUnavailable(format!(
+                "{source} rate limit reached ({code}): {msg}"
+            )));
+        }
+        return Err(AppError::LlmError(format!(
+            "{source} error ({code}): {msg}"
+        )));
+    }
     let choice = &v["choices"][0];
     let content = choice["message"]["content"].as_str().unwrap_or("");
     if !content.trim().is_empty() {
         return Ok(content.to_string());
+    }
+    if let Some(refusal) = choice["message"]["refusal"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return Err(AppError::LlmError(format!(
+            "{source} refused to respond: {refusal}"
+        )));
     }
     let reasoned = ["reasoning", "reasoning_content"].iter().any(|k| {
         !choice["message"][*k]
@@ -1371,7 +1448,7 @@ fn completion_content(v: &serde_json::Value, source: &str) -> Result<String, App
     });
     if reasoned && choice["finish_reason"].as_str() == Some("length") {
         return Err(AppError::LlmError(format!(
-            "{source} spent its entire token budget on reasoning and returned no answer.              Raise the token limit or choose a model that does not reason."
+            "{source} spent its entire token budget on reasoning and returned no answer. Raise the token limit or choose a model that does not reason."
         )));
     }
     Err(AppError::LlmError(format!(
@@ -1480,7 +1557,7 @@ fn ip_may_quote(ip: std::net::IpAddr) -> bool {
 
 /// Read at most `limit` bytes of a body. The flag reports whether more was
 /// left unread. The request's own timeout still bounds how long this takes.
-pub(super) async fn read_limited(
+pub(crate) async fn read_limited(
     resp: &mut reqwest::Response,
     limit: usize,
 ) -> Result<(Vec<u8>, bool), reqwest::Error> {
@@ -1499,7 +1576,7 @@ pub(super) async fn read_limited(
 /// Parse a JSON body of at most `limit` bytes. A provider (or whatever a
 /// custom base URL points at) can otherwise stream an unbounded body into
 /// memory. `what` names the response in error messages.
-pub(super) async fn bounded_json(
+pub(crate) async fn bounded_json(
     mut resp: reqwest::Response,
     limit: usize,
     what: &str,
@@ -2800,9 +2877,16 @@ mod reasoning_body_tests {
         .await;
         assert!(claude.cache_system);
         assert!(claude.nested);
+        assert!(claude.exclude_reasoning);
         assert!(claude.reasons);
         assert_eq!(claude.effort.as_deref(), Some("low"));
         assert_eq!(claude.headroom, 2048);
+
+        let body = openai_body("anthropic/claude-sonnet-5", json!([]), 96, &claude);
+        assert_eq!(
+            body["reasoning"],
+            json!({ "effort": "low", "exclude": true })
+        );
 
         let claude_default = super::tuning_for(
             &client,
@@ -2814,6 +2898,7 @@ mod reasoning_body_tests {
         .await;
         assert!(claude_default.cache_system);
         assert_eq!(claude_default.effort, None);
+        assert!(!claude_default.exclude_reasoning);
 
         let muse_default = super::tuning_for(
             &client,
@@ -2825,8 +2910,34 @@ mod reasoning_body_tests {
         .await;
         assert!(!muse_default.cache_system);
         assert!(muse_default.nested);
+        assert!(muse_default.exclude_reasoning);
         assert!(muse_default.reasons);
         assert_eq!(muse_default.effort.as_deref(), Some("low"));
+    }
+
+    #[test]
+    fn completion_content_surfaces_error_envelopes_and_refusals() {
+        let err_200 = super::completion_content(
+            &json!({ "error": { "code": 402, "message": "Insufficient balance" } }),
+            "Comfy",
+        )
+        .unwrap_err();
+        assert!(err_200.to_string().contains("402"));
+        assert!(err_200.to_string().contains("Insufficient balance"));
+
+        let rate_200 = super::completion_content(
+            &json!({ "error": { "code": 429, "message": "Slow down" } }),
+            "Comfy",
+        )
+        .unwrap_err();
+        assert!(rate_200.is_llm_unavailable());
+
+        let refusal = super::completion_content(
+            &json!({ "choices": [{ "message": { "content": "", "refusal": "Policy violation" } }] }),
+            "Comfy",
+        )
+        .unwrap_err();
+        assert!(refusal.to_string().contains("Policy violation"));
     }
 
     #[tokio::test]

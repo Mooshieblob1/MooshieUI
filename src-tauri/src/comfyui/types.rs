@@ -392,6 +392,17 @@ pub struct GenerationParams {
     /// stereo track — with no audio segments that output is digital silence.
     #[serde(default)]
     pub video_timeline_custom_audio: bool,
+    /// When true in video mode, route through Comfy Partner / Comfy Cloud
+    /// nodes (`api.comfy.org`) using the user's Comfy Credits instead of local GPU.
+    #[serde(default)]
+    pub video_comfy_cloud_enabled: bool,
+    /// Model selector for Comfy Credits video (`minimax_h3`, `minimax_h3_max`,
+    /// `minimax_h3_max_turbo`, or `comfy_cloud_h3`).
+    #[serde(default)]
+    pub video_comfy_model: String,
+    /// Target resolution preset for Comfy Credits video (`480p`/`720p`/`480P`/`768P`/`2K`).
+    #[serde(default)]
+    pub video_comfy_resolution: String,
     /// Optional ControlNet parameters
     #[serde(default)]
     pub controlnet: Option<ControlNetParam>,

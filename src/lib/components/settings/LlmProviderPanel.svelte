@@ -5,9 +5,12 @@
   import type { LlmProviderState, OpenRouterPresetId } from "../../types/index.js";
   import { cancelLlmOauth } from "../../utils/api.js";
   import { keyEnv, toStoredKey } from "../../stores/keyEnv.svelte.js";
+  import { comfyCredits } from "../../stores/comfyCredits.svelte.js";
   import KeyEnvToggle from "./KeyEnvToggle.svelte";
   import OpenRouterRecoveryActions from "../generation/OpenRouterRecoveryActions.svelte";
   import {
+    COMFY_API_KEYS_URL,
+    COMFY_CREDITS_URL,
     OPENROUTER_CREDITS_URL,
     classifyOpenRouterError,
     formatUsd,
@@ -102,11 +105,18 @@
   const errorRecovery = $derived(
     error ? classifyOpenRouterError(error, providerId) : null,
   );
+  const visibleProviderIds = $derived(
+    PROVIDER_IDS.filter((id) => id !== "comfy" || comfyCredits.eligible || providerId === "comfy"),
+  );
 
   $effect(() => {
     if (loaded || promptAssistant.provider) return;
     loaded = true;
     promptAssistant.loadProvider();
+  });
+
+  $effect(() => {
+    if (enabled) void comfyCredits.ensureLoaded();
   });
 
   $effect(() => {
@@ -165,13 +175,32 @@
     return locale.t("prompt_assistant.openrouter_status_connected");
   }
 
+  function comfyStatusText(): string {
+    if (comfyCredits.loading) {
+      return locale.t("prompt_assistant.comfy_checking_status");
+    }
+    if (comfyCredits.eligible) {
+      return locale.t("prompt_assistant.comfy_status_eligible", {
+        amount: formatUsd(comfyCredits.status?.effective_balance_usd ?? 0),
+      });
+    }
+    if (comfyCredits.configured && comfyCredits.checked) {
+      return locale.t("settings.cloud.comfy_not_eligible");
+    }
+    return locale.t("prompt_assistant.comfy_status_connected");
+  }
+
   /** Run a provider mutation, surface its failure, then re-sync SettingsPage. */
   async function run(fn: () => Promise<void>): Promise<void> {
     error = null;
+    const wasComfy = providerId === "comfy";
     try {
       await fn();
       if (promptAssistant.provider) onstate(promptAssistant.provider);
       await promptAssistant.refreshStatus();
+      if (wasComfy || promptAssistant.provider?.provider === "comfy") {
+        await comfyCredits.refresh();
+      }
       // A save, a clear or a provider switch can each change whether the key
       // names a variable.
       void keyEnv.refresh();
@@ -252,11 +281,53 @@
         onchange={(e) => run(() => promptAssistant.selectProvider(e.currentTarget.value))}
         class="w-full bg-neutral-800 border border-neutral-700 rounded-lg px-2 py-1.5 text-xs text-neutral-100 focus:outline-none focus:border-indigo-500 transition-colors disabled:opacity-50"
       >
-        {#each PROVIDER_IDS as id (id)}
+        {#each visibleProviderIds as id (id)}
           <option value={id}>{providerLabel(id)}</option>
         {/each}
       </select>
     </div>
+
+    {#if isComfy}
+      <!-- Comfy Credits status badge -->
+      <div class="rounded-lg border border-neutral-700 bg-neutral-800/40 p-3 space-y-2">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <span
+            class="inline-flex items-center gap-1.5 text-xs font-medium {comfyCredits.eligible
+              ? 'text-emerald-300'
+              : 'text-amber-300'}"
+          >
+            <span
+              class="h-2 w-2 rounded-full shrink-0 {comfyCredits.eligible
+                ? 'bg-emerald-400'
+                : 'bg-amber-400'}"
+              aria-hidden="true"
+            ></span>
+            {comfyStatusText()}
+          </span>
+          <div class="flex flex-wrap items-center gap-1.5">
+            <button
+              type="button"
+              disabled={comfyCredits.loading || promptAssistant.providerBusy}
+              onclick={() => void comfyCredits.refresh()}
+              class="rounded border border-neutral-700 px-1.5 py-0.5 text-[10px] text-neutral-300 hover:bg-neutral-800 disabled:opacity-40"
+            >
+              {locale.t("common.refresh")}
+            </button>
+            <a
+              href={COMFY_CREDITS_URL}
+              target="_blank"
+              rel="noopener noreferrer"
+              class="rounded border border-indigo-500/40 px-1.5 py-0.5 text-[10px] text-indigo-300 hover:bg-indigo-500/10"
+            >
+              {locale.t("prompt_assistant.comfy_buy_credits")}
+            </a>
+          </div>
+        </div>
+        {#if comfyCredits.status?.error}
+          <p class="text-[10px] text-amber-400 break-words">{comfyCredits.status.error}</p>
+        {/if}
+      </div>
+    {/if}
 
     {#if isOpenRouter}
       <!-- OpenRouter status badge + 1-click sign-in -->
@@ -607,7 +678,7 @@
           {#if isComfy}
             <div class="flex flex-wrap items-center gap-2 pt-0.5 text-[10px]">
               <a
-                href="https://platform.comfy.org/profile/api-keys"
+                href={COMFY_API_KEYS_URL}
                 target="_blank"
                 rel="noopener noreferrer"
                 class="text-indigo-300 underline hover:text-indigo-200"
@@ -616,7 +687,7 @@
               </a>
               <span class="text-neutral-600" aria-hidden="true">·</span>
               <a
-                href="https://platform.comfy.org/profile"
+                href={COMFY_CREDITS_URL}
                 target="_blank"
                 rel="noopener noreferrer"
                 class="text-indigo-300 underline hover:text-indigo-200"

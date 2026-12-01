@@ -219,3 +219,27 @@ pub async fn scene_load_sfx(clip_id: String) -> Result<crate::cloud::sfx::SfxCli
 pub async fn scene_delete_sfx(clip_id: String) -> Result<(), AppError> {
     crate::cloud::sfx::delete(None, &clip_id)
 }
+
+/// Check Comfy Credits balance and paid-credit eligibility for the caller's key.
+/// Never leaks the key itself.
+#[tauri::command]
+pub async fn check_comfy_credits_status(
+    state: State<'_, Arc<AppState>>,
+) -> Result<crate::prompt_assistant::comfy::ComfyCreditsStatus, AppError> {
+    let key = crate::cloud::resolve_comfy_api_key(state.inner(), None).await;
+    Ok(
+        crate::prompt_assistant::comfy::fetch_credits_status(&state.http_client, key.as_deref())
+            .await,
+    )
+}
+
+/// Start a seamless cloud MiniMax H3 video generation via Comfy Partner Nodes / Comfy Cloud.
+#[tauri::command]
+pub async fn comfy_video_generate(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    params: crate::comfyui::types::GenerationParams,
+) -> Result<crate::cloud::video::comfy_h3::ComfyVideoGenerateResponse, AppError> {
+    let sink = crate::novelai::EventSink::new(Arc::clone(state.inner()), Some(app));
+    crate::cloud::video::comfy_h3::start(state.inner(), None, params, sink).await
+}

@@ -20,6 +20,8 @@ export function mapLlmError(msg: string): string {
     return locale.t("prompt_assistant.comfy_rate_limited");
   if (msg.includes("comfy_invalid_key"))
     return locale.t("prompt_assistant.comfy_invalid_key");
+  if (msg.includes("comfy_account_issue"))
+    return locale.t("prompt_assistant.comfy_account_issue");
   if (msg.includes("openrouter_insufficient_credits"))
     return locale.t("prompt_assistant.openrouter_insufficient_credits");
   if (msg.includes("openrouter_free_rate_limited"))

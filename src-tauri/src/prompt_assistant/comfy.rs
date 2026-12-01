@@ -6,7 +6,10 @@
 //! ComfyUI's official `comfy_api_nodes/nodes_openrouter.py`.
 
 use base64::Engine;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
+use std::io::Read;
+use std::path::Path;
 use std::time::Duration;
 
 use crate::error::AppError;
@@ -14,15 +17,29 @@ use crate::error::AppError;
 pub const COMFY_API_BASE: &str = "https://api.comfy.org";
 pub const COMFY_OPENROUTER_BASE_URL: &str = "https://api.comfy.org/proxy/openrouter/api/v1";
 pub const COMFY_DEFAULT_MODEL: &str = "google/gemini-3.5-flash";
+pub const COMFY_DEFAULT_FALLBACKS: &[&str] = &[
+    "x-ai/grok-4.20",
+    "openai/gpt-5.6-luna",
+    "anthropic/claude-haiku-4.5",
+];
+
+pub const PRICE_CREDITS_HEADER: &str = "X-Comfy-Credits-Used";
 
 pub const ERR_INSUFFICIENT_CREDITS: &str = "comfy_insufficient_credits";
 pub const ERR_RATE_LIMITED: &str = "comfy_rate_limited";
 pub const ERR_INVALID_KEY: &str = "comfy_invalid_key";
+pub const ERR_ACCOUNT_ISSUE: &str = "comfy_account_issue";
 
 const STORAGE_URL: &str = "https://api.comfy.org/customers/storage";
+const BALANCE_URL: &str = "https://api.comfy.org/customers/balance";
+const EVENTS_URL: &str = "https://api.comfy.org/customers/events?page=1&limit=50";
 const STORAGE_CREATE_TIMEOUT: Duration = Duration::from_secs(30);
 const STORAGE_UPLOAD_TIMEOUT: Duration = Duration::from_secs(60);
+const BALANCE_TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_STORAGE_JSON_BYTES: usize = 64 * 1024;
+const MAX_BALANCE_JSON_BYTES: usize = 64 * 1024;
+const MAX_EVENTS_JSON_BYTES: usize = 256 * 1024;
+const MAX_NODES_FILE_BYTES: u64 = 256 * 1024;
 const USAGE_SOURCE: &str = "mooshieui";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -249,6 +266,86 @@ pub fn list_models() -> Vec<String> {
         .collect()
 }
 
+/// Extract `_ModelSpec("<slug>", ...)` entries from ComfyUI's
+/// `comfy_api_nodes/nodes_openrouter.py` while preserving order and deduplicating.
+pub fn parse_nodes_openrouter_models(contents: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+    for line in contents.lines() {
+        let trimmed = line.trim();
+        let Some(after) = trimmed.strip_prefix("_ModelSpec(") else {
+            continue;
+        };
+        let rest = after.trim_start();
+        let Some(quote) = rest.chars().next().filter(|c| *c == '"' || *c == '\'') else {
+            continue;
+        };
+        let after_quote = &rest[quote.len_utf8()..];
+        let Some(end) = after_quote.find(quote) else {
+            continue;
+        };
+        let slug = after_quote[..end].trim();
+        if !slug.is_empty()
+            && slug.contains('/')
+            && !slug.chars().any(|c| c.is_whitespace() || c.is_control())
+            && seen.insert(slug.to_string())
+        {
+            out.push(slug.to_string());
+        }
+    }
+    out
+}
+
+/// Read the local ComfyUI install's `nodes_openrouter.py` when present so new
+/// partner models appear automatically between MooshieUI releases.
+pub fn list_models_for_install(comfyui_path: Option<&str>) -> Vec<String> {
+    let Some(base) = comfyui_path.map(str::trim).filter(|p| !p.is_empty()) else {
+        return list_models();
+    };
+    let path = Path::new(base)
+        .join("comfy_api_nodes")
+        .join("nodes_openrouter.py");
+    let Ok(file) = std::fs::File::open(path) else {
+        return list_models();
+    };
+    let mut contents = String::new();
+    if file
+        .take(MAX_NODES_FILE_BYTES)
+        .read_to_string(&mut contents)
+        .is_err()
+    {
+        return list_models();
+    }
+    let parsed = parse_nodes_openrouter_models(&contents);
+    if parsed.is_empty() {
+        list_models()
+    } else {
+        parsed
+    }
+}
+
+/// Attach standard Comfy Org API key and telemetry headers to requests sent
+/// directly to `https://api.comfy.org`. Never attach to presigned URLs.
+pub fn attach_comfy_headers(
+    mut req: reqwest::RequestBuilder,
+    api_key: &str,
+) -> reqwest::RequestBuilder {
+    let key = api_key.trim();
+    if !key.is_empty() {
+        req = req.header("X-API-KEY", key);
+    }
+    req.header("Comfy-Usage-Source", USAGE_SOURCE)
+        .header(
+            "Comfy-Env",
+            if cfg!(feature = "desktop") {
+                "desktop"
+            } else {
+                "server"
+            },
+        )
+        .header("Comfy-Core-Version", env!("CARGO_PKG_VERSION"))
+}
+
 /// Cached/known vision support for curated Comfy OpenRouter models.
 pub fn vision_support(model: &str) -> Option<bool> {
     lookup_spec(model).map(|spec| spec.vision)
@@ -275,8 +372,8 @@ pub fn is_comfy_endpoint(provider_id: &str, base_url: &str) -> bool {
     })
 }
 
-/// Map Comfy API 401/402/403/429 responses to structured error codes so the UI can
-/// show clear, actionable messages instead of raw HTTP noise.
+/// Map Comfy API 401/402/403/409/429 responses to structured error codes so the UI
+/// can show clear, actionable messages instead of raw HTTP noise.
 pub fn map_http_error(
     provider_id: &str,
     base_url: &str,
@@ -290,6 +387,9 @@ pub fn map_http_error(
         402 => Some(AppError::LlmError(format!(
             "{ERR_INSUFFICIENT_CREDITS}: Comfy account has insufficient credits (HTTP 402){detail}"
         ))),
+        409 => Some(AppError::LlmError(format!(
+            "{ERR_ACCOUNT_ISSUE}: There is a problem with your Comfy account (HTTP 409){detail}"
+        ))),
         429 => Some(AppError::LlmUnavailable(format!(
             "{ERR_RATE_LIMITED}: Comfy API rate limit reached (HTTP 429){detail}"
         ))),
@@ -298,6 +398,230 @@ pub fn map_http_error(
             status.as_u16()
         ))),
         _ => None,
+    }
+}
+
+/// Sanitized Comfy Credits balance and paid-eligibility summary for the UI.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct ComfyCreditsStatus {
+    pub configured: bool,
+    pub eligible: bool,
+    pub has_credits: bool,
+    pub has_purchased_credits: bool,
+    pub effective_balance_usd: f64,
+    pub prepaid_balance_usd: f64,
+    pub cloud_credit_balance_usd: f64,
+    pub currency: String,
+    pub error: Option<String>,
+}
+
+impl Default for ComfyCreditsStatus {
+    fn default() -> Self {
+        Self {
+            configured: false,
+            eligible: false,
+            has_credits: false,
+            has_purchased_credits: false,
+            effective_balance_usd: 0.0,
+            prepaid_balance_usd: 0.0,
+            cloud_credit_balance_usd: 0.0,
+            currency: "usd".to_string(),
+            error: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ParsedBalance {
+    pub effective_cents: i64,
+    pub prepaid_cents: i64,
+    pub cloud_credit_cents: i64,
+    pub currency: String,
+}
+
+fn json_cents(obj: &serde_json::Map<String, serde_json::Value>, keys: &[&str]) -> Option<i64> {
+    for key in keys {
+        let Some(val) = obj.get(*key) else {
+            continue;
+        };
+        if let Some(n) = val.as_i64() {
+            return Some(n);
+        }
+        if let Some(n) = val.as_f64().filter(|f| f.is_finite()) {
+            return Some(n.round() as i64);
+        }
+    }
+    None
+}
+
+/// Parse `/customers/balance` JSON. Comfy's frontend treats `*_micros` fields on
+/// `/customers/balance` as cents (`centsToCredits = round(e * 211 / 100)`), and
+/// newer payloads also carry `*_cents`.
+pub fn parse_balance_json(value: &serde_json::Value) -> Result<ParsedBalance, AppError> {
+    let obj = value
+        .as_object()
+        .ok_or_else(|| AppError::LlmError("Unexpected Comfy balance response.".into()))?;
+    let amount = json_cents(obj, &["amount_cents", "amount_micros"]).unwrap_or(0);
+    let effective_cents = json_cents(
+        obj,
+        &[
+            "effective_balance_cents",
+            "effective_balance_micros",
+            "amount_cents",
+            "amount_micros",
+        ],
+    )
+    .unwrap_or(amount);
+    let prepaid_cents =
+        json_cents(obj, &["prepaid_balance_cents", "prepaid_balance_micros"]).unwrap_or(0);
+    let cloud_credit_cents = json_cents(
+        obj,
+        &["cloud_credit_balance_cents", "cloud_credit_balance_micros"],
+    )
+    .unwrap_or(0);
+    let currency = obj
+        .get("currency")
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "usd".to_string());
+    Ok(ParsedBalance {
+        effective_cents,
+        prepaid_cents,
+        cloud_credit_cents,
+        currency,
+    })
+}
+
+/// True when `/customers/events` includes a paid credit purchase (`credit_added`
+/// or `topup_completed`).
+pub fn events_show_purchase(value: &serde_json::Value) -> bool {
+    let items = value
+        .as_array()
+        .or_else(|| value.get("events").and_then(|v| v.as_array()))
+        .or_else(|| value.get("data").and_then(|v| v.as_array()));
+    let Some(items) = items else {
+        return false;
+    };
+    items.iter().any(|entry| {
+        entry
+            .get("event_type")
+            .and_then(|v| v.as_str())
+            .is_some_and(|t| {
+                let lower = t.trim().to_ascii_lowercase();
+                matches!(lower.as_str(), "credit_added" | "topup_completed")
+            })
+    })
+}
+
+fn cents_to_usd(cents: i64) -> f64 {
+    (cents.max(0) as f64) / 100.0
+}
+
+/// Query `api.comfy.org/customers/balance` (and `/customers/events` if needed)
+/// with the user's `ck_...` key to verify active balance + prior purchase.
+pub async fn fetch_credits_status(
+    client: &reqwest::Client,
+    api_key: Option<&str>,
+) -> ComfyCreditsStatus {
+    let Some(key) = api_key.map(str::trim).filter(|k| !k.is_empty()) else {
+        return ComfyCreditsStatus::default();
+    };
+    let mut base_status = ComfyCreditsStatus {
+        configured: true,
+        ..ComfyCreditsStatus::default()
+    };
+
+    let mut resp = match attach_comfy_headers(
+        client
+            .get(BALANCE_URL)
+            .header("Accept", "application/json")
+            .timeout(BALANCE_TIMEOUT),
+        key,
+    )
+    .send()
+    .await
+    {
+        Ok(r) => r,
+        Err(e) => {
+            base_status.error = Some(format!("Could not reach Comfy API: {e}"));
+            return base_status;
+        }
+    };
+
+    if !resp.status().is_success() {
+        let status = resp.status();
+        let (body, _) = super::server::read_limited(&mut resp, 16 * 1024)
+            .await
+            .unwrap_or_default();
+        let detail =
+            crate::http_error::detail_suffix(status.as_u16(), &String::from_utf8_lossy(&body));
+        if matches!(status.as_u16(), 401 | 403) {
+            base_status.error = Some(format!(
+                "{ERR_INVALID_KEY}: Comfy API key was rejected (HTTP {}){detail}",
+                status.as_u16()
+            ));
+        } else {
+            base_status.error = Some(format!("Comfy balance returned {status}{detail}"));
+        }
+        return base_status;
+    }
+
+    let json =
+        match super::server::bounded_json(resp, MAX_BALANCE_JSON_BYTES, "Comfy balance response")
+            .await
+        {
+            Ok(v) => v,
+            Err(e) => {
+                base_status.error = Some(e.to_string());
+                return base_status;
+            }
+        };
+    let parsed = match parse_balance_json(&json) {
+        Ok(p) => p,
+        Err(e) => {
+            base_status.error = Some(e.to_string());
+            return base_status;
+        }
+    };
+
+    let has_credits = parsed.effective_cents > 0;
+    let mut has_purchased_credits = parsed.prepaid_cents > 0;
+    if has_credits && !has_purchased_credits {
+        if let Ok(events_resp) = attach_comfy_headers(
+            client
+                .get(EVENTS_URL)
+                .header("Accept", "application/json")
+                .timeout(BALANCE_TIMEOUT),
+            key,
+        )
+        .send()
+        .await
+        {
+            if events_resp.status().is_success() {
+                if let Ok(events_json) = super::server::bounded_json(
+                    events_resp,
+                    MAX_EVENTS_JSON_BYTES,
+                    "Comfy customer events",
+                )
+                .await
+                {
+                    has_purchased_credits = events_show_purchase(&events_json);
+                }
+            }
+        }
+    }
+
+    ComfyCreditsStatus {
+        configured: true,
+        eligible: has_credits && has_purchased_credits,
+        has_credits,
+        has_purchased_credits,
+        effective_balance_usd: cents_to_usd(parsed.effective_cents),
+        prepaid_balance_usd: cents_to_usd(parsed.prepaid_cents),
+        cloud_credit_balance_usd: cents_to_usd(parsed.cloud_credit_cents),
+        currency: parsed.currency,
+        error: None,
     }
 }
 
@@ -318,12 +642,14 @@ fn validate_https_url(raw: &str, field: &str) -> Result<url::Url, AppError> {
     Ok(parsed)
 }
 
-/// Upload an image through Comfy's `/customers/storage` endpoint and return the
-/// presigned download URL, matching `comfy_api_nodes/util/upload_helpers.py`.
-pub async fn upload_image(
+/// Upload raw image/media bytes through Comfy's `/customers/storage` endpoint
+/// and return the presigned download URL.
+pub async fn upload_bytes(
     client: &reqwest::Client,
     api_key: &str,
-    img: &super::vision::VisionImage,
+    bytes: Vec<u8>,
+    file_name: &str,
+    content_type: &str,
 ) -> Result<String, AppError> {
     let key = api_key.trim();
     if key.is_empty() {
@@ -331,33 +657,20 @@ pub async fn upload_image(
             "Comfy API key is required for storage upload.".into(),
         ));
     }
-    let bytes = base64::engine::general_purpose::STANDARD
-        .decode(img.base64.trim())
-        .map_err(|e| AppError::LlmError(format!("Invalid vision image base64: {e}")))?;
 
-    let content_type = if img.media_type.trim().is_empty() {
-        "image/jpeg"
-    } else {
-        img.media_type.trim()
-    };
-    let file_ext = match content_type {
-        "image/png" => "png",
-        "image/webp" => "webp",
-        _ => "jpg",
-    };
-
-    let create_resp = client
-        .post(STORAGE_URL)
-        .header("X-API-KEY", key)
-        .header("Comfy-Usage-Source", USAGE_SOURCE)
-        .json(&serde_json::json!({
-            "file_name": format!("image.{file_ext}"),
-            "content_type": content_type,
-        }))
-        .timeout(STORAGE_CREATE_TIMEOUT)
-        .send()
-        .await
-        .map_err(|e| AppError::LlmUnavailable(format!("Comfy storage request failed: {e}")))?;
+    let create_resp = attach_comfy_headers(
+        client
+            .post(STORAGE_URL)
+            .json(&serde_json::json!({
+                "file_name": file_name,
+                "content_type": content_type,
+            }))
+            .timeout(STORAGE_CREATE_TIMEOUT),
+        key,
+    )
+    .send()
+    .await
+    .map_err(|e| AppError::LlmUnavailable(format!("Comfy storage request failed: {e}")))?;
 
     if !create_resp.status().is_success() {
         let mut resp = create_resp;
@@ -386,7 +699,7 @@ pub async fn upload_image(
     let upload_url = validate_https_url(&parsed.upload_url, "upload_url")?;
     let download_url = validate_https_url(&parsed.download_url, "download_url")?;
 
-    // Presigned storage PUTs sign exact headers — do NOT attach X-API-KEY here.
+    // Presigned storage PUTs sign exact headers -- do NOT attach X-API-KEY here.
     let put_resp = client
         .put(upload_url)
         .header("Content-Type", content_type)
@@ -394,16 +707,48 @@ pub async fn upload_image(
         .timeout(STORAGE_UPLOAD_TIMEOUT)
         .send()
         .await
-        .map_err(|e| AppError::LlmUnavailable(format!("Comfy image upload failed: {e}")))?;
+        .map_err(|e| AppError::LlmUnavailable(format!("Comfy upload failed: {e}")))?;
 
     if !put_resp.status().is_success() {
         return Err(AppError::LlmUnavailable(format!(
-            "Comfy image upload returned HTTP {}",
+            "Comfy upload returned HTTP {}",
             put_resp.status().as_u16()
         )));
     }
 
     Ok(download_url.to_string())
+}
+
+/// Upload a vision image through Comfy's `/customers/storage` endpoint and
+/// return the presigned download URL, matching `comfy_api_nodes/util/upload_helpers.py`.
+pub async fn upload_image(
+    client: &reqwest::Client,
+    api_key: &str,
+    img: &super::vision::VisionImage,
+) -> Result<String, AppError> {
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(img.base64.trim())
+        .map_err(|e| AppError::LlmError(format!("Invalid vision image base64: {e}")))?;
+
+    let content_type = if img.media_type.trim().is_empty() {
+        "image/jpeg"
+    } else {
+        img.media_type.trim()
+    };
+    let file_ext = match content_type {
+        "image/png" => "png",
+        "image/webp" => "webp",
+        _ => "jpg",
+    };
+
+    upload_bytes(
+        client,
+        api_key,
+        bytes,
+        &format!("image.{file_ext}"),
+        content_type,
+    )
+    .await
 }
 
 #[cfg(test)]
@@ -516,5 +861,63 @@ mod tests {
             "",
         )
         .is_none());
+
+        let err_409 = map_http_error("comfy", "", reqwest::StatusCode::CONFLICT, "").unwrap();
+        assert!(!err_409.is_llm_unavailable());
+        assert!(err_409.to_string().contains(ERR_ACCOUNT_ISSUE));
+    }
+
+    #[test]
+    fn parse_balance_and_events_gate_on_paid_positive_balance() {
+        let bonus_only = serde_json::json!({
+            "amount_micros": 500,
+            "prepaid_balance_micros": 0,
+            "cloud_credit_balance_micros": 500,
+            "currency": "usd"
+        });
+        let b1 = parse_balance_json(&bonus_only).unwrap();
+        assert_eq!(b1.effective_cents, 500);
+        assert_eq!(b1.prepaid_cents, 0);
+        assert_eq!(cents_to_usd(b1.effective_cents), 5.0);
+        assert!(!events_show_purchase(&serde_json::json!({
+            "events": [{ "event_type": "account_created" }]
+        })));
+        assert!(events_show_purchase(&serde_json::json!({
+            "events": [
+                { "event_type": "api_usage_completed" },
+                { "event_type": "topup_completed" }
+            ]
+        })));
+        assert!(events_show_purchase(&serde_json::json!({
+            "data": [{ "event_type": "credit_added" }]
+        })));
+
+        let zero_prepaid = serde_json::json!({
+            "effective_balance_cents": 0,
+            "prepaid_balance_cents": 0,
+            "currency": "USD"
+        });
+        let b2 = parse_balance_json(&zero_prepaid).unwrap();
+        assert_eq!(b2.effective_cents, 0);
+        assert_eq!(b2.currency, "usd");
+    }
+
+    #[test]
+    fn parse_nodes_openrouter_models_extracts_unique_slugs() {
+        let sample = r#"
+MODELS: list[_ModelSpec] = [
+    _ModelSpec("anthropic/claude-opus-5", "frontier_reasoning", 0.1, 0.2),
+    _ModelSpec('google/gemini-3.5-flash', 'reasoning', 0.1, 0.2),
+    _ModelSpec("anthropic/claude-opus-5", "frontier_reasoning", 0.1, 0.2),
+    _ModelSpec("invalid_no_slash", "standard", 0.1, 0.2),
+]
+"#;
+        assert_eq!(
+            parse_nodes_openrouter_models(sample),
+            vec![
+                "anthropic/claude-opus-5".to_string(),
+                "google/gemini-3.5-flash".to_string()
+            ]
+        );
     }
 }
