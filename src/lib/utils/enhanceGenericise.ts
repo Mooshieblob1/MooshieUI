@@ -119,8 +119,8 @@ export function hasCurrentPromptContent(
 /**
  * Decide which source the Genericise action should strip and rewrite:
  * explicit answer button > attached references > ticked current prompt >
- * newest unapplied chat answer > current prompt > newest chat answer >
- * typed composer prompt.
+ * typed composer prompt > newest unapplied chat answer > current prompt >
+ * newest chat answer.
  */
 export function resolveGenericiseSource(opts: {
   flow: "nai" | "general";
@@ -141,6 +141,10 @@ export function resolveGenericiseSource(opts: {
   if (opts.includeExisting && hasCurrent) {
     return { kind: "current" };
   }
+  const typed = opts.composerInput.trim();
+  if (typed) {
+    return { kind: "input", text: typed };
+  }
   const latest = opts.latestPromptExchange;
   if (latest && latest.prompt.trim() && latest.hasLiveMeta === true && !latest.applied) {
     return { kind: "answer", prompt: latest.prompt };
@@ -150,9 +154,6 @@ export function resolveGenericiseSource(opts: {
   }
   if (latest && latest.prompt.trim()) {
     return { kind: "answer", prompt: latest.prompt };
-  }
-  if (opts.composerInput.trim()) {
-    return { kind: "input", text: opts.composerInput.trim() };
   }
   return null;
 }

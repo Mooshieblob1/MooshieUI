@@ -39,6 +39,8 @@
 
   $effect(() => {
     if (value !== lastSynced) {
+      clearTimeout(debounceTimer);
+      debounceTimer = undefined;
       lastSynced = value;
       local = value;
     }

@@ -1063,10 +1063,10 @@ class SavedCharactersStore {
         userScopedKey(STORAGE_KEY),
         JSON.stringify({ characters: this.characters, samples: this.seenSamples }),
       );
-      triggerSync();
     } catch (e) {
       console.error("Failed to save saved characters:", e);
     }
+    triggerSync();
   }
 
   collectPrefs(): unknown {

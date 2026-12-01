@@ -36,6 +36,8 @@
   // local editing state. Tracks only `content`, so typing never triggers it.
   $effect(() => {
     if (content !== lastSynced) {
+      clearTimeout(debounceTimer);
+      debounceTimer = undefined;
       lastSynced = content;
       localContent = content;
     }
