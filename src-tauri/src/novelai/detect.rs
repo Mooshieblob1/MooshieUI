@@ -143,11 +143,14 @@ async fn cancel_detect_prompt(state: &AppState, worker_id: u32, prompt_id: &str)
         ("queue", serde_json::json!({"delete": [prompt_id]})),
         ("interrupt", serde_json::json!({"prompt_id": prompt_id})),
     ] {
-        if let Err(err) = state
-            .http_client
-            .post(format!("{}/{path}", worker.base_url()))
-            .json(&body)
-            .timeout(Duration::from_secs(10))
+        if let Err(err) = worker
+            .apply_auth(
+                state
+                    .http_client
+                    .post(format!("{}/{path}", worker.base_url()))
+                    .json(&body)
+                    .timeout(Duration::from_secs(10)),
+            )
             .send()
             .await
         {

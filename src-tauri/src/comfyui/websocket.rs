@@ -127,14 +127,38 @@ impl BootIdTracker {
     }
 }
 
-async fn fetch_server_boot_id(client: &reqwest::Client, base_url: &str) -> Option<String> {
+/// Build an authenticated WebSocket HTTP upgrade request when `auth_token` is present.
+pub(crate) fn ws_client_request(
+    ws_url: &str,
+    auth_token: Option<&str>,
+) -> Result<tokio_tungstenite::tungstenite::http::Request<()>, String> {
+    use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+    use tokio_tungstenite::tungstenite::http::header::{HeaderValue, AUTHORIZATION};
+
+    let mut req = ws_url
+        .into_client_request()
+        .map_err(|e| format!("Invalid WebSocket URL: {e}"))?;
+    if let Some(token) = auth_token.map(str::trim).filter(|t| !t.is_empty()) {
+        let header_val = HeaderValue::from_str(&format!("Bearer {token}"))
+            .map_err(|e| format!("Invalid WebSocket auth header: {e}"))?;
+        req.headers_mut().insert(AUTHORIZATION, header_val);
+    }
+    Ok(req)
+}
+
+async fn fetch_server_boot_id(
+    client: &reqwest::Client,
+    base_url: &str,
+    auth_token: Option<&str>,
+) -> Option<String> {
     let url = format!("{}/features", base_url.trim_end_matches('/'));
-    let resp = client
-        .get(&url)
-        .timeout(std::time::Duration::from_secs(3))
-        .send()
-        .await
-        .ok()?;
+    let resp = super::gpu_manager::apply_bearer_auth(
+        client.get(&url).timeout(std::time::Duration::from_secs(3)),
+        auth_token,
+    )
+    .send()
+    .await
+    .ok()?;
     if !resp.status().is_success() {
         return None;
     }
@@ -692,7 +716,7 @@ pub async fn connect_websocket(
 
             emit("comfyui:connection", serde_json::json!({"connected": true}));
             if let Some(BootObservation::Restarted { previous, current }) = boot_tracker.observe(
-                fetch_server_boot_id(&ws_state.http_client, &base_url)
+                fetch_server_boot_id(&ws_state.http_client, &base_url, None)
                     .await
                     .as_deref(),
             ) {
@@ -1182,7 +1206,7 @@ pub async fn connect_websocket_headless(
 
             emit("comfyui:connection", serde_json::json!({"connected": true}));
             if let Some(BootObservation::Restarted { previous, current }) = boot_tracker.observe(
-                fetch_server_boot_id(&ws_state.http_client, &base_url)
+                fetch_server_boot_id(&ws_state.http_client, &base_url, None)
                     .await
                     .as_deref(),
             ) {
@@ -1440,6 +1464,7 @@ async fn connect_websocket_for_worker_inner(
 
     let worker_id = worker.id;
     let worker_base_url = worker.base_url();
+    let worker_auth_token = worker.auth_token();
     let worker_is_remote = worker.is_remote();
     let worker_on_demand = worker.is_on_demand();
     let worker_arc = Arc::clone(worker);
@@ -1504,7 +1529,14 @@ async fn connect_websocket_for_worker_inner(
                 }
             }
 
-            let result = connect_async_with_config(&ws_url, Some(comfyui_ws_config()), false).await;
+            let result = match ws_client_request(&ws_url, worker_auth_token.as_deref()) {
+                Ok(req) => connect_async_with_config(req, Some(comfyui_ws_config()), false).await,
+                Err(msg) => {
+                    log::error!("Worker {} invalid WebSocket request: {}", worker_id, msg);
+                    backoff_ms = (backoff_ms.max(500) * 2).min(30_000);
+                    continue 'reconnect;
+                }
+            };
             let (ws_stream, _) = match result {
                 Ok(s) => {
                     backoff_ms = 0;
@@ -1554,9 +1586,13 @@ async fn connect_websocket_for_worker_inner(
                 }),
             );
             if let Some(BootObservation::Restarted { previous, current }) = boot_tracker.observe(
-                fetch_server_boot_id(&ws_state.http_client, &worker_base_url)
-                    .await
-                    .as_deref(),
+                fetch_server_boot_id(
+                    &ws_state.http_client,
+                    &worker_base_url,
+                    worker_auth_token.as_deref(),
+                )
+                .await
+                .as_deref(),
             ) {
                 log::info!(
                     "Worker {} ComfyUI restart detected (server_boot_id changed {} -> {})",

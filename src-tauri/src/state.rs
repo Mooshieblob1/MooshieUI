@@ -1217,6 +1217,36 @@ impl AppState {
         Ok(self.base_url().await)
     }
 
+    /// Resolve the optional Bearer auth token for the worker matching `worker_id`
+    /// (or the default non-on-demand worker when `worker_id` is `None`).
+    pub async fn auth_token_for_worker(&self, worker_id: Option<u32>) -> Option<String> {
+        use crate::comfyui::gpu_manager::WorkerStatus;
+        if let Some(wid) = worker_id {
+            return self.gpu_manager.worker(wid).and_then(|w| w.auth_token());
+        }
+        if let Some(worker) = self
+            .gpu_manager
+            .workers_snapshot()
+            .into_iter()
+            .find(|w| !w.is_on_demand())
+        {
+            if *worker.status.read().await != WorkerStatus::Disabled {
+                return worker.auth_token();
+            }
+        }
+        None
+    }
+
+    /// Resolve `(base_url, auth_token)` together for a target worker.
+    pub async fn endpoint_for_worker(
+        &self,
+        worker_id: Option<u32>,
+    ) -> Result<(String, Option<String>), crate::error::AppError> {
+        let base_url = self.base_url_for_worker(worker_id).await?;
+        let auth_token = self.auth_token_for_worker(worker_id).await;
+        Ok((base_url, auth_token))
+    }
+
     /// Request cancellation of an in-progress model download by filename (#399).
     pub fn request_download_cancel(&self, filename: &str) {
         if let Ok(mut set) = self.download_cancels.lock() {
@@ -1292,13 +1322,15 @@ impl AppState {
                 "[prompt-assistant] freeing ComfyUI VRAM on worker {} before LLM load",
                 worker.id
             );
-            let _ = self
-                .http_client
-                .post(format!("{}/free", worker.base_url()))
-                .json(&serde_json::json!({
-                    "unload_models": true,
-                    "free_memory": true,
-                }))
+            let _ = worker
+                .apply_auth(
+                    self.http_client
+                        .post(format!("{}/free", worker.base_url()))
+                        .json(&serde_json::json!({
+                            "unload_models": true,
+                            "free_memory": true,
+                        })),
+                )
                 .send()
                 .await;
             freed_any = true;
@@ -1537,10 +1569,12 @@ impl AppState {
                     if worker.is_on_demand() && !was_running_before_interrupt.contains(wid) {
                         continue;
                     }
-                    let _ = self
-                        .http_client
-                        .post(format!("{}/queue", worker.base_url()))
-                        .json(&serde_json::json!({ "delete": ids_to_delete }))
+                    let _ = worker
+                        .apply_auth(
+                            self.http_client
+                                .post(format!("{}/queue", worker.base_url()))
+                                .json(&serde_json::json!({ "delete": ids_to_delete })),
+                        )
                         .send()
                         .await;
                 }
@@ -1554,13 +1588,15 @@ impl AppState {
                 if worker.is_on_demand() && !was_running_before_interrupt.contains(wid) {
                     continue;
                 }
-                let _ = self
-                    .http_client
-                    .post(format!("{}/free", worker.base_url()))
-                    .json(&serde_json::json!({
-                        "unload_models": true,
-                        "free_memory": true,
-                    }))
+                let _ = worker
+                    .apply_auth(
+                        self.http_client
+                            .post(format!("{}/free", worker.base_url()))
+                            .json(&serde_json::json!({
+                                "unload_models": true,
+                                "free_memory": true,
+                            })),
+                    )
                     .send()
                     .await;
             }
@@ -1660,10 +1696,12 @@ impl AppState {
                 if worker.is_on_demand() && !is_targeted_running {
                     continue;
                 }
-                let _ = self
-                    .http_client
-                    .post(format!("{}/queue", worker.base_url()))
-                    .json(&serde_json::json!({ "delete": ids_to_delete }))
+                let _ = worker
+                    .apply_auth(
+                        self.http_client
+                            .post(format!("{}/queue", worker.base_url()))
+                            .json(&serde_json::json!({ "delete": ids_to_delete })),
+                    )
                     .send()
                     .await;
             }
@@ -1673,13 +1711,15 @@ impl AppState {
         //    bug on Blackwell GPUs after a rapid interrupt).
         for wid in &workers_to_interrupt {
             if let Some(worker) = self.gpu_manager.worker(*wid) {
-                let _ = self
-                    .http_client
-                    .post(format!("{}/free", worker.base_url()))
-                    .json(&serde_json::json!({
-                        "unload_models": true,
-                        "free_memory": true,
-                    }))
+                let _ = worker
+                    .apply_auth(
+                        self.http_client
+                            .post(format!("{}/free", worker.base_url()))
+                            .json(&serde_json::json!({
+                                "unload_models": true,
+                                "free_memory": true,
+                            })),
+                    )
                     .send()
                     .await;
             }

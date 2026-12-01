@@ -19,6 +19,7 @@
     type CivitaiFileFormat,
   } from "../../utils/api.js";
   import { models } from "../../stores/models.svelte.js";
+  import { downloads } from "../../stores/downloads.svelte.js";
   import { modelRequests } from "../../stores/modelRequests.svelte.js";
   import { locale } from "../../stores/locale.svelte.js";
   import { keyEnv, isEnvRef, toStoredKey } from "../../stores/keyEnv.svelte.js";
@@ -363,6 +364,22 @@
   let directStatus = $state<string | null>(null);
   let directInstalling = $state(false);
   let lastInferredDirectFilename = "";
+  let targetWorkerId = $state<number | null>(null);
+
+  $effect(() => {
+    if (targetWorkerId != null && !models.enabledWorkers.some((w) => w.id === targetWorkerId)) {
+      targetWorkerId = models.hasLocalWorker ? null : (models.enabledWorkers[0]?.id ?? null);
+    } else if (targetWorkerId == null && !models.hasLocalWorker && models.enabledWorkers.length > 0) {
+      targetWorkerId = models.enabledWorkers[0].id;
+    }
+  });
+
+  const selectedTargetWorker = $derived(
+    targetWorkerId != null
+      ? (models.workers.find((w) => w.id === targetWorkerId) ?? null)
+      : null,
+  );
+  const targetIsRemote = $derived(Boolean(selectedTargetWorker?.is_remote));
 
   let filterDebounceTimer: ReturnType<typeof setTimeout> | null = null;
   let queryDebounceTimer: ReturnType<typeof setTimeout> | null = null;
@@ -994,18 +1011,27 @@
       return;
     }
 
-    const installDir = await pickInstallDir(category);
-    if (!installDir) return; // user cancelled
+    const remoteWorkerId = targetIsRemote ? targetWorkerId : null;
+    const installDir = remoteWorkerId != null ? undefined : ((await pickInstallDir(category)) ?? undefined);
+    if (remoteWorkerId == null && !installDir) return; // user cancelled
 
     const key = file.name;
     downloading = {
       ...downloading,
       [key]: { downloaded: 0, total: 0 },
     };
+    downloads.trackRemoteDownload(file.name, remoteWorkerId);
 
     try {
-      await downloadModel(withToken(file.downloadUrl), category, file.name, installDir);
-      await models.refresh();
+      await downloadModel(
+        withToken(file.downloadUrl),
+        category,
+        file.name,
+        installDir,
+        undefined,
+        remoteWorkerId,
+      );
+      await models.refresh(remoteWorkerId ?? undefined);
     } catch (e) {
       const message = e instanceof Error ? e.message : String(e);
       const status = extractApiStatus(message);
@@ -1060,11 +1086,20 @@
       directFilename = file.name;
       lastInferredDirectFilename = file.name;
 
-      const installDir = await pickInstallDir(category);
-      if (!installDir) return; // user cancelled
+      const remoteWorkerId = targetIsRemote ? targetWorkerId : null;
+      const installDir = remoteWorkerId != null ? undefined : ((await pickInstallDir(category)) ?? undefined);
+      if (remoteWorkerId == null && !installDir) return; // user cancelled
 
-      await downloadModel(withToken(file.downloadUrl), category, file.name, installDir);
-      await models.refresh();
+      downloads.trackRemoteDownload(file.name, remoteWorkerId);
+      await downloadModel(
+        withToken(file.downloadUrl),
+        category,
+        file.name,
+        installDir,
+        undefined,
+        remoteWorkerId,
+      );
+      await models.refresh(remoteWorkerId ?? undefined);
       directStatus = locale.t("modelhub.direct.installed");
     } catch (e) {
       const message = e instanceof Error ? e.message : String(e);
@@ -1137,17 +1172,26 @@
       // Invalid URL — let the backend report the error
     }
 
-    const installDir = await pickInstallDir(directCategory);
-    if (!installDir) return; // user cancelled
+    const remoteWorkerId = targetIsRemote ? targetWorkerId : null;
+    const installDir = remoteWorkerId != null ? undefined : ((await pickInstallDir(directCategory)) ?? undefined);
+    if (remoteWorkerId == null && !installDir) return; // user cancelled
 
     const expectedSha256 = hfQuickLinks.find(
       (item) => item.sha256 && item.url === trimmedUrl && item.filename === finalFilename,
     )?.sha256;
 
     directInstalling = true;
+    downloads.trackRemoteDownload(finalFilename, remoteWorkerId);
     try {
-      await downloadModel(trimmedUrl, directCategory, finalFilename, installDir, expectedSha256);
-      await models.refresh();
+      await downloadModel(
+        trimmedUrl,
+        directCategory,
+        finalFilename,
+        installDir,
+        expectedSha256,
+        remoteWorkerId,
+      );
+      await models.refresh(remoteWorkerId ?? undefined);
       directStatus = locale.t("modelhub.direct.installed");
     } catch (e) {
       showError(e);
@@ -1380,19 +1424,57 @@
       </p>
     </div>
 
-    <div class="flex flex-wrap gap-2">
-      <button
-        class="px-3 py-1.5 text-xs rounded border transition-colors {source === 'civitai' ? 'border-indigo-500 bg-indigo-500/10 text-indigo-300' : 'border-neutral-700 text-neutral-300 hover:border-neutral-500'}"
-        onclick={() => (source = "civitai")}
-      >
-        {locale.t("modelhub.source.civitai")}
-      </button>
-      <button
-        class="px-3 py-1.5 text-xs rounded border transition-colors {source === 'direct' ? 'border-indigo-500 bg-indigo-500/10 text-indigo-300' : 'border-neutral-700 text-neutral-300 hover:border-neutral-500'}"
-        onclick={() => (source = "direct")}
-      >
-        {locale.t("modelhub.source.direct")}
-      </button>
+    <div class="flex flex-wrap items-center justify-between gap-2">
+      <div class="flex flex-wrap gap-2">
+        <button
+          class="px-3 py-1.5 text-xs rounded border transition-colors {source === 'civitai' ? 'border-indigo-500 bg-indigo-500/10 text-indigo-300' : 'border-neutral-700 text-neutral-300 hover:border-neutral-500'}"
+          onclick={() => (source = "civitai")}
+        >
+          {locale.t("modelhub.source.civitai")}
+        </button>
+        <button
+          class="px-3 py-1.5 text-xs rounded border transition-colors {source === 'direct' ? 'border-indigo-500 bg-indigo-500/10 text-indigo-300' : 'border-neutral-700 text-neutral-300 hover:border-neutral-500'}"
+          onclick={() => (source = "direct")}
+        >
+          {locale.t("modelhub.source.direct")}
+        </button>
+      </div>
+
+      {#if models.hasSelectableWorkers}
+        <div class="flex items-center gap-2 text-xs">
+          <label
+            for="modelhub-target-gpu"
+            class="text-neutral-400"
+            title={locale.t("modelhub.target_gpu_tip")}
+          >
+            {locale.t("modelhub.target_gpu")}
+          </label>
+          <select
+            id="modelhub-target-gpu"
+            title={locale.t("modelhub.target_gpu_tip")}
+            value={targetWorkerId === null ? "" : String(targetWorkerId)}
+            onchange={(e) => {
+              const raw = (e.target as HTMLSelectElement).value;
+              const nextId = raw === "" ? null : Number(raw);
+              targetWorkerId = nextId !== null && Number.isFinite(nextId) ? nextId : null;
+            }}
+            class="rounded-lg border border-neutral-700 bg-neutral-800/90 px-2.5 py-1 text-xs text-neutral-100 focus:border-indigo-500 focus:outline-none"
+          >
+            {#if models.hasLocalWorker}
+              <option value="">{locale.t("modelhub.target_gpu_local")}</option>
+            {/if}
+            {#each models.enabledWorkers as w (w.id)}
+              <option value={String(w.id)}>
+                {w.label}{w.provider === "colab"
+                  ? ` (${locale.t("settings.gpu.colab.badge")})`
+                  : w.is_remote
+                    ? ` (${locale.t("settings.gpu.remote_badge")})`
+                    : ""}
+              </option>
+            {/each}
+          </select>
+        </div>
+      {/if}
     </div>
 
     <section class="rounded-xl border border-neutral-800 bg-neutral-900/60 p-4 space-y-3">

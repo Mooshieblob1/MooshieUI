@@ -17,6 +17,18 @@ class DownloadsStore {
   /** Speed tracking: previous downloaded bytes and timestamp per file */
   private speedTracker = new Map<string, { bytes: number; time: number }>();
 
+  /** Optional remote worker id mapped by active download filename */
+  private workerIds = new Map<string, number>();
+
+  /** Track that a download was dispatched to a specific worker so cancellation forwards cleanly. */
+  trackRemoteDownload(filename: string, workerId: number | null | undefined) {
+    if (workerId != null) {
+      this.workerIds.set(filename, workerId);
+    } else {
+      this.workerIds.delete(filename);
+    }
+  }
+
   /** Whether any download is in progress */
   get hasActive(): boolean {
     return this.active.size > 0;
@@ -29,8 +41,9 @@ class DownloadsStore {
    *  partial file and emits a final `done` progress event, which clears the row. */
   async cancel(filename: string) {
     this.cancelling = new Set(this.cancelling.add(filename));
+    const workerId = this.workerIds.get(filename) ?? null;
     try {
-      await cancelDownload(filename);
+      await cancelDownload(filename, workerId);
     } catch (e) {
       console.error("Failed to cancel download:", e);
       this.cancelling.delete(filename);
@@ -50,6 +63,7 @@ class DownloadsStore {
 
       if (data.done) {
         this.speedTracker.delete(data.filename);
+        this.workerIds.delete(data.filename);
         const entry: DownloadEntry = { ...data, speed: 0 };
         this.active = new Map(this.active.set(data.filename, entry));
         if (this.cancelling.delete(data.filename)) {

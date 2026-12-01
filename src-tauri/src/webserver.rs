@@ -657,6 +657,10 @@ const ADMIN_COMMANDS: &[&str] = &[
     "save_text_file",
     "upload_image",
     "test_remote_worker",
+    "parse_colab_pairing",
+    "get_colab_worker_status",
+    "set_colab_idle_timeout",
+    "stop_colab_worker",
     // the MCP token is a key to the owner's queue and gallery
     "get_mcp_status",
     "set_mcp_settings",
@@ -3123,10 +3127,66 @@ async fn dispatch_command(
         }
         "test_remote_worker" => {
             let url = args["url"].as_str().ok_or("Missing url")?;
-            let result = crate::commands::api::test_remote_worker_inner(&state, url)
+            let auth_token = args
+                .get("authToken")
+                .or_else(|| args.get("auth_token"))
+                .and_then(|v| v.as_str());
+            let result = crate::commands::api::test_remote_worker_inner(&state, url, auth_token)
                 .await
                 .map_err(|e| e.to_string())?;
             serde_json::to_value(result).map_err(|e| e.to_string())
+        }
+        "parse_colab_pairing" => {
+            let raw = args["raw"].as_str().ok_or("Missing raw")?;
+            let result = crate::commands::colab::parse_colab_pairing_input(raw)
+                .map_err(|e| e.to_string())?;
+            serde_json::to_value(result).map_err(|e| e.to_string())
+        }
+        "get_colab_worker_status" => {
+            let worker_id = args
+                .get("workerId")
+                .or_else(|| args.get("worker_id"))
+                .and_then(|v| v.as_u64())
+                .map(|n| n as u32)
+                .ok_or("Missing workerId")?;
+            let result = crate::commands::colab::get_colab_worker_status_inner(&state, worker_id)
+                .await
+                .map_err(|e| e.to_string())?;
+            serde_json::to_value(result).map_err(|e| e.to_string())
+        }
+        "set_colab_idle_timeout" => {
+            let worker_id = args
+                .get("workerId")
+                .or_else(|| args.get("worker_id"))
+                .and_then(|v| v.as_u64())
+                .map(|n| n as u32)
+                .ok_or("Missing workerId")?;
+            let idle_shutdown_minutes = args
+                .get("idleShutdownMinutes")
+                .or_else(|| args.get("idle_shutdown_minutes"))
+                .and_then(|v| v.as_u64())
+                .map(|n| n as u32)
+                .ok_or("Missing idleShutdownMinutes")?;
+            let result = crate::commands::colab::set_colab_idle_timeout_inner(
+                &state,
+                worker_id,
+                idle_shutdown_minutes,
+            )
+            .await
+            .map_err(|e| e.to_string())?;
+            serde_json::to_value(result).map_err(|e| e.to_string())
+        }
+        "stop_colab_worker" => {
+            let worker_id = args
+                .get("workerId")
+                .or_else(|| args.get("worker_id"))
+                .and_then(|v| v.as_u64())
+                .map(|n| n as u32)
+                .ok_or("Missing workerId")?;
+            crate::commands::colab::stop_colab_worker_inner(&state, worker_id)
+                .await
+                .map_err(|e| e.to_string())?;
+            Ok(serde_json::Value::Null)
         }
         "reconnect_gpu_worker" => {
             let worker_id = args
@@ -3154,10 +3214,13 @@ async fn dispatch_command(
                     continue;
                 }
                 let url = format!("{}/queue", worker.base_url());
-                if let Ok(resp) = state
-                    .http_client
-                    .get(&url)
-                    .timeout(std::time::Duration::from_secs(3))
+                if let Ok(resp) = worker
+                    .apply_auth(
+                        state
+                            .http_client
+                            .get(&url)
+                            .timeout(std::time::Duration::from_secs(3)),
+                    )
                     .send()
                     .await
                 {
@@ -3372,7 +3435,11 @@ async fn dispatch_command(
                     continue;
                 }
                 let queue_url = format!("{}/queue", worker.base_url());
-                if let Ok(resp) = state.http_client.get(&queue_url).send().await {
+                if let Ok(resp) = worker
+                    .apply_auth(state.http_client.get(&queue_url))
+                    .send()
+                    .await
+                {
                     if let Ok(val) = resp.json::<serde_json::Value>().await {
                         let mut pending_ids: Vec<String> = Vec::new();
                         if let Some(arr) = val.get("queue_pending").and_then(|v| v.as_array()) {
@@ -3387,10 +3454,13 @@ async fn dispatch_command(
                             }
                         }
                         if !pending_ids.is_empty() {
-                            let _ = state
-                                .http_client
-                                .post(format!("{}/queue", worker.base_url()))
-                                .json(&serde_json::json!({ "delete": pending_ids }))
+                            let _ = worker
+                                .apply_auth(
+                                    state
+                                        .http_client
+                                        .post(format!("{}/queue", worker.base_url()))
+                                        .json(&serde_json::json!({ "delete": pending_ids })),
+                                )
                                 .send()
                                 .await;
                         }
@@ -3619,19 +3689,21 @@ async fn dispatch_command(
             if !target_is_remote {
                 crate::comfyui::process::mark_legacy_worker_idle(&state).await;
             }
-            let target_base_url = state
-                .base_url_for_worker(preferred_worker)
+            let (target_base_url, target_auth) = state
+                .endpoint_for_worker(preferred_worker)
                 .await
                 .map_err(|e| e.to_string())?;
             crate::comfyui::nodes::verify_snapref_for_generation(
                 &state.http_client,
                 &target_base_url,
+                target_auth.as_deref(),
                 &params,
             )
             .await?;
             crate::comfyui::nodes::verify_architecture_nodes_for_generation(
                 &state.http_client,
                 &target_base_url,
+                target_auth.as_deref(),
                 &params,
             )
             .await?;
@@ -3663,6 +3735,7 @@ async fn dispatch_command(
                 crate::comfyui::nodes::verify_required_h3_nodes_for_generation(
                     &state.http_client,
                     &target_base_url,
+                    target_auth.as_deref(),
                     &params,
                 )
                 .await?;
@@ -3676,6 +3749,7 @@ async fn dispatch_command(
                 crate::comfyui::nodes::node_declares_input(
                     &state.http_client,
                     &target_base_url,
+                    target_auth.as_deref(),
                     "MooshieSaveVideo",
                     "metadata_json",
                 )
@@ -4459,10 +4533,13 @@ async fn dispatch_command(
                 if worker.is_on_demand() && target_wid != Some(worker.id) && !is_running {
                     continue;
                 }
-                let _ = state
-                    .http_client
-                    .post(format!("{}/queue", worker.base_url()))
-                    .json(&serde_json::json!({ "delete": [real_id] }))
+                let _ = worker
+                    .apply_auth(
+                        state
+                            .http_client
+                            .post(format!("{}/queue", worker.base_url()))
+                            .json(&serde_json::json!({ "delete": [real_id] })),
+                    )
                     .send()
                     .await;
             }
@@ -6009,7 +6086,19 @@ async fn dispatch_command(
                 .as_str()
                 .ok_or("Missing filename")?
                 .to_string();
+            let worker_id = args
+                .get("workerId")
+                .or_else(|| args.get("worker_id"))
+                .and_then(|v| v.as_u64())
+                .map(|n| n as u32);
             state.request_download_cancel(&filename);
+            if let Some(wid) = worker_id {
+                if state.gpu_manager.is_remote_worker(wid) {
+                    commands::colab::cancel_remote_worker_download(&state, wid, &filename)
+                        .await
+                        .map_err(|e| e.to_string())?;
+                }
+            }
             Ok(serde_json::Value::Null)
         }
         "resolve_download_filename" => {
@@ -6032,6 +6121,42 @@ async fn dispatch_command(
                 .to_string();
             let install_dir = args["installDir"].as_str().map(|s| s.to_string());
             let expected_sha256 = args["expectedSha256"].as_str().map(|s| s.to_string());
+            let worker_id = args
+                .get("workerId")
+                .or_else(|| args.get("worker_id"))
+                .and_then(|v| v.as_u64())
+                .map(|n| n as u32);
+
+            if let Some(wid) = worker_id {
+                if state.gpu_manager.is_remote_worker(wid) {
+                    let event_tx = state.event_tx.clone();
+                    commands::colab::download_model_to_remote_worker(
+                        &state,
+                        wid,
+                        &url,
+                        &category,
+                        &filename,
+                        expected_sha256.as_deref(),
+                        move |p| {
+                            let _ = event_tx.send(crate::state::BroadcastEvent {
+                                event: "download:progress".to_string(),
+                                payload: serde_json::json!({
+                                    "filename": p.filename,
+                                    "downloaded": p.downloaded,
+                                    "total": p.total,
+                                    "done": p.done,
+                                }),
+                            });
+                        },
+                    )
+                    .await
+                    .map_err(|e| e.to_string())?;
+                    return Ok(serde_json::Value::Null);
+                }
+                if state.gpu_manager.worker(wid).is_none() {
+                    return Err(format!("GPU worker {wid} not found"));
+                }
+            }
 
             {
                 let cfg = state.config.read().await;
@@ -10898,12 +11023,25 @@ mod lan_access_scope_tests {
             UserRole::User
         );
     }
+
+    #[test]
+    fn colab_management_commands_require_admin_role() {
+        for cmd in [
+            "test_remote_worker",
+            "parse_colab_pairing",
+            "get_colab_worker_status",
+            "set_colab_idle_timeout",
+            "stop_colab_worker",
+        ] {
+            assert_eq!(min_role_for_command(cmd), UserRole::Admin, "{cmd}");
+        }
+    }
 }
 
 #[cfg(test)]
 mod moderator_config_round_trip_tests {
     use super::{preserve_config_secrets_for_role, UserRole};
-    use crate::config::{config_to_client_json, AppConfig};
+    use crate::config::{config_to_client_json, AppConfig, GpuWorkerConfig};
 
     fn owner_config() -> AppConfig {
         AppConfig {
@@ -10914,6 +11052,17 @@ mod moderator_config_round_trip_tests {
             novelai_api_key: Some("pst-owner".into()),
             llm_external_api_key: "sk-owner".into(),
             llm_oauth_refresh_token: "refresh-owner".into(),
+            gpu_workers: vec![GpuWorkerConfig {
+                gpu_index: 0,
+                enabled: true,
+                label: Some("Colab L4".into()),
+                remote_url: Some("https://demo.trycloudflare.com".into()),
+                on_demand: true,
+                auth_token: Some("colab-owner-bearer-token".into()),
+                provider: Some("colab".into()),
+                idle_shutdown_minutes: Some(15),
+                ..Default::default()
+            }],
             ..Default::default()
         }
     }
@@ -10929,6 +11078,7 @@ mod moderator_config_round_trip_tests {
             "pip-pass",
             "token=hook",
             "sk-owner",
+            "colab-owner-bearer-token",
         ] {
             assert!(
                 !view.to_string().contains(secret),
@@ -10951,6 +11101,10 @@ mod moderator_config_round_trip_tests {
         assert_eq!(
             incoming.llm_oauth_refresh_token,
             current.llm_oauth_refresh_token
+        );
+        assert_eq!(
+            incoming.gpu_workers[0].auth_token,
+            current.gpu_workers[0].auth_token
         );
     }
 

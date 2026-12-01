@@ -199,11 +199,7 @@ pub fn compute_counts(
 /// explicit `machine_local_keys` metadata for `app_config.json`.
 pub fn sanitize_config_for_backup(config: &AppConfig) -> Result<serde_json::Value, String> {
     let mut val = serde_json::to_value(config).map_err(|e| e.to_string())?;
-    if let Some(obj) = val.as_object_mut() {
-        for key in SECRET_CONFIG_KEYS {
-            obj.remove(*key);
-        }
-    }
+    strip_secrets_from_config_value(&mut val);
     Ok(serde_json::json!({
         "config": val,
         "machine_local_keys": MACHINE_LOCAL_CONFIG_KEYS,
@@ -214,6 +210,13 @@ fn strip_secrets_from_config_value(val: &mut serde_json::Value) {
     if let Some(obj) = val.as_object_mut() {
         for key in SECRET_CONFIG_KEYS {
             obj.remove(*key);
+        }
+        if let Some(workers) = obj.get_mut("gpu_workers").and_then(|v| v.as_array_mut()) {
+            for worker in workers {
+                if let Some(wobj) = worker.as_object_mut() {
+                    wobj.remove("auth_token");
+                }
+            }
         }
     }
 }
@@ -609,6 +612,15 @@ mod tests {
         cfg.llm_oauth_refresh_token = "rt-secret-refresh".to_string();
         cfg.llm_oauth_client_id = "cid-secret-client".to_string();
         cfg.llm_oauth_expires_at = 1_999_999_999;
+        cfg.gpu_workers.push(crate::config::GpuWorkerConfig {
+            label: Some("Colab L4".to_string()),
+            remote_url: Some("https://demo.trycloudflare.com".to_string()),
+            on_demand: true,
+            auth_token: Some("secret-colab-bearer-token".to_string()),
+            provider: Some("colab".to_string()),
+            idle_shutdown_minutes: Some(15),
+            ..Default::default()
+        });
         cfg
     }
 
@@ -717,6 +729,7 @@ mod tests {
             "sk-secret-llm",
             "rt-secret-refresh",
             "cid-secret-client",
+            "secret-colab-bearer-token",
         ] {
             assert!(
                 !raw_cfg.contains(secret),
@@ -733,6 +746,15 @@ mod tests {
         target_cfg.novelai_api_key = Some("target-nai-key".to_string());
         target_cfg.elevenlabs_api_key = Some("target-eleven-key".to_string());
         target_cfg.llm_external_api_key = "target-llm-key".to_string();
+        target_cfg.gpu_workers.push(crate::config::GpuWorkerConfig {
+            label: Some("Colab L4".to_string()),
+            remote_url: Some("https://demo.trycloudflare.com".to_string()),
+            on_demand: true,
+            auth_token: Some("target-colab-token".to_string()),
+            provider: Some("colab".to_string()),
+            idle_shutdown_minutes: Some(15),
+            ..Default::default()
+        });
 
         let parsed_cfg: serde_json::Value = serde_json::from_str(&raw_cfg).unwrap();
         let merged_no_local = merge_restored_config(&target_cfg, &parsed_cfg, false).unwrap();
@@ -760,6 +782,10 @@ mod tests {
             Some("target-eleven-key")
         );
         assert_eq!(merged_no_local.llm_external_api_key, "target-llm-key");
+        assert_eq!(
+            merged_no_local.gpu_workers[0].auth_token.as_deref(),
+            Some("target-colab-token")
+        );
 
         // Opting into machine-local paths copies paths from backup while still keeping secrets.
         let merged_with_local = merge_restored_config(&target_cfg, &parsed_cfg, true).unwrap();

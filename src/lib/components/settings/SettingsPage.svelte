@@ -1,8 +1,8 @@
 <script lang="ts">
   import { untrack } from "svelte";
   import { portal } from "../../utils/portal.js";
-  import type { AppConfig, InterrogatorModelStatus, LlmProviderState, QueueInfo, RemoteWorkerProbeResult } from "../../types/index.js";
-  import { getConfig, updateConfig, stopComfyui, startComfyui, fetchReleaseNotes, importImageDirectory, exportLogs, exportLogsContent, getGalleryPath, setGalleryPath, setStorageLimit, lanRequest, installAttentionBackend, checkAttentionBackend, clearAllQueues, getQueue, getGpuStats, testRemoteWorker, updateComfyui, getComfyuiSnapshots, rollbackComfyui, listInterrogatorModels, deleteInterrogatorModel, addCustomInterrogatorModel, removeCustomInterrogatorModel, eagleStatus } from "../../utils/api.js";
+  import type { AppConfig, GpuWorkerConfig, InterrogatorModelStatus, LlmProviderState, QueueInfo, RemoteWorkerProbeResult } from "../../types/index.js";
+  import { getConfig, updateConfig, stopComfyui, startComfyui, fetchReleaseNotes, importImageDirectory, exportLogs, exportLogsContent, getGalleryPath, setGalleryPath, setStorageLimit, lanRequest, installAttentionBackend, checkAttentionBackend, clearAllQueues, getQueue, getGpuStats, testRemoteWorker, setColabIdleTimeout, stopColabWorker, updateComfyui, getComfyuiSnapshots, rollbackComfyui, listInterrogatorModels, deleteInterrogatorModel, addCustomInterrogatorModel, removeCustomInterrogatorModel, eagleStatus } from "../../utils/api.js";
   import type { ReleaseNote, ImportResult, AttentionBackendStatus, BackendSupport, ComfyUiVersionInfo, ComfyUiSnapshotSummary } from "../../utils/api.js";
   import { connection } from "../../stores/connection.svelte.js";
   import { models } from "../../stores/models.svelte.js";
@@ -20,6 +20,7 @@
   import OpenModelFolders from "./OpenModelFolders.svelte";
   import ModelManagerModal from "./ModelManagerModal.svelte";
   import BackupRestoreModal from "./BackupRestoreModal.svelte";
+  import ColabConnectModal from "./ColabConnectModal.svelte";
   import GpuStatusPanel from "./GpuStatusPanel.svelte";
   import ModelRequestsPanel from "./ModelRequestsPanel.svelte";
   import QualityTagsEditor from "./QualityTagsEditor.svelte";
@@ -249,6 +250,10 @@
   let remoteWorkerTestStates = $state<
     Record<number, { testing: boolean; result: RemoteWorkerProbeResult | null }>
   >({});
+  let colabConnectOpen = $state(false);
+  let colabStopConfirmIdx = $state<number | null>(null);
+  let colabBusyIdx = $state<number | null>(null);
+  let colabActionError = $state<Record<number, string>>({});
 
   function isValidRemoteWorkerUrl(raw: string | null | undefined): boolean {
     const trimmed = (raw ?? "").trim();
@@ -357,6 +362,69 @@
     }
   }
 
+  async function handleColabConnected(workerCfg: GpuWorkerConfig) {
+    if (!config) return;
+    ensureGpuWorkers();
+    const next = [...config.gpu_workers];
+    if (next.length === 0 && config.server_mode === "autolaunch") {
+      next.push({
+        gpu_index: 0,
+        port: config.server_port,
+        enabled: true,
+        label: locale.t("settings.gpu.local_default_label"),
+        vram_mode: null,
+        remote_url: null,
+        on_demand: false,
+      });
+    }
+    const targetNorm = (workerCfg.remote_url ?? "").trim().replace(/\/+$/, "").toLowerCase();
+    const existingIdx = next.findIndex(
+      (w) =>
+        typeof w.remote_url === "string" &&
+        w.remote_url.trim().replace(/\/+$/, "").toLowerCase() === targetNorm,
+    );
+    if (existingIdx >= 0) {
+      next[existingIdx] = { ...next[existingIdx], ...workerCfg };
+    } else {
+      next.push(workerCfg);
+    }
+    config.gpu_workers = next;
+    remoteWorkerTestStates = {};
+    await saveGpuWorkersConfig();
+  }
+
+  async function handleColabIdleChange(idx: number, minutes: number) {
+    const worker = config?.gpu_workers?.[idx];
+    if (!worker) return;
+    worker.idle_shutdown_minutes = minutes;
+    const nextErr = { ...colabActionError };
+    delete nextErr[idx];
+    colabActionError = nextErr;
+    await saveGpuWorkersConfig();
+    try {
+      await setColabIdleTimeout(idx, minutes);
+      void models.refreshWorkers();
+    } catch {
+      // Runtime may currently be offline; setting is saved locally for when it starts.
+    }
+  }
+
+  async function handleColabStop(idx: number) {
+    colabBusyIdx = idx;
+    const nextErr = { ...colabActionError };
+    delete nextErr[idx];
+    colabActionError = nextErr;
+    try {
+      await stopColabWorker(idx);
+      colabStopConfirmIdx = null;
+      await models.refreshWorkers();
+    } catch (e: any) {
+      colabActionError = { ...colabActionError, [idx]: e?.message ?? String(e) };
+    } finally {
+      colabBusyIdx = null;
+    }
+  }
+
   async function handleTestRemoteWorker(idx: number) {
     const worker = config?.gpu_workers?.[idx];
     const url = (worker?.remote_url ?? "").trim();
@@ -366,13 +434,22 @@
       [idx]: { testing: true, result: null },
     };
     try {
-      const result = await testRemoteWorker(url);
+      const result = await testRemoteWorker(url, worker.auth_token);
       remoteWorkerTestStates = {
         ...remoteWorkerTestStates,
         [idx]: { testing: false, result },
       };
+      let changed = false;
       if (result.ok && result.normalized_url && worker.remote_url !== result.normalized_url) {
         worker.remote_url = result.normalized_url;
+        changed = true;
+      }
+      if (result.ok && result.colab_status && worker.provider !== "colab") {
+        worker.provider = "colab";
+        worker.idle_shutdown_minutes ??= result.colab_status.idle_shutdown_minutes;
+        changed = true;
+      }
+      if (changed) {
         void saveGpuWorkersConfig();
       }
     } catch (e: any) {
@@ -3763,6 +3840,13 @@
                     </button>
                     <button
                       type="button"
+                      class="rounded border border-amber-500/40 bg-amber-500/15 px-2 py-1 text-xs text-amber-200 hover:border-amber-400"
+                      onclick={() => (colabConnectOpen = true)}
+                    >
+                      {locale.t("settings.gpu.colab.connect_btn")}
+                    </button>
+                    <button
+                      type="button"
                       class="rounded border border-neutral-700 bg-neutral-800 px-2 py-1 text-xs text-neutral-200 hover:border-indigo-500"
                       onclick={addRemoteGpuWorker}
                     >
@@ -3792,6 +3876,9 @@
                               <span class="inline-flex items-center gap-1.5">
                                 {locale.t("settings.gpu.field.label")}
                                 <span class="rounded bg-indigo-500/20 px-1 py-0.5 text-[9px] text-indigo-300">{locale.t("settings.gpu.remote_badge")}</span>
+                                {#if worker.provider === "colab"}
+                                  <span class="rounded bg-amber-500/20 px-1 py-0.5 text-[9px] text-amber-300">{locale.t("settings.gpu.colab.badge")}</span>
+                                {/if}
                               </span>
                               <input
                                 type="text"
@@ -3848,6 +3935,74 @@
                               <button type="button" class="text-xs text-red-300 hover:text-red-200" onclick={() => removeGpuWorker(idx)}>{locale.t("common.delete")}</button>
                             </div>
                           </div>
+                          <div class="grid grid-cols-1 sm:grid-cols-12 gap-2 items-center pt-1">
+                            <label class="sm:col-span-5 text-[10px] text-neutral-400">
+                              {locale.t("settings.gpu.colab.bearer_token")}
+                              <input
+                                type="password"
+                                value={worker.auth_token ?? ""}
+                                placeholder={locale.t("settings.gpu.colab.bearer_token_placeholder")}
+                                autocomplete="off"
+                                spellcheck="false"
+                                onchange={(e) => {
+                                  const raw = (e.target as HTMLInputElement).value.trim();
+                                  worker.auth_token = raw || null;
+                                  void saveGpuWorkersConfig();
+                                }}
+                                class="mt-1 w-full rounded border border-neutral-700 bg-neutral-800 px-2 py-1 text-xs font-mono text-neutral-100"
+                              />
+                            </label>
+                            {#if worker.provider === "colab"}
+                              <label class="sm:col-span-3 text-[10px] text-neutral-400">
+                                {locale.t("settings.gpu.colab.idle_shutdown")}
+                                <select
+                                  value={worker.idle_shutdown_minutes ?? 15}
+                                  onchange={(e) => {
+                                    const mins = Number((e.target as HTMLSelectElement).value);
+                                    if (Number.isFinite(mins)) void handleColabIdleChange(idx, mins);
+                                  }}
+                                  class="mt-1 w-full rounded border border-neutral-700 bg-neutral-800 px-2 py-1 text-xs text-neutral-100"
+                                >
+                                  <option value={5}>{locale.t("settings.gpu.colab.idle_minutes", { minutes: "5" })}</option>
+                                  <option value={15}>{locale.t("settings.gpu.colab.idle_minutes", { minutes: "15" })}</option>
+                                  <option value={30}>{locale.t("settings.gpu.colab.idle_minutes", { minutes: "30" })}</option>
+                                  <option value={60}>{locale.t("settings.gpu.colab.idle_minutes", { minutes: "60" })}</option>
+                                  <option value={120}>{locale.t("settings.gpu.colab.idle_minutes", { minutes: "120" })}</option>
+                                  <option value={0}>{locale.t("settings.gpu.colab.idle_off")}</option>
+                                </select>
+                              </label>
+                              <div class="sm:col-span-4 flex items-center justify-end gap-2 pt-3">
+                                {#if colabStopConfirmIdx === idx}
+                                  <button
+                                    type="button"
+                                    disabled={colabBusyIdx === idx}
+                                    class="rounded bg-red-600 px-2 py-1 text-[11px] font-medium text-white hover:bg-red-500 disabled:opacity-50"
+                                    onclick={() => handleColabStop(idx)}
+                                  >
+                                    {colabBusyIdx === idx ? locale.t("settings.gpu.colab.stopping") : locale.t("settings.gpu.colab.confirm_stop")}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    class="text-[11px] text-neutral-400 hover:text-neutral-200"
+                                    onclick={() => (colabStopConfirmIdx = null)}
+                                  >
+                                    {locale.t("common.cancel")}
+                                  </button>
+                                {:else}
+                                  <button
+                                    type="button"
+                                    class="rounded border border-red-500/40 bg-red-500/10 px-2 py-1 text-[11px] text-red-300 hover:border-red-400"
+                                    onclick={() => (colabStopConfirmIdx = idx)}
+                                  >
+                                    {locale.t("settings.gpu.colab.stop_runtime")}
+                                  </button>
+                                {/if}
+                              </div>
+                            {/if}
+                          </div>
+                          {#if colabActionError[idx]}
+                            <p class="text-[11px] text-red-400">{colabActionError[idx]}</p>
+                          {/if}
                           {#if !urlValid}
                             <p class="text-[11px] text-red-400">{locale.t("settings.gpu.invalid_remote_url")}</p>
                           {:else if testState?.result}
@@ -3905,6 +4060,11 @@
             {/if}
             <GpuStatusPanel />
           </div>
+          <ColabConnectModal
+            open={colabConnectOpen}
+            onClose={() => (colabConnectOpen = false)}
+            onConnected={handleColabConnected}
+          />
         </section>
         {/if}
 

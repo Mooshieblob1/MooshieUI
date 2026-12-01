@@ -3,6 +3,7 @@ pub mod api;
 pub mod backup;
 #[cfg(feature = "desktop")]
 pub mod cloud;
+pub mod colab;
 #[cfg(feature = "desktop")]
 pub mod config;
 #[cfg(feature = "desktop")]
