@@ -51,7 +51,7 @@
   }: Props = $props();
 
   /** Providers whose models take a reasoning effort or thinking-off toggle. */
-  const EFFORT_PROVIDERS = ["chatgpt", "gemini-cli", "anthropic", "openai", "xai", "xai-oauth", "openrouter", "nous", "custom"];
+  const EFFORT_PROVIDERS = ["chatgpt", "gemini-cli", "anthropic", "openai", "xai", "xai-oauth", "openrouter", "comfy", "nous", "custom"];
   const EFFORT_LEVELS = ["low", "medium", "high", "default"] as const;
   const PRESET_IDS: readonly OpenRouterPresetId[] = ["free", "balanced", "quality"];
 
@@ -72,17 +72,20 @@
     "xai",
     "xai-oauth",
     "openrouter",
+    "comfy",
     "nous",
     "custom",
   ] as const;
 
   let error = $state<string | null>(null);
   let loaded = false;
+  let loadedComfyModels = false;
 
   const provider = $derived(promptAssistant.provider);
   const providerId = $derived(provider?.provider ?? "custom");
   const isCustom = $derived(providerId === "custom");
   const isOpenRouter = $derived(providerId === "openrouter");
+  const isComfy = $derived(providerId === "comfy");
   const isCompanion = $derived(!!provider?.companion);
   /** xAI signed in rather than keyed: the only provider taking a client id. */
   const isXaiOauth = $derived(providerId === "xai-oauth");
@@ -104,6 +107,17 @@
     if (loaded || promptAssistant.provider) return;
     loaded = true;
     promptAssistant.loadProvider();
+  });
+
+  $effect(() => {
+    if (!enabled || !isComfy) {
+      loadedComfyModels = false;
+      return;
+    }
+    if (!loadedComfyModels && !promptAssistant.providerBusy) {
+      loadedComfyModels = true;
+      void promptAssistant.refreshExternalModels();
+    }
   });
 
   $effect(() => {
@@ -578,7 +592,9 @@
               ? locale.t('settings.key_env.placeholder')
               : provider?.api_key_configured
                 ? locale.t('settings.prompt_assistant.key_replace_placeholder')
-                : "sk-..."}
+                : isComfy
+                  ? 'ck_...'
+                  : 'sk-...'}
             autocomplete="off"
             spellcheck="false"
             class="w-full bg-neutral-800 border border-neutral-700 rounded-lg px-2 py-1.5 text-xs text-neutral-100 focus:outline-none focus:border-indigo-500 transition-colors disabled:opacity-50"
@@ -588,6 +604,27 @@
               ? locale.t('settings.prompt_assistant.external_key_hint')
               : locale.t('settings.prompt_assistant.key_stored_hint')}
           </p>
+          {#if isComfy}
+            <div class="flex flex-wrap items-center gap-2 pt-0.5 text-[10px]">
+              <a
+                href="https://platform.comfy.org/profile/api-keys"
+                target="_blank"
+                rel="noopener noreferrer"
+                class="text-indigo-300 underline hover:text-indigo-200"
+              >
+                {locale.t('prompt_assistant.comfy_get_key')}
+              </a>
+              <span class="text-neutral-600" aria-hidden="true">·</span>
+              <a
+                href="https://platform.comfy.org/profile"
+                target="_blank"
+                rel="noopener noreferrer"
+                class="text-indigo-300 underline hover:text-indigo-200"
+              >
+                {locale.t('prompt_assistant.comfy_buy_credits')}
+              </a>
+            </div>
+          {/if}
           <KeyEnvToggle field="llm" bind:envMode={llmEnvMode} />
 
           {#if provider?.oauth}
@@ -646,7 +683,11 @@
           value={provider?.model ?? ""}
           disabled={promptAssistant.providerBusy}
           onchange={(e) => run(() => promptAssistant.saveModel(e.currentTarget.value))}
-          placeholder={isCompanion ? locale.t('settings.prompt_assistant.companion_auto_model') : 'gpt-4o-mini'}
+          placeholder={isCompanion
+            ? locale.t('settings.prompt_assistant.companion_auto_model')
+            : isComfy
+              ? 'google/gemini-3.5-flash'
+              : 'gpt-4o-mini'}
           class="w-full bg-neutral-800 border border-neutral-700 rounded-lg px-2 py-1.5 text-xs text-neutral-100 focus:outline-none focus:border-indigo-500 transition-colors disabled:opacity-50"
         />
         <datalist id="llm-model-options">

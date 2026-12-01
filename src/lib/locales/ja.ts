@@ -6290,5 +6290,14 @@ const ja: Record<string, string> = {
   "prompt_assistant.openrouter_add_credits_short": "クレジット追加",
   "prompt_assistant.openrouter_switch_preset": "プリセット変更",
   "prompt_assistant.openrouter_switch_local": "ローカルモデルに切替",
+  "settings.prompt_assistant.provider_comfy": "Comfy Credits (パートナー LLM)",
+  "prompt_assistant.comfy_get_key": "Comfy API キーを取得",
+  "prompt_assistant.comfy_buy_credits": "Comfy Credits を購入",
+  "prompt_assistant.comfy_use_instead": "代わりに Comfy Credits を使う (ck_ キー)",
+  "prompt_assistant.comfy_connect_hint": "ご自身の Comfy.org API キーと Comfy Credits を使って Claude、GPT、Gemini、Grok、DeepSeek などを利用できます。",
+  "prompt_assistant.comfy_connect_cta": "Comfy Credits を接続",
+  "prompt_assistant.comfy_insufficient_credits": "Comfy アカウントのクレジットが不足しています (HTTP 402)。platform.comfy.org/profile でチャージするかプロバイダーを変更してください。",
+  "prompt_assistant.comfy_rate_limited": "Comfy API のレート制限に達しました (HTTP 429)。少し待ってからもう一度お試しください。",
+  "prompt_assistant.comfy_invalid_key": "Comfy により API キーが拒否されました。platform.comfy.org/profile/api-keys で新しい ck_ キーを作成してください。",
 };
 export default ja;

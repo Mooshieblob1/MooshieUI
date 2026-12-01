@@ -6265,5 +6265,14 @@ const ko: Record<string, string> = {
   "prompt_assistant.openrouter_add_credits_short": "크레딧 충전",
   "prompt_assistant.openrouter_switch_preset": "프리셋 변경",
   "prompt_assistant.openrouter_switch_local": "로컬 모델로 전환",
+  "settings.prompt_assistant.provider_comfy": "Comfy Credits (파트너 LLM)",
+  "prompt_assistant.comfy_get_key": "Comfy API 키 받기",
+  "prompt_assistant.comfy_buy_credits": "Comfy Credits 구매",
+  "prompt_assistant.comfy_use_instead": "대신 Comfy Credits 사용 (ck_ 키)",
+  "prompt_assistant.comfy_connect_hint": "본인의 Comfy.org API 키와 Comfy Credits로 Claude, GPT, Gemini, Grok, DeepSeek 등을 사용할 수 있습니다.",
+  "prompt_assistant.comfy_connect_cta": "Comfy Credits 연결",
+  "prompt_assistant.comfy_insufficient_credits": "Comfy 계정의 크레딧이 부족합니다 (HTTP 402). platform.comfy.org/profile에서 충전하거나 공급자를 변경하세요.",
+  "prompt_assistant.comfy_rate_limited": "Comfy API 요청 한도에 도달했습니다 (HTTP 429). 잠시 후 다시 시도해 주세요.",
+  "prompt_assistant.comfy_invalid_key": "Comfy가 해당 API 키를 거부했습니다. platform.comfy.org/profile/api-keys에서 새 ck_ 키를 생성하세요.",
 };
 export default ko;

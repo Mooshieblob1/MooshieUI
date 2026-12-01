@@ -32,6 +32,8 @@
   let selectedPreset = $state<OpenRouterPresetId>("balanced");
   let showManualKey = $state(false);
   let manualKeyInput = $state("");
+  let showComfyKey = $state(false);
+  let comfyKeyInput = $state("");
 
   // Local GGUF flow state
   const hw = $derived(promptAssistant.hardware);
@@ -142,6 +144,26 @@
       showManualKey = false;
       await promptAssistant.loadPresets();
       syncDefaultPreset();
+    } catch (e: unknown) {
+      error = String(e);
+    }
+  }
+
+  async function connectComfyWithKey() {
+    const key = comfyKeyInput.trim();
+    if (!key) return;
+    error = null;
+    try {
+      if (provider?.provider !== "comfy") {
+        await promptAssistant.selectProvider("comfy");
+      }
+      await promptAssistant.saveApiKey(key);
+      await promptAssistant.setExternalEnabled(true);
+      await promptAssistant.refreshStatus();
+      comfyKeyInput = "";
+      showComfyKey = false;
+      onInstalled?.();
+      onClose();
     } catch (e: unknown) {
       error = String(e);
     }
@@ -582,13 +604,79 @@
               </div>
             </div>
           {:else}
+            <div class="flex flex-wrap items-center gap-3">
+              <button
+                type="button"
+                onclick={() => { showManualKey = true; showComfyKey = false; }}
+                class="text-xs text-neutral-400 underline hover:text-neutral-200"
+              >
+                {locale.t("prompt_assistant.openrouter_paste_key_instead")}
+              </button>
+              <button
+                type="button"
+                onclick={() => { showComfyKey = !showComfyKey; }}
+                class="text-xs text-neutral-400 underline hover:text-neutral-200"
+              >
+                {locale.t("prompt_assistant.comfy_use_instead")}
+              </button>
+            </div>
+          {/if}
+
+          {#if isBrowserMode && !showComfyKey}
             <button
               type="button"
-              onclick={() => { showManualKey = true; }}
+              onclick={() => { showComfyKey = true; }}
               class="text-xs text-neutral-400 underline hover:text-neutral-200"
             >
-              {locale.t("prompt_assistant.openrouter_paste_key_instead")}
+              {locale.t("prompt_assistant.comfy_use_instead")}
             </button>
+          {/if}
+
+          {#if showComfyKey}
+            <div class="rounded-xl border border-neutral-700 bg-neutral-800/40 p-3.5 space-y-2">
+              <p class="text-xs text-neutral-300">
+                {locale.t("prompt_assistant.comfy_connect_hint")}
+              </p>
+              <div class="flex flex-wrap items-center gap-2 text-xs">
+                <a
+                  href="https://platform.comfy.org/profile/api-keys"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  class="text-indigo-300 underline hover:text-indigo-200"
+                >
+                  {locale.t("prompt_assistant.comfy_get_key")}
+                </a>
+                <span class="text-neutral-600" aria-hidden="true">·</span>
+                <a
+                  href="https://platform.comfy.org/profile"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  class="text-indigo-300 underline hover:text-indigo-200"
+                >
+                  {locale.t("prompt_assistant.comfy_buy_credits")}
+                </a>
+              </div>
+              <div class="flex flex-wrap gap-2">
+                <input
+                  id="wizard-comfy-key"
+                  type="password"
+                  bind:value={comfyKeyInput}
+                  disabled={busy}
+                  placeholder="ck_..."
+                  autocomplete="off"
+                  spellcheck="false"
+                  class="flex-1 min-w-[180px] rounded-lg border border-neutral-700 bg-neutral-800 px-2.5 py-1.5 text-xs text-neutral-100 focus:border-indigo-500 focus:outline-none"
+                />
+                <button
+                  type="button"
+                  disabled={busy || !comfyKeyInput.trim()}
+                  onclick={() => void connectComfyWithKey()}
+                  class="rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-indigo-500 disabled:opacity-40"
+                >
+                  {locale.t("prompt_assistant.comfy_connect_cta")}
+                </button>
+              </div>
+            </div>
           {/if}
         </div>
       {:else}

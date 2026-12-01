@@ -152,6 +152,8 @@ pub fn cached_external_vision_support(
         "xai" | "xai-oauth" => xai_vision_support(model),
         "nous" => nous_vision_support(&base, model),
         "openrouter" => super::reasoning::cached_openrouter_vision(model),
+        "comfy" => super::comfy::vision_support(model)
+            .or_else(|| super::reasoning::cached_openrouter_vision(model)),
         _ => match cached_probe(&base, model) {
             Some(VisionSupport::Supported) => Some(true),
             Some(VisionSupport::Unsupported) => Some(false),
@@ -176,6 +178,19 @@ pub async fn probe_external_vision_support(
     let base = super::providers::effective_base_url(provider_id, base_url);
     if provider_id == "openrouter" {
         return match super::reasoning::openrouter_vision(client, &base, model).await {
+            Some(true) => VisionSupport::Supported,
+            Some(false) => VisionSupport::Unsupported,
+            None => VisionSupport::Unknown,
+        };
+    }
+    if provider_id == "comfy" {
+        return match super::reasoning::openrouter_vision(
+            client,
+            "https://openrouter.ai/api/v1",
+            model,
+        )
+        .await
+        {
             Some(true) => VisionSupport::Supported,
             Some(false) => VisionSupport::Unsupported,
             None => VisionSupport::Unknown,
@@ -806,6 +821,14 @@ mod tests {
         assert_eq!(
             cached_external_vision_support("nous", "", "nousresearch/hermes-4-405b"),
             None
+        );
+        assert_eq!(
+            cached_external_vision_support("comfy", "", "google/gemini-3.5-flash"),
+            Some(true)
+        );
+        assert_eq!(
+            cached_external_vision_support("comfy", "", "deepseek/deepseek-v4-flash"),
+            Some(false)
         );
     }
 

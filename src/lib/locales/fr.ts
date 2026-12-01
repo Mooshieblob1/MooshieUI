@@ -6291,5 +6291,14 @@ const fr: Record<string, string> = {
   "prompt_assistant.openrouter_add_credits_short": "Ajouter credits",
   "prompt_assistant.openrouter_switch_preset": "Changer de preset",
   "prompt_assistant.openrouter_switch_local": "Passer au modele local",
+  "settings.prompt_assistant.provider_comfy": "Comfy Credits (LLM partenaire)",
+  "prompt_assistant.comfy_get_key": "Obtenir une clé API Comfy",
+  "prompt_assistant.comfy_buy_credits": "Acheter des Comfy Credits",
+  "prompt_assistant.comfy_use_instead": "Utiliser Comfy Credits à la place (clé ck_)",
+  "prompt_assistant.comfy_connect_hint": "Utilisez votre propre clé API Comfy.org et vos Comfy Credits pour accéder à Claude, GPT, Gemini, Grok, DeepSeek, etc.",
+  "prompt_assistant.comfy_connect_cta": "Connecter Comfy Credits",
+  "prompt_assistant.comfy_insufficient_credits": "Votre compte Comfy n'a plus de crédits (HTTP 402). Rechargez sur platform.comfy.org/profile ou changez de fournisseur.",
+  "prompt_assistant.comfy_rate_limited": "Limite de requêtes de l'API Comfy atteinte (HTTP 429). Patientez un instant et réessayez.",
+  "prompt_assistant.comfy_invalid_key": "Comfy a refusé cette clé API. Créez une nouvelle clé ck_ sur platform.comfy.org/profile/api-keys.",
 };
 export default fr;

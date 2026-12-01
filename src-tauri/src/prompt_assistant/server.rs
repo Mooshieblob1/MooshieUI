@@ -749,7 +749,13 @@ async fn send_external_chat(
 ) -> Result<reqwest::Response, AppError> {
     let mut req = client.post(url).json(body).timeout(timeout);
     if !api_key.is_empty() {
-        req = req.bearer_auth(api_key);
+        if super::comfy::is_comfy_endpoint("", url) {
+            req = req
+                .header("X-API-KEY", api_key)
+                .header("Comfy-Usage-Source", "mooshieui");
+        } else {
+            req = req.bearer_auth(api_key);
+        }
     }
     req.send().await.map_err(|e| {
         AppError::LlmUnavailable(format!(
@@ -780,7 +786,8 @@ fn status_error(status: reqwest::StatusCode, message: String) -> AppError {
 /// Whether an OpenAI-compatible provider/model supports Anthropic-style
 /// `cache_control` content blocks in the system message.
 pub fn supports_openai_system_cache(provider_id: &str, model: &str) -> bool {
-    provider_id == "openrouter" && model.trim().to_ascii_lowercase().starts_with("anthropic/")
+    matches!(provider_id, "openrouter" | "comfy")
+        && model.trim().to_ascii_lowercase().starts_with("anthropic/")
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -937,7 +944,14 @@ pub async fn chat_external(
     images: &[super::vision::VisionImage],
     tuning: &Tuning,
 ) -> Result<String, AppError> {
-    let user_content = openai_user_content(user, images);
+    let user_content = if !images.is_empty()
+        && super::comfy::is_comfy_endpoint("", base_url)
+        && !api_key.trim().is_empty()
+    {
+        comfy_user_content(client, api_key, user, images).await
+    } else {
+        openai_user_content(user, images)
+    };
     let cache_prefix = if tuning.cache_system {
         system_cache_prefix()
     } else {
@@ -998,6 +1012,9 @@ pub async fn chat_external(
         if let Some(mapped) =
             super::openrouter::map_http_error("", base_url, status, model, &detail)
         {
+            return Err(mapped);
+        }
+        if let Some(mapped) = super::comfy::map_http_error("", base_url, status, &detail) {
             return Err(mapped);
         }
         let hint = if status.as_u16() == 404 {
@@ -1153,6 +1170,33 @@ pub async fn tuning_for(
                 },
             }
         }
+        "comfy" => {
+            let cache_system = supports_openai_system_cache(provider_id, model);
+            match super::comfy::reasoning_profile(model) {
+                Some((supported, always_on))
+                    if always_on || setting != r::Setting::ModelDefault =>
+                {
+                    let efforts = r::ModelEfforts {
+                        supported: supported.iter().map(|s| s.to_string()).collect(),
+                        default: always_on.then(|| "high".to_string()),
+                    };
+                    let effort = r::pick(setting, &efforts);
+                    let level = r::effective(effort.as_deref(), &efforts).unwrap_or("medium");
+                    Tuning {
+                        headroom: r::headroom(Some(level)),
+                        effort,
+                        nested: true,
+                        reasons: true,
+                        cache_system,
+                        ..Tuning::default()
+                    }
+                }
+                _ => Tuning {
+                    cache_system,
+                    ..Tuning::default()
+                },
+            }
+        }
         "nous" => {
             if !is_nous_reasoning_model(model) {
                 return Tuning::default();
@@ -1273,6 +1317,32 @@ fn openai_user_content(user: &str, images: &[super::vision::VisionImage]) -> ser
             }
         })
     }));
+    json!(parts)
+}
+
+async fn comfy_user_content(
+    client: &reqwest::Client,
+    api_key: &str,
+    user: &str,
+    images: &[super::vision::VisionImage],
+) -> serde_json::Value {
+    let mut parts = Vec::with_capacity(images.len() + 1);
+    parts.push(json!({ "type": "text", "text": user }));
+    for img in images {
+        let url = match super::comfy::upload_image(client, api_key, img).await {
+            Ok(download_url) => download_url,
+            Err(e) => {
+                log::warn!(
+                    "[prompt-assistant] Comfy storage upload failed, falling back to data URI: {e}"
+                );
+                format!("data:{};base64,{}", img.media_type, img.base64)
+            }
+        };
+        parts.push(json!({
+            "type": "image_url",
+            "image_url": { "url": url }
+        }));
+    }
     json!(parts)
 }
 
@@ -1760,6 +1830,9 @@ pub async fn list_models(
 ) -> Result<Vec<String>, AppError> {
     if super::companion::is_companion(provider_id) {
         return super::companion::models(provider_id).await;
+    }
+    if provider_id == "comfy" {
+        return Ok(super::comfy::list_models());
     }
     let anthropic = super::providers::wire_for(provider_id) == super::providers::Wire::Anthropic;
     let base = super::providers::effective_base_url(provider_id, base_url);
@@ -2696,6 +2769,10 @@ mod reasoning_body_tests {
             "openrouter",
             "anthropic/claude-sonnet-4"
         ));
+        assert!(supports_openai_system_cache(
+            "comfy",
+            "anthropic/claude-sonnet-5"
+        ));
         assert!(!supports_openai_system_cache(
             "openrouter",
             "openai/gpt-4o-mini"
@@ -2708,6 +2785,48 @@ mod reasoning_body_tests {
             "custom",
             "anthropic/claude-sonnet-4"
         ));
+    }
+
+    #[tokio::test]
+    async fn comfy_tuning_sets_nested_reasoning_and_caching() {
+        let client = reqwest::Client::new();
+        let claude = super::tuning_for(
+            &client,
+            "comfy",
+            super::super::comfy::COMFY_OPENROUTER_BASE_URL,
+            "anthropic/claude-sonnet-5",
+            Setting::Low,
+        )
+        .await;
+        assert!(claude.cache_system);
+        assert!(claude.nested);
+        assert!(claude.reasons);
+        assert_eq!(claude.effort.as_deref(), Some("low"));
+        assert_eq!(claude.headroom, 2048);
+
+        let claude_default = super::tuning_for(
+            &client,
+            "comfy",
+            super::super::comfy::COMFY_OPENROUTER_BASE_URL,
+            "anthropic/claude-sonnet-5",
+            Setting::ModelDefault,
+        )
+        .await;
+        assert!(claude_default.cache_system);
+        assert_eq!(claude_default.effort, None);
+
+        let muse_default = super::tuning_for(
+            &client,
+            "comfy",
+            super::super::comfy::COMFY_OPENROUTER_BASE_URL,
+            "meta/muse-wonder",
+            Setting::Low,
+        )
+        .await;
+        assert!(!muse_default.cache_system);
+        assert!(muse_default.nested);
+        assert!(muse_default.reasons);
+        assert_eq!(muse_default.effort.as_deref(), Some("low"));
     }
 
     #[tokio::test]

@@ -6267,5 +6267,14 @@ const de: Record<string, string> = {
   "prompt_assistant.openrouter_add_credits_short": "Guthaben aufladen",
   "prompt_assistant.openrouter_switch_preset": "Preset wechseln",
   "prompt_assistant.openrouter_switch_local": "Zu lokalem Modell wechseln",
+  "settings.prompt_assistant.provider_comfy": "Comfy Credits (Partner-LLM)",
+  "prompt_assistant.comfy_get_key": "Comfy-API-Schlüssel abrufen",
+  "prompt_assistant.comfy_buy_credits": "Comfy Credits kaufen",
+  "prompt_assistant.comfy_use_instead": "Stattdessen Comfy Credits nutzen (ck_-Schlüssel)",
+  "prompt_assistant.comfy_connect_hint": "Nutze deinen eigenen Comfy.org-API-Schlüssel und Comfy Credits für Claude, GPT, Gemini, Grok, DeepSeek und mehr.",
+  "prompt_assistant.comfy_connect_cta": "Comfy Credits verbinden",
+  "prompt_assistant.comfy_insufficient_credits": "Dein Comfy-Konto hat kein Guthaben mehr (HTTP 402). Lade unter platform.comfy.org/profile auf oder wechsle den Anbieter.",
+  "prompt_assistant.comfy_rate_limited": "Comfy-API-Ratenlimit erreicht (HTTP 429). Warte einen Moment und versuche es erneut.",
+  "prompt_assistant.comfy_invalid_key": "Comfy hat diesen API-Schlüssel abgelehnt. Erstelle einen neuen ck_-Schlüssel unter platform.comfy.org/profile/api-keys.",
 };
 export default de;

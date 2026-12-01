@@ -108,6 +108,13 @@ const PROVIDERS: &[LlmProvider] = &[
         wire: Wire::OpenAiCompatible,
         oauth: true,
     },
+    LlmProvider {
+        id: "comfy",
+        base_url: super::comfy::COMFY_OPENROUTER_BASE_URL,
+        default_model: super::comfy::COMFY_DEFAULT_MODEL,
+        wire: Wire::OpenAiCompatible,
+        oauth: false,
+    },
     // Nous Research's Portal is an aggregator like OpenRouter: one credential
     // reaches Hermes plus a few hundred third-party models, all on the
     // OpenAI-compatible wire. Its sign-in is a standards-track OAuth flow with
@@ -876,6 +883,7 @@ mod tests {
             "xai",
             "xai-oauth",
             "openrouter",
+            "comfy",
             "nous",
             "chatgpt",
             "gemini-cli",

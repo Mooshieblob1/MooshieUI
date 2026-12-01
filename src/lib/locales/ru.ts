@@ -6265,5 +6265,14 @@ const ru: Record<string, string> = {
   "prompt_assistant.openrouter_add_credits_short": "Пополнить",
   "prompt_assistant.openrouter_switch_preset": "Сменить пресет",
   "prompt_assistant.openrouter_switch_local": "Переключить на локальную модель",
+  "settings.prompt_assistant.provider_comfy": "Comfy Credits (партнёрский LLM)",
+  "prompt_assistant.comfy_get_key": "Получить API-ключ Comfy",
+  "prompt_assistant.comfy_buy_credits": "Купить Comfy Credits",
+  "prompt_assistant.comfy_use_instead": "Использовать Comfy Credits (ключ ck_)",
+  "prompt_assistant.comfy_connect_hint": "Используйте собственный API-ключ Comfy.org и Comfy Credits для доступа к Claude, GPT, Gemini, Grok, DeepSeek и другим моделям.",
+  "prompt_assistant.comfy_connect_cta": "Подключить Comfy Credits",
+  "prompt_assistant.comfy_insufficient_credits": "На вашем аккаунте Comfy закончились кредиты (HTTP 402). Пополните баланс на platform.comfy.org/profile или выберите другой провайдер.",
+  "prompt_assistant.comfy_rate_limited": "Достигнут лимит запросов Comfy API (HTTP 429). Подождите немного и попробуйте снова.",
+  "prompt_assistant.comfy_invalid_key": "Comfy отклонил этот API-ключ. Создайте новый ключ ck_ на platform.comfy.org/profile/api-keys.",
 };
 export default ru;

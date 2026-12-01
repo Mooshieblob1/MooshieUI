@@ -14,6 +14,12 @@ export { classifyOpenRouterError, type OpenRouterRecoveryKind } from "./openrout
  * toast is the only signal anyone sees.
  */
 export function mapLlmError(msg: string): string {
+  if (msg.includes("comfy_insufficient_credits"))
+    return locale.t("prompt_assistant.comfy_insufficient_credits");
+  if (msg.includes("comfy_rate_limited"))
+    return locale.t("prompt_assistant.comfy_rate_limited");
+  if (msg.includes("comfy_invalid_key"))
+    return locale.t("prompt_assistant.comfy_invalid_key");
   if (msg.includes("openrouter_insufficient_credits"))
     return locale.t("prompt_assistant.openrouter_insufficient_credits");
   if (msg.includes("openrouter_free_rate_limited"))

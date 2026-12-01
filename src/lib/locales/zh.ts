@@ -6266,5 +6266,14 @@ const zh: Record<string, string> = {
   "prompt_assistant.openrouter_add_credits_short": "充值",
   "prompt_assistant.openrouter_switch_preset": "切换预设",
   "prompt_assistant.openrouter_switch_local": "切换至本地模型",
+  "settings.prompt_assistant.provider_comfy": "Comfy Credits（合作伙伴 LLM）",
+  "prompt_assistant.comfy_get_key": "获取 Comfy API 密钥",
+  "prompt_assistant.comfy_buy_credits": "购买 Comfy Credits",
+  "prompt_assistant.comfy_use_instead": "改用 Comfy Credits（ck_ 密钥）",
+  "prompt_assistant.comfy_connect_hint": "使用您自己的 Comfy.org API 密钥和 Comfy Credits，访问 Claude、GPT、Gemini、Grok、DeepSeek 等模型。",
+  "prompt_assistant.comfy_connect_cta": "连接 Comfy Credits",
+  "prompt_assistant.comfy_insufficient_credits": "您的 Comfy 账户额度不足（HTTP 402）。请前往 platform.comfy.org/profile 充值或切换其他提供商。",
+  "prompt_assistant.comfy_rate_limited": "已达到 Comfy API 速率上限（HTTP 429）。请稍等片刻后重试。",
+  "prompt_assistant.comfy_invalid_key": "Comfy 拒绝了此 API 密钥。请前往 platform.comfy.org/profile/api-keys 创建新的 ck_ 密钥。",
 };
 export default zh;

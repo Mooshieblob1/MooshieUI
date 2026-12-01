@@ -1228,6 +1228,7 @@ export type LlmProviderId =
   /** xAI reached with a signed-in session, so a SuperGrok subscription pays. */
   | "xai-oauth"
   | "openrouter"
+  | "comfy"
   | "nous"
   | "custom";
 
