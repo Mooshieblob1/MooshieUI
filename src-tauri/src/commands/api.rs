@@ -9609,6 +9609,48 @@ mod redact_url_secrets_tests {
     }
 }
 
+#[cfg(any(feature = "desktop", feature = "server"))]
+fn append_log_file_section(output: &mut String, heading: &str, log_path: &std::path::Path) {
+    use std::fmt::Write;
+    let _ = writeln!(output, "{}", heading);
+    let _ = writeln!(output, "(Source: {})", log_path.display());
+    // This file is truncated only when MooshieUI spawns ComfyUI itself. When it
+    // attached to an already-running server instead, the contents can be from a
+    // much earlier launch with a different ComfyUI/PyTorch version, so stamp the
+    // age rather than let a stale log be read as the current session's.
+    if let Ok(age) = std::fs::metadata(log_path)
+        .and_then(|m| m.modified())
+        .and_then(|t| {
+            std::time::SystemTime::now()
+                .duration_since(t)
+                .map_err(|e| std::io::Error::other(e.to_string()))
+        })
+    {
+        let secs = age.as_secs();
+        let _ = writeln!(
+            output,
+            "(Last written {}h {}m ago)",
+            secs / 3600,
+            (secs % 3600) / 60
+        );
+    }
+    match std::fs::read_to_string(log_path) {
+        Ok(content) => {
+            if content.is_empty() {
+                let _ = writeln!(output, "(log file is empty)");
+            } else {
+                let _ = write!(output, "{}", content);
+                if !content.ends_with('\n') {
+                    let _ = writeln!(output);
+                }
+            }
+        }
+        Err(e) => {
+            let _ = writeln!(output, "(Could not read log: {})", e);
+        }
+    }
+}
+
 /// Build the full diagnostic log text (versions, system, disks, config, models,
 /// GPU, custom nodes, Python/ComfyUI, prompt-assistant, runtime, and the
 /// ComfyUI/llama-server/Rust/frontend logs). Shared by the desktop `export_logs`
@@ -9966,6 +10008,41 @@ pub async fn build_diagnostic_log(state: &AppState, frontend_logs: Option<Vec<St
                 );
             }
         }
+        for w in state.gpu_manager.workers_snapshot() {
+            let status = *w.status.read().await;
+            if w.is_remote() {
+                let _ = writeln!(
+                    output,
+                    "Worker {} ({}, remote, on_demand={}, status={:?}): url={}",
+                    w.id,
+                    w.label(),
+                    w.is_on_demand(),
+                    status,
+                    redact_url_secrets(&w.base_url()),
+                );
+            } else {
+                let proc_state = {
+                    let mut guard = w.process.lock().await;
+                    guard
+                        .as_mut()
+                        .and_then(|c| c.id().map(|pid| (pid, c.try_wait())))
+                };
+                let proc_desc = match proc_state {
+                    Some((pid, Ok(None))) => format!("running (pid {})", pid),
+                    Some((pid, Ok(Some(exit)))) => format!("exited (pid {}, {})", pid, exit),
+                    Some((pid, Err(e))) => format!("unknown (pid {}, {})", pid, e),
+                    None => "no managed process".to_string(),
+                };
+                let _ = writeln!(
+                    output,
+                    "Worker {} ({}, local, status={:?}): {}",
+                    w.id,
+                    w.label(),
+                    status,
+                    proc_desc,
+                );
+            }
+        }
         let _ = writeln!(
             output,
             "Web server running: {}",
@@ -10059,40 +10136,34 @@ pub async fn build_diagnostic_log(state: &AppState, frontend_logs: Option<Vec<St
         }
     }
 
-    // ComfyUI stderr log
-    let _ = writeln!(output, "=== ComfyUI Log ===");
-    let log_path = crate::comfyui::process::comfyui_stderr_log_path(None).unwrap_or_default();
-    let _ = writeln!(output, "(Source: {})", log_path.display());
-    // This file is truncated only when MooshieUI spawns ComfyUI itself. When it
-    // attached to an already-running server instead, the contents can be from a
-    // much earlier launch with a different ComfyUI/PyTorch version, so stamp the
-    // age rather than let a stale log be read as the current session's.
-    if let Ok(age) = std::fs::metadata(&log_path)
-        .and_then(|m| m.modified())
-        .and_then(|t| {
-            std::time::SystemTime::now()
-                .duration_since(t)
-                .map_err(|e| std::io::Error::other(e.to_string()))
-        })
-    {
-        let secs = age.as_secs();
-        let _ = writeln!(
-            output,
-            "(Last written {}h {}m ago)",
-            secs / 3600,
-            (secs % 3600) / 60
-        );
-    }
-    match std::fs::read_to_string(&log_path) {
-        Ok(content) => {
-            if content.is_empty() {
-                let _ = writeln!(output, "(log file is empty)");
+    // ComfyUI stderr log (prefer per-worker logs when present; fall back to legacy path)
+    let worker_logs: Vec<(u32, String, std::path::PathBuf)> = state
+        .gpu_manager
+        .workers_snapshot()
+        .into_iter()
+        .filter(|w| !w.is_remote())
+        .filter_map(|w| {
+            let path = crate::comfyui::process::comfyui_stderr_log_path(Some(w.id))?;
+            if path.is_file() {
+                Some((w.id, w.label(), path))
             } else {
-                let _ = write!(output, "{}", content);
+                None
             }
-        }
-        Err(e) => {
-            let _ = writeln!(output, "(Could not read log: {})", e);
+        })
+        .collect();
+    if worker_logs.is_empty() {
+        let log_path = crate::comfyui::process::comfyui_stderr_log_path(None).unwrap_or_default();
+        append_log_file_section(&mut output, "=== ComfyUI Log ===", &log_path);
+    } else {
+        for (idx, (wid, label, path)) in worker_logs.iter().enumerate() {
+            if idx > 0 {
+                let _ = writeln!(output);
+            }
+            append_log_file_section(
+                &mut output,
+                &format!("=== ComfyUI Log (Worker {}: {}) ===", wid, label),
+                path,
+            );
         }
     }
 
@@ -10164,6 +10235,39 @@ mod diagnostic_log_tests {
         assert!(report.contains("ink_style.safetensors"), "{report}");
         assert!(report.contains("some-node-pack"), "{report}");
         std::fs::remove_dir_all(&base).ok();
+    }
+
+    #[tokio::test]
+    async fn report_includes_worker_runtime_and_redacts_remote_url() {
+        let state = crate::state::AppState::new(crate::config::AppConfig {
+            gpu_workers: vec![
+                crate::config::GpuWorkerConfig {
+                    label: Some("Local RTX".into()),
+                    ..Default::default()
+                },
+                crate::config::GpuWorkerConfig {
+                    label: Some("Colab Remote".into()),
+                    remote_url: Some("http://user:secretpass@127.0.0.1:18188/?token=tok123".into()),
+                    on_demand: true,
+                    auth_token: Some("bearer-top-secret".into()),
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        });
+        let report = super::build_diagnostic_log(&state, None).await;
+        assert!(report.contains("Worker 0 (Local RTX, local"), "{report}");
+        assert!(
+            report.contains("Worker 1 (Colab Remote, remote, on_demand=true"),
+            "{report}"
+        );
+        assert!(
+            report.contains("url=http://***@127.0.0.1:18188/?***"),
+            "{report}"
+        );
+        assert!(!report.contains("secretpass"), "{report}");
+        assert!(!report.contains("tok123"), "{report}");
+        assert!(!report.contains("bearer-top-secret"), "{report}");
     }
 }
 

@@ -289,6 +289,19 @@ impl GpuWorker {
     }
 }
 
+/// Timeout for `POST /prompt` submissions. On-demand remote proxies (e.g. Colab)
+/// may allocate, bootstrap, and sync models synchronously inside `/prompt`, so
+/// give them a full cold-start window before timing out.
+pub(crate) fn prompt_submit_timeout(worker: &GpuWorker) -> Duration {
+    if worker.is_remote() && worker.is_on_demand() {
+        Duration::from_secs(900)
+    } else if worker.is_remote() {
+        Duration::from_secs(300)
+    } else {
+        Duration::from_secs(120)
+    }
+}
+
 /// Manages N GPU workers and distributes prompts across them.
 pub struct GpuManager {
     /// All workers, indexed by worker ID.
@@ -718,7 +731,7 @@ impl GpuManager {
         let resp = worker
             .apply_auth(self.http_client.post(&url))
             .json(&body)
-            .timeout(Duration::from_secs(120))
+            .timeout(prompt_submit_timeout(worker))
             .send()
             .await;
 
@@ -764,7 +777,7 @@ impl GpuManager {
         let resp = worker
             .apply_auth(self.http_client.post(&url))
             .json(&body)
-            .timeout(Duration::from_secs(120))
+            .timeout(prompt_submit_timeout(worker))
             .send()
             .await;
 
@@ -990,7 +1003,8 @@ impl GpuManager {
 
     /// Get the first worker that is idle or running (for read-only model/sampler queries).
     /// Prefers non-on-demand workers; falls back to a ready on-demand worker only if
-    /// no standard worker is ready.
+    /// no automatic (non-on-demand) worker is enabled. While an automatic worker is still
+    /// starting up, return None so callers wait for it instead of querying an on-demand stub.
     pub(crate) async fn first_ready_worker(&self) -> Option<Arc<GpuWorker>> {
         let workers = self.workers_snapshot();
         for w in &workers {
@@ -1001,6 +1015,9 @@ impl GpuManager {
             if status == WorkerStatus::Idle || status == WorkerStatus::Running {
                 return Some(Arc::clone(w));
             }
+        }
+        if self.has_enabled_auto_worker().await {
+            return None;
         }
         for w in &workers {
             let status = *w.status.read().await;
@@ -1513,5 +1530,93 @@ mod tests {
         assert_eq!(statuses[0].idle_shutdown_minutes, Some(15));
 
         srv.abort();
+    }
+
+    #[test]
+    fn prompt_submit_timeout_scales_for_remote_and_on_demand_workers() {
+        let local = GpuWorker::new(0, &GpuWorkerConfig::default(), 8188);
+        assert_eq!(prompt_submit_timeout(&local), Duration::from_secs(120));
+
+        let remote_always_on = GpuWorker::new(
+            1,
+            &GpuWorkerConfig {
+                remote_url: Some("http://127.0.0.1:8189".into()),
+                on_demand: false,
+                ..GpuWorkerConfig::default()
+            },
+            8188,
+        );
+        assert_eq!(
+            prompt_submit_timeout(&remote_always_on),
+            Duration::from_secs(300)
+        );
+
+        let remote_on_demand = GpuWorker::new(
+            2,
+            &GpuWorkerConfig {
+                remote_url: Some("http://127.0.0.1:18188".into()),
+                on_demand: true,
+                ..GpuWorkerConfig::default()
+            },
+            8188,
+        );
+        assert_eq!(
+            prompt_submit_timeout(&remote_on_demand),
+            Duration::from_secs(900)
+        );
+    }
+
+    #[tokio::test]
+    async fn first_ready_worker_waits_for_starting_local_worker_instead_of_on_demand() {
+        let config = AppConfig {
+            gpu_workers: vec![
+                GpuWorkerConfig {
+                    enabled: true,
+                    on_demand: false,
+                    ..GpuWorkerConfig::default()
+                },
+                GpuWorkerConfig {
+                    enabled: true,
+                    remote_url: Some("http://127.0.0.1:18188".into()),
+                    on_demand: true,
+                    ..GpuWorkerConfig::default()
+                },
+            ],
+            ..AppConfig::default()
+        };
+        let manager = GpuManager::new(&config, reqwest::Client::new());
+        let workers = manager.workers_snapshot();
+        *workers[0].status.write().await = WorkerStatus::Starting;
+        *workers[1].status.write().await = WorkerStatus::Idle;
+
+        assert!(manager.first_ready_worker().await.is_none());
+
+        *workers[0].status.write().await = WorkerStatus::Idle;
+        assert_eq!(manager.first_ready_worker().await.unwrap().id, 0);
+    }
+
+    #[tokio::test]
+    async fn first_ready_worker_falls_back_to_on_demand_when_no_auto_worker_enabled() {
+        let config = AppConfig {
+            gpu_workers: vec![
+                GpuWorkerConfig {
+                    enabled: false,
+                    on_demand: false,
+                    ..GpuWorkerConfig::default()
+                },
+                GpuWorkerConfig {
+                    enabled: true,
+                    remote_url: Some("http://127.0.0.1:18188".into()),
+                    on_demand: true,
+                    ..GpuWorkerConfig::default()
+                },
+            ],
+            ..AppConfig::default()
+        };
+        let manager = GpuManager::new(&config, reqwest::Client::new());
+        let workers = manager.workers_snapshot();
+        *workers[1].status.write().await = WorkerStatus::Idle;
+
+        assert_eq!(manager.first_ready_worker().await.unwrap().id, 1);
     }
 }
