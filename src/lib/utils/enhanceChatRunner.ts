@@ -178,6 +178,10 @@ export async function genericisePrompt(explicitAnswerPrompt?: string): Promise<v
     genericise: {
       explicitAnswerPrompt: isAnswerCard ? explicitAnswerPrompt : null,
       displayLabel,
+      resolvedSource: resolved,
+      ...(resolved.kind === "current" || (resolved.kind === "references" && resolved.includeCurrent)
+        ? { currentSnapshot: snap }
+        : {}),
     },
   });
 }
@@ -543,16 +547,18 @@ async function keptArtists(prompt = generation.positivePrompt ?? ""): Promise<st
 async function runGenericiseNai(request: ChatRequest, signal: AbortSignal, tabId: string | null): Promise<void> {
   const current = naiV5Variant(generation.checkpoint);
   if (!current) return;
-  const snapshot = currentPromptSnapshot();
-  const source = resolveGenericiseSource({
-    flow: "nai",
-    explicitAnswerPrompt: request.genericise?.explicitAnswerPrompt,
-    referenceCount: request.references.length,
-    includeExisting: Boolean(request.includeExisting && hasLivePromptContent("nai", snapshot)),
-    current: snapshot,
-    latestPromptExchange: latestPromptExchange("nai"),
-    composerInput: request.text,
-  });
+  const snapshot = request.genericise?.currentSnapshot ?? currentPromptSnapshot();
+  const source =
+    request.genericise?.resolvedSource ??
+    resolveGenericiseSource({
+      flow: "nai",
+      explicitAnswerPrompt: request.genericise?.explicitAnswerPrompt,
+      referenceCount: request.references.length,
+      includeExisting: Boolean(request.includeExisting && hasLivePromptContent("nai", snapshot)),
+      current: snapshot,
+      latestPromptExchange: latestPromptExchange("nai"),
+      composerInput: request.text,
+    });
   if (!source) return;
 
   const existing: NaiExistingPrompt | null =
@@ -628,16 +634,18 @@ async function runGenericiseNai(request: ChatRequest, signal: AbortSignal, tabId
 }
 
 async function runGenericiseGeneral(request: ChatRequest, signal: AbortSignal, tabId: string | null): Promise<void> {
-  const snapshot = currentPromptSnapshot();
-  const source = resolveGenericiseSource({
-    flow: "general",
-    explicitAnswerPrompt: request.genericise?.explicitAnswerPrompt,
-    referenceCount: request.references.length,
-    includeExisting: Boolean(request.includeExisting && hasLivePromptContent("general", snapshot)),
-    current: snapshot,
-    latestPromptExchange: latestPromptExchange("general"),
-    composerInput: request.text,
-  });
+  const snapshot = request.genericise?.currentSnapshot ?? currentPromptSnapshot();
+  const source =
+    request.genericise?.resolvedSource ??
+    resolveGenericiseSource({
+      flow: "general",
+      explicitAnswerPrompt: request.genericise?.explicitAnswerPrompt,
+      referenceCount: request.references.length,
+      includeExisting: Boolean(request.includeExisting && hasLivePromptContent("general", snapshot)),
+      current: snapshot,
+      latestPromptExchange: latestPromptExchange("general"),
+      composerInput: request.text,
+    });
   if (!source) return;
 
   const sourcePrompt =

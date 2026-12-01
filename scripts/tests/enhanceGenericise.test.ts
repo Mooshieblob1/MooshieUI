@@ -84,7 +84,7 @@ test("resolveGenericiseSource honours source priority order", () => {
     { kind: "references", includeCurrent: false },
   );
 
-  // 3. Ticked Edit current prompt beats unapplied chat answer
+  // 3. Ticked Edit current prompt beats unapplied chat answer and keeps composerInput as extra note
   assert.deepEqual(
     resolveGenericiseSource({
       flow: "nai",
@@ -96,8 +96,55 @@ test("resolveGenericiseSource honours source priority order", () => {
     }),
     { kind: "current" },
   );
+  assert.deepEqual(
+    resolveGenericiseSource({
+      flow: "nai",
+      referenceCount: 0,
+      includeExisting: true,
+      current: filledCurrent,
+      latestPromptExchange: liveAnswer,
+      composerInput: "keep glasses",
+    }),
+    { kind: "current" },
+  );
 
-  // 4. Unapplied live chat answer beats unticked current prompt
+  // 4. Unticked Edit current prompt + non-empty composer text genericises typed input
+  //    rather than hijacking with the old live prompt box or a previous answer
+  assert.deepEqual(
+    resolveGenericiseSource({
+      flow: "nai",
+      referenceCount: 0,
+      includeExisting: false,
+      current: filledCurrent,
+      latestPromptExchange: liveAnswer,
+      composerInput: "Asuna in a cafe",
+    }),
+    { kind: "input", text: "Asuna in a cafe" },
+  );
+  assert.deepEqual(
+    resolveGenericiseSource({
+      flow: "nai",
+      referenceCount: 0,
+      includeExisting: false,
+      current: filledCurrent,
+      latestPromptExchange: appliedAnswer,
+      composerInput: "Asuna in a cafe",
+    }),
+    { kind: "input", text: "Asuna in a cafe" },
+  );
+  assert.deepEqual(
+    resolveGenericiseSource({
+      flow: "nai",
+      referenceCount: 0,
+      includeExisting: false,
+      current: filledCurrent,
+      latestPromptExchange: coldAnswer,
+      composerInput: "Asuna in a cafe",
+    }),
+    { kind: "input", text: "Asuna in a cafe" },
+  );
+
+  // 5. Empty composer + unapplied live chat answer beats unticked current prompt
   assert.deepEqual(
     resolveGenericiseSource({
       flow: "nai",
@@ -110,7 +157,7 @@ test("resolveGenericiseSource honours source priority order", () => {
     { kind: "answer", prompt: liveAnswer.prompt },
   );
 
-  // 5. Applied or cold-reloaded answer falls back to current prompt when available
+  // 6. Empty composer + applied/cold answer falls back to current prompt when available
   assert.deepEqual(
     resolveGenericiseSource({
       flow: "nai",
@@ -134,7 +181,7 @@ test("resolveGenericiseSource honours source priority order", () => {
     { kind: "current" },
   );
 
-  // 6. Empty current falls back to latest answer (even applied/cold) before raw composer text
+  // 7. Empty composer + empty current falls back to latest answer (even applied/cold)
   assert.deepEqual(
     resolveGenericiseSource({
       flow: "nai",
@@ -142,12 +189,12 @@ test("resolveGenericiseSource honours source priority order", () => {
       includeExisting: false,
       current: EMPTY_CURRENT,
       latestPromptExchange: appliedAnswer,
-      composerInput: "raw fallback",
+      composerInput: "   ",
     }),
     { kind: "answer", prompt: appliedAnswer.prompt },
   );
 
-  // 7. Composer text alone
+  // 8. Composer text alone
   assert.deepEqual(
     resolveGenericiseSource({
       flow: "general",
@@ -160,7 +207,7 @@ test("resolveGenericiseSource honours source priority order", () => {
     { kind: "input", text: "Asuna in a cafe" },
   );
 
-  // 8. Nothing anywhere -> null
+  // 9. Nothing anywhere -> null
   assert.equal(
     resolveGenericiseSource({
       flow: "nai",
