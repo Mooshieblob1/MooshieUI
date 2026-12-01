@@ -10,6 +10,7 @@
     installPipPackage,
     downloadModel,
     checkPythonImport,
+    reconnectGpuWorker,
   } from "../../utils/api.js";
   import { models } from "../../stores/models.svelte.js";
   import { gallery } from "../../stores/gallery.svelte.js";
@@ -101,7 +102,7 @@
   });
 
   async function ensureFacefixPythonDependency() {
-    if (isBrowserMode) return;
+    if (isBrowserMode || models.remote) return;
     if (await checkPythonImport("ultralytics")) return;
     await installPipPackage("ultralytics==8.4.34");
     const importOk = await checkPythonImport("ultralytics");
@@ -131,6 +132,7 @@
 
   /** Download a YOLO detector into models/ultralytics if missing, then ensure the python dep. */
   async function ensureUltralyticsDetector(detector: string, toastKey: string): Promise<void> {
+    if (models.remote) return;
     if (!models.ultralyticsModels.includes(detector)) {
       gallery.showToast(locale.t(toastKey), "info");
       const meta = DETECTOR_META[detector];
@@ -372,7 +374,7 @@
 
       // Moody Moss finishing steps load their own models (face detector,
       // SeedVR2, the 4x blend upscaler); fetch the missing ones first.
-      if (generation.isMoodyMossMix && generation.mode === "txt2img") {
+      if (!models.remote && generation.isMoodyMossMix && generation.mode === "txt2img") {
         const missing = missingMoodyMossFiles(moodyMossRequiredFiles(generation.moodyMoss), models);
         if (missing.length > 0) {
           gallery.showToast(
@@ -889,6 +891,17 @@
     if (generation.isNovelAi && novelai.apiKeyConfigured) void novelai.ensureSubscription();
   });
 
+  $effect(() => {
+    const wid = generation.targetWorker;
+    if (wid == null || models.workers.length === 0) return;
+    const match = models.workers.find((w) => w.id === wid && w.status !== "disabled");
+    if (!match) {
+      const fallback = models.hasLocalWorker ? null : (models.enabledWorkers[0]?.id ?? null);
+      generation.setTargetWorker(fallback);
+      void models.refresh(fallback);
+    }
+  });
+
   const anlasEstimate = $derived(estimateCurrentNovelAiCost());
 
   /**
@@ -923,6 +936,46 @@
 {/if}
 
 <ActivePreciseRefsStrip {compact} onJumpToPreciseRef={onOpenPreciseReferences} />
+
+{#if !generation.isNovelAi && models.hasSelectableWorkers}
+  <div class="mb-2 flex items-center justify-between gap-2 text-xs">
+    <label
+      class="shrink-0 text-neutral-400"
+      for="target-gpu-select"
+      title={locale.t("generation.target_gpu_tip")}
+    >
+      {locale.t("generation.target_gpu")}
+    </label>
+    <select
+      id="target-gpu-select"
+      title={locale.t("generation.target_gpu_tip")}
+      value={generation.targetWorker === null ? "" : String(generation.targetWorker)}
+      onchange={async (e) => {
+        const raw = (e.target as HTMLSelectElement).value;
+        const nextId = raw === "" ? null : Number(raw);
+        if (nextId !== null && !Number.isFinite(nextId)) return;
+        generation.setTargetWorker(nextId);
+        if (nextId !== null) {
+          const w = models.workers.find((item) => item.id === nextId);
+          if (w?.is_remote && (w.status === "error" || w.status === "stopped")) {
+            await reconnectGpuWorker(nextId).catch(() => null);
+          }
+        }
+        await models.refresh(nextId);
+      }}
+      class="min-w-0 max-w-[70%] flex-1 truncate rounded-lg border border-neutral-700 bg-neutral-800/90 px-2.5 py-1 text-xs text-neutral-100 focus:border-indigo-500 focus:outline-none"
+    >
+      {#if models.hasLocalWorker}
+        <option value="">{locale.t("generation.target_gpu_auto")}</option>
+      {/if}
+      {#each models.enabledWorkers as w (w.id)}
+        <option value={String(w.id)}>
+          {w.label}{w.on_demand ? ` (${locale.t("generation.target_gpu_on_demand_tag")})` : ""}{w.status === "error" || w.status === "stopped" ? ` [${locale.t("generation.target_gpu_offline_tag")}]` : ""}
+        </option>
+      {/each}
+    </select>
+  </div>
+{/if}
 
 <div class="relative flex items-center {compact ? 'gap-1.5' : 'gap-2'}">
   {#if !compact && generation.mode !== "video"}

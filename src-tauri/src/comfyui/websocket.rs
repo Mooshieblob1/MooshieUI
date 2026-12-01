@@ -426,6 +426,7 @@ async fn handle_video_output(
     state: &std::sync::Arc<crate::state::AppState>,
     data: &[u8],
     prompt_id: &str,
+    worker_is_remote: bool,
 ) -> Option<serde_json::Value> {
     let payload: serde_json::Value = match serde_json::from_slice(data.get(4..)?) {
         Ok(v) => v,
@@ -439,10 +440,11 @@ async fn handle_video_output(
         .get("poster_path")
         .and_then(|v| v.as_str())
         .map(std::path::PathBuf::from);
-    let external = !matches!(
-        state.config.read().await.server_mode,
-        crate::config::ServerMode::AutoLaunch
-    );
+    let external = worker_is_remote
+        || !matches!(
+            state.config.read().await.server_mode,
+            crate::config::ServerMode::AutoLaunch
+        );
     if external || !video_path.is_file() {
         match crate::commands::video_drafts::fetch_output(state, &payload, prompt_id, false).await {
             Ok(path) => video_path = path,
@@ -1060,7 +1062,8 @@ pub async fn connect_websocket(
                             102 => {
                                 let prompt_id_str = current_prompt_id.as_deref().unwrap();
                                 if let Some(payload) =
-                                    handle_video_output(&ws_state, &data, prompt_id_str).await
+                                    handle_video_output(&ws_state, &data, prompt_id_str, false)
+                                        .await
                                 {
                                     emit("comfyui:output_video", payload);
                                 }
@@ -1323,7 +1326,8 @@ pub async fn connect_websocket_headless(
                             102 => {
                                 let prompt_id_str = current_prompt_id.as_deref().unwrap();
                                 if let Some(payload) =
-                                    handle_video_output(&ws_state, &data, prompt_id_str).await
+                                    handle_video_output(&ws_state, &data, prompt_id_str, false)
+                                        .await
                                 {
                                     emit("comfyui:output_video", payload);
                                 }
@@ -1381,6 +1385,23 @@ pub async fn connect_websocket_for_worker(
     .await
 }
 
+/// Attach the appropriate worker WebSocket task for the current runtime
+/// (desktop Tauri events + SSE when an AppHandle is registered, or SSE-only).
+pub async fn attach_worker_websocket(
+    state: &Arc<AppState>,
+    worker: &std::sync::Arc<super::gpu_manager::GpuWorker>,
+) -> Result<(), AppError> {
+    let event_tx = state.event_tx.clone();
+    #[cfg(feature = "desktop")]
+    {
+        let app = state.app_handle.lock().await.clone();
+        if let Some(app_handle) = app {
+            return connect_websocket_for_worker_desktop(app_handle, state, worker, event_tx).await;
+        }
+    }
+    connect_websocket_for_worker(state, worker, event_tx).await
+}
+
 /// Desktop variant that also mirrors worker events to Tauri listeners.
 #[cfg(feature = "desktop")]
 pub async fn connect_websocket_for_worker_desktop(
@@ -1419,6 +1440,9 @@ async fn connect_websocket_for_worker_inner(
 
     let worker_id = worker.id;
     let worker_base_url = worker.base_url();
+    let worker_is_remote = worker.is_remote();
+    let worker_on_demand = worker.is_on_demand();
+    let worker_arc = Arc::clone(worker);
     let tx = event_tx;
     #[cfg(feature = "desktop")]
     let app = app_handle;
@@ -1488,9 +1512,20 @@ async fn connect_websocket_for_worker_inner(
                 }
                 Err(e) => {
                     log::error!("Worker {} WebSocket connection failed: {}", worker_id, e);
+                    if worker_is_remote {
+                        let mut st = worker_arc.status.write().await;
+                        if *st == super::gpu_manager::WorkerStatus::Idle {
+                            *st = super::gpu_manager::WorkerStatus::Error;
+                        }
+                    }
                     emit(
                         "comfyui:connection",
-                        serde_json::json!({"connected": false, "worker_id": worker_id}),
+                        serde_json::json!({
+                            "connected": false,
+                            "worker_id": worker_id,
+                            "remote": worker_is_remote,
+                            "on_demand": worker_on_demand,
+                        }),
                     );
                     backoff_ms = (backoff_ms.max(500) * 2).min(30_000);
                     continue 'reconnect;
@@ -1498,9 +1533,25 @@ async fn connect_websocket_for_worker_inner(
             };
 
             log::info!("Worker {} WebSocket connected", worker_id);
+            if worker_is_remote {
+                let mut st = worker_arc.status.write().await;
+                if matches!(
+                    *st,
+                    super::gpu_manager::WorkerStatus::Stopped
+                        | super::gpu_manager::WorkerStatus::Error
+                ) {
+                    *st = super::gpu_manager::WorkerStatus::Idle;
+                    ws_state.gpu_manager.worker_available.notify_one();
+                }
+            }
             emit(
                 "comfyui:connection",
-                serde_json::json!({"connected": true, "worker_id": worker_id}),
+                serde_json::json!({
+                    "connected": true,
+                    "worker_id": worker_id,
+                    "remote": worker_is_remote,
+                    "on_demand": worker_on_demand,
+                }),
             );
             if let Some(BootObservation::Restarted { previous, current }) = boot_tracker.observe(
                 fetch_server_boot_id(&ws_state.http_client, &worker_base_url)
@@ -1514,6 +1565,7 @@ async fn connect_websocket_for_worker_inner(
                     current
                 );
                 release_prompt_on_restart(&ws_state, &mut current_prompt_id);
+                ws_state.gpu_manager.mark_worker_idle(worker_id).await;
                 emit(
                     "comfyui:server_restarted",
                     serde_json::json!({
@@ -1540,16 +1592,19 @@ async fn connect_websocket_for_worker_inner(
                                     )
                                 {
                                     log::info!(
-                                        "ComfyUI restart detected from feature_flags (headless: {} -> {})",
+                                        "Worker {} ComfyUI restart detected from feature_flags ({} -> {})",
+                                        worker_id,
                                         previous,
                                         current
                                     );
                                     release_prompt_on_restart(&ws_state, &mut current_prompt_id);
+                                    ws_state.gpu_manager.mark_worker_idle(worker_id).await;
                                     emit(
                                         "comfyui:server_restarted",
                                         serde_json::json!({
                                             "previous_boot_id": previous,
                                             "server_boot_id": current,
+                                            "worker_id": worker_id,
                                         }),
                                     );
                                 }
@@ -1567,6 +1622,11 @@ async fn connect_websocket_for_worker_inner(
                                             }
                                         } else {
                                             current_prompt_id = Some(prompt_id.to_string());
+                                        }
+                                    }
+                                    "execution_error" => {
+                                        if current_prompt_id.as_deref() == Some(prompt_id) {
+                                            current_prompt_id = None;
                                         }
                                     }
                                     _ => {}
@@ -1649,8 +1709,13 @@ async fn connect_websocket_for_worker_inner(
                             }
                             102 => {
                                 let prompt_id_str = current_prompt_id.as_deref().unwrap();
-                                if let Some(payload) =
-                                    handle_video_output(&ws_state, &data, prompt_id_str).await
+                                if let Some(payload) = handle_video_output(
+                                    &ws_state,
+                                    &data,
+                                    prompt_id_str,
+                                    worker_is_remote,
+                                )
+                                .await
                                 {
                                     emit("comfyui:output_video", payload);
                                 }
@@ -1674,9 +1739,20 @@ async fn connect_websocket_for_worker_inner(
                 }
             }
 
+            if worker_is_remote {
+                let mut st = worker_arc.status.write().await;
+                if *st == super::gpu_manager::WorkerStatus::Idle {
+                    *st = super::gpu_manager::WorkerStatus::Error;
+                }
+            }
             emit(
                 "comfyui:connection",
-                serde_json::json!({"connected": false, "worker_id": worker_id}),
+                serde_json::json!({
+                    "connected": false,
+                    "worker_id": worker_id,
+                    "remote": worker_is_remote,
+                    "on_demand": worker_on_demand,
+                }),
             );
             backoff_ms = (backoff_ms.max(500) * 2).min(30_000);
         }

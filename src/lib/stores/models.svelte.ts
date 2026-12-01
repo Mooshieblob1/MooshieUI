@@ -1,4 +1,13 @@
-import { detectH3VideoLoras, getConfig, getModels, getSamplers, getEmbeddings, listModelFiles } from "../utils/api.js";
+import {
+  detectH3VideoLoras,
+  getConfig,
+  getModels,
+  getSamplers,
+  getEmbeddings,
+  getGpuWorkers,
+  listModelFiles,
+} from "../utils/api.js";
+import type { GpuWorkerStatus } from "../types/index.js";
 import { localOnlyModels } from "../utils/modelAvailability.js";
 
 class ModelsStore {
@@ -22,6 +31,8 @@ class ModelsStore {
   loading = $state(false);
   remote = $state(false);
   serverUrl = $state("");
+  workers = $state<GpuWorkerStatus[]>([]);
+  activeWorkerId = $state<number | null>(null);
   cacheScope = $state("");
   serverModels = $state<Record<string, string[]>>({});
   localOnly = $state<Record<string, string[]>>({});
@@ -72,12 +83,41 @@ class ModelsStore {
    * shown rather than before: it reads every LoRA's header, and a picker that
    * briefly lists an H3 LoRA among the image ones is better than a late list.
    */
-  private async classifyLoras(refreshId: number, loras: string[]) {
+  private async classifyLoras(
+    refreshId: number,
+    loras: string[],
+    workerId: number | null,
+  ) {
     try {
-      const video = loras.length > 0 ? await detectH3VideoLoras(loras) : [];
+      const video = loras.length > 0 ? await detectH3VideoLoras(loras, workerId) : [];
       if (refreshId === this.refreshId) this.h3VideoLoras = video;
     } catch (e) {
       console.warn("ModelsStore: H3 LoRA detection failed:", e);
+    }
+  }
+
+  /** Enabled workers currently registered with the backend. */
+  get enabledWorkers(): GpuWorkerStatus[] {
+    return this.workers.filter((w) => w.status !== "disabled");
+  }
+
+  /** Show the Target GPU selector only when at least one remote/on-demand worker is enabled. */
+  get hasSelectableWorkers(): boolean {
+    return this.enabledWorkers.some((w) => w.on_demand || w.is_remote);
+  }
+
+  /** Whether any enabled local (non-remote) worker exists for "Auto (Local)" routing. */
+  get hasLocalWorker(): boolean {
+    return this.enabledWorkers.some((w) => !w.is_remote);
+  }
+
+  async refreshWorkers(): Promise<GpuWorkerStatus[]> {
+    try {
+      const next = await getGpuWorkers();
+      this.workers = next;
+      return next;
+    } catch {
+      return this.workers;
     }
   }
 
@@ -108,20 +148,36 @@ class ModelsStore {
     this.retryAttempt = 0;
   }
 
-  async refresh(): Promise<boolean> {
+  async refresh(workerId?: number | null): Promise<boolean> {
     const refreshId = ++this.refreshId;
+    const targetWorkerId = workerId !== undefined ? workerId : this.activeWorkerId;
+    this.activeWorkerId = targetWorkerId;
     this.loading = true;
     try {
-      const config = await getConfig();
+      const [config, workersList] = await Promise.all([
+        getConfig(),
+        getGpuWorkers().catch(() => this.workers),
+      ]);
       if (refreshId !== this.refreshId) return false;
-      const cacheScope = JSON.stringify([config.server_url, config.comfyui_path, config.extra_model_paths]);
+      this.workers = workersList;
+      const selectedWorker =
+        targetWorkerId != null
+          ? workersList.find((w) => w.id === targetWorkerId) ?? null
+          : null;
+      const cacheScope = JSON.stringify([
+        config.server_url,
+        config.comfyui_path,
+        config.extra_model_paths,
+        targetWorkerId,
+        selectedWorker?.remote_url ?? "",
+      ]);
       if (this.cacheScope !== cacheScope) {
-        // Another server or folder: nothing is known about it until it answers.
+        // Another server, worker, or folder: nothing is known about it until it answers.
         this.clearInventory();
         this.reachable = null;
       }
-      this.remote = config.server_mode === "remote";
-      this.serverUrl = config.server_url;
+      this.remote = config.server_mode === "remote" || Boolean(selectedWorker?.is_remote);
+      this.serverUrl = selectedWorker?.remote_url ?? config.server_url;
       this.cacheScope = cacheScope;
       console.log("ModelsStore: fetching models...");
       // Text encoders may live in either `text_encoders/` (modern split-file
@@ -134,22 +190,22 @@ class ModelsStore {
       // same relative names); those categories 404 when the pack is missing.
       const [checkpoints, vaes, loras, samplerInfo, embeddings, upscaleModels, diffusionModels, unetModels, ggufDiffusionModels, textEncoders, clipEncoders, ggufEncoders, controlnetModels, ultralyticsModels, modelPatches, opticalFlowModels] =
         await Promise.all([
-          getModels("checkpoints"),
-          getModels("vae"),
-          getModels("loras"),
-          getSamplers(),
-          getEmbeddings(),
-          getModels("upscale_models"),
-          getModels("diffusion_models").catch(() => [] as string[]),
-          getModels("unet").catch(() => [] as string[]),
-          getModels("unet_gguf").catch(() => [] as string[]),
-          getModels("text_encoders").catch(() => [] as string[]),
-          getModels("clip").catch(() => [] as string[]),
-          getModels("clip_gguf").catch(() => [] as string[]),
-          getModels("controlnet").catch(() => [] as string[]),
-          getModels("ultralytics").catch(() => [] as string[]),
-          getModels("model_patches").catch(() => [] as string[]),
-          getModels("optical_flow").catch(() => [] as string[]),
+          getModels("checkpoints", targetWorkerId),
+          getModels("vae", targetWorkerId),
+          getModels("loras", targetWorkerId),
+          getSamplers(targetWorkerId),
+          getEmbeddings(targetWorkerId),
+          getModels("upscale_models", targetWorkerId),
+          getModels("diffusion_models", targetWorkerId).catch(() => [] as string[]),
+          getModels("unet", targetWorkerId).catch(() => [] as string[]),
+          getModels("unet_gguf", targetWorkerId).catch(() => [] as string[]),
+          getModels("text_encoders", targetWorkerId).catch(() => [] as string[]),
+          getModels("clip", targetWorkerId).catch(() => [] as string[]),
+          getModels("clip_gguf", targetWorkerId).catch(() => [] as string[]),
+          getModels("controlnet", targetWorkerId).catch(() => [] as string[]),
+          getModels("ultralytics", targetWorkerId).catch(() => [] as string[]),
+          getModels("model_patches", targetWorkerId).catch(() => [] as string[]),
+          getModels("optical_flow", targetWorkerId).catch(() => [] as string[]),
         ]);
 
       console.log("ModelsStore: got checkpoints:", checkpoints);
@@ -166,19 +222,21 @@ class ModelsStore {
         model_patches: modelPatches ?? [],
         optical_flow: opticalFlowModels ?? [],
       };
-      const localOnly = Object.fromEntries(await Promise.all(
-        Object.entries(inventory).map(async ([category, available]) => {
-          const disk = await listModelFiles(category).catch(() => []);
-          return [category, localOnlyModels(disk.map((file) => file.filename), available)];
-        }),
-      ));
+      const localOnly = this.remote
+        ? {}
+        : Object.fromEntries(await Promise.all(
+            Object.entries(inventory).map(async ([category, available]) => {
+              const disk = await listModelFiles(category).catch(() => []);
+              return [category, localOnlyModels(disk.map((file) => file.filename), available)];
+            }),
+          ));
       if (refreshId !== this.refreshId) return false;
       this.serverModels = inventory;
       this.localOnly = localOnly;
       this.checkpoints = inventory.checkpoints;
       this.vaes = inventory.vae;
       this.loras = inventory.loras;
-      void this.classifyLoras(refreshId, inventory.loras);
+      void this.classifyLoras(refreshId, inventory.loras, targetWorkerId);
       this.embeddings = inventory.embeddings;
       this.upscaleModels = inventory.upscale_models;
       this.diffusionModels = mergedDiffusionModels;

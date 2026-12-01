@@ -680,6 +680,10 @@ pub struct GenerationParams {
     /// a paused run. Never sent by the frontend.
     #[serde(skip)]
     pub stage: Option<StageContext>,
+    /// Explicit GPU worker ID to run this job on (e.g. an `on_demand` or
+    /// remote worker). `None` uses automatic local distribution.
+    #[serde(default)]
+    pub target_worker: Option<u32>,
 }
 
 /// One completed stage of a paused txt2img run.

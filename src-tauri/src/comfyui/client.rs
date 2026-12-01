@@ -1230,13 +1230,17 @@ mod existing_model_tests {
 
 impl AppState {
     pub async fn api_get(&self, path: &str) -> Result<Value, AppError> {
+        self.api_get_for_worker(None, path).await
+    }
+
+    pub async fn api_get_for_worker(
+        &self,
+        worker_id: Option<u32>,
+        path: &str,
+    ) -> Result<Value, AppError> {
         // Delegate to the GPU manager so the request is dispatched to a real
-        // worker port. The legacy single-`server_url` path was broken in
-        // multi-GPU server-mode deployments where `server_url` (default
-        // 127.0.0.1:8188) doesn't actually host ComfyUI — workers run on
-        // 8188, 8189, … per `gpu_workers` config — causing /models, /samplers
-        // and /embeddings to 500 with connection-refused.
-        self.gpu_manager.api_get(path).await
+        // worker port (or the explicitly targeted remote/on-demand worker).
+        self.gpu_manager.api_get_for_worker(worker_id, path).await
     }
 
     pub async fn api_post(&self, path: &str, body: &Value) -> Result<Value, AppError> {
@@ -1244,7 +1248,18 @@ impl AppState {
     }
 
     pub async fn get_models_list(&self, category: &str) -> Result<Vec<String>, AppError> {
-        let val = match self.api_get(&format!("/models/{}", category)).await {
+        self.get_models_list_for_worker(category, None).await
+    }
+
+    pub async fn get_models_list_for_worker(
+        &self,
+        category: &str,
+        worker_id: Option<u32>,
+    ) -> Result<Vec<String>, AppError> {
+        let val = match self
+            .api_get_for_worker(worker_id, &format!("/models/{}", category))
+            .await
+        {
             Ok(value) => value,
             Err(e) if is_optional_model_category(category) => {
                 log::debug!(
@@ -1337,7 +1352,16 @@ impl AppState {
     }
 
     pub async fn get_samplers_and_schedulers(&self) -> Result<SamplerInfo, AppError> {
-        let val = self.api_get("/object_info/KSampler").await?;
+        self.get_samplers_and_schedulers_for_worker(None).await
+    }
+
+    pub async fn get_samplers_and_schedulers_for_worker(
+        &self,
+        worker_id: Option<u32>,
+    ) -> Result<SamplerInfo, AppError> {
+        let val = self
+            .api_get_for_worker(worker_id, "/object_info/KSampler")
+            .await?;
 
         let samplers = val["KSampler"]["input"]["required"]["sampler_name"][0]
             .as_array()
@@ -1364,7 +1388,14 @@ impl AppState {
     }
 
     pub async fn get_embeddings_list(&self) -> Result<Vec<String>, AppError> {
-        let val = self.api_get("/embeddings").await?;
+        self.get_embeddings_list_for_worker(None).await
+    }
+
+    pub async fn get_embeddings_list_for_worker(
+        &self,
+        worker_id: Option<u32>,
+    ) -> Result<Vec<String>, AppError> {
+        let val = self.api_get_for_worker(worker_id, "/embeddings").await?;
         let embeddings: Vec<String> = serde_json::from_value(val)?;
         Ok(embeddings)
     }
@@ -1381,13 +1412,68 @@ impl AppState {
     }
 
     pub async fn get_history_for(&self, prompt_id: &str) -> Result<Value, AppError> {
+        if let Some(wid) = self.prompt_queue.recent_worker_of(prompt_id) {
+            return self
+                .gpu_manager
+                .get_history_from_worker(wid, prompt_id)
+                .await;
+        }
         self.api_get(&format!("/history/{}", prompt_id)).await
     }
 
     pub async fn get_queue_info(&self) -> Result<QueueInfo, AppError> {
-        let val = self.api_get("/queue").await?;
-        let info: QueueInfo = serde_json::from_value(val)?;
-        Ok(info)
+        use crate::comfyui::gpu_manager::WorkerStatus;
+
+        let workers = self.gpu_manager.workers_snapshot();
+        let mut ready_workers = Vec::new();
+        for w in workers {
+            let status = *w.status.read().await;
+            if status == WorkerStatus::Idle || status == WorkerStatus::Running {
+                ready_workers.push(w);
+            }
+        }
+        if ready_workers.is_empty() {
+            let val = self.api_get("/queue").await?;
+            let info: QueueInfo = serde_json::from_value(val)?;
+            return Ok(info);
+        }
+
+        let fetches = ready_workers.into_iter().map(|w| {
+            let client = self.http_client.clone();
+            let base = w.base_url();
+            async move {
+                let url = format!("{base}/queue");
+                let resp = client
+                    .get(&url)
+                    .timeout(std::time::Duration::from_secs(3))
+                    .send()
+                    .await
+                    .ok()?;
+                if !resp.status().is_success() {
+                    return None;
+                }
+                resp.json::<QueueInfo>().await.ok()
+            }
+        });
+
+        let results = futures_util::future::join_all(fetches).await;
+        let mut merged = QueueInfo {
+            queue_running: Vec::new(),
+            queue_pending: Vec::new(),
+            queue_positions: Vec::new(),
+        };
+        let mut any_ok = false;
+        for item in results.into_iter().flatten() {
+            any_ok = true;
+            merged.queue_running.extend(item.queue_running);
+            merged.queue_pending.extend(item.queue_pending);
+        }
+        if !any_ok {
+            let val = self.api_get("/queue").await?;
+            let info: QueueInfo = serde_json::from_value(val)?;
+            return Ok(info);
+        }
+        Ok(merged)
     }
 
     pub async fn interrupt(&self) -> Result<(), AppError> {
@@ -1406,8 +1492,14 @@ impl AppState {
     }
 
     pub async fn delete_queue_items(&self, ids: Vec<String>) -> Result<(), AppError> {
+        use crate::comfyui::gpu_manager::WorkerStatus;
+
+        let mut targeted_workers: std::collections::HashSet<u32> = std::collections::HashSet::new();
         let mut ids_to_delete: Vec<String> = Vec::new();
         for id in ids {
+            if let Some(wid) = self.prompt_queue.recent_worker_of(&id) {
+                targeted_workers.insert(wid);
+            }
             for related_id in self.prompt_queue.cancel_and_remove(&id) {
                 if !ids_to_delete.iter().any(|existing| existing == &related_id) {
                     ids_to_delete.push(related_id);
@@ -1424,7 +1516,11 @@ impl AppState {
         }
 
         if !ids_to_delete.is_empty() {
-            for worker in &self.gpu_manager.workers {
+            for worker in self.gpu_manager.workers_snapshot() {
+                let is_running = *worker.status.read().await == WorkerStatus::Running;
+                if worker.is_on_demand() && !targeted_workers.contains(&worker.id) && !is_running {
+                    continue;
+                }
                 let _ = self
                     .http_client
                     .post(format!("{}/queue", worker.base_url()))
@@ -1446,7 +1542,16 @@ impl AppState {
     }
 
     pub async fn upload_image_file(&self, file_path: &str) -> Result<UploadResponse, AppError> {
-        let url = format!("{}/upload/image", self.base_url().await);
+        self.upload_image_file_for_worker(file_path, None).await
+    }
+
+    pub async fn upload_image_file_for_worker(
+        &self,
+        file_path: &str,
+        worker_id: Option<u32>,
+    ) -> Result<UploadResponse, AppError> {
+        let base_url = self.base_url_for_worker(worker_id).await?;
+        let url = format!("{}/upload/image", base_url);
         let file_bytes = tokio::fs::read(file_path).await?;
         let file_name = std::path::Path::new(file_path)
             .file_name()
@@ -1479,7 +1584,18 @@ impl AppState {
         bytes: Vec<u8>,
         filename: String,
     ) -> Result<UploadResponse, AppError> {
-        let url = format!("{}/upload/image", self.base_url().await);
+        self.upload_image_from_bytes_for_worker(bytes, filename, None)
+            .await
+    }
+
+    pub async fn upload_image_from_bytes_for_worker(
+        &self,
+        bytes: Vec<u8>,
+        filename: String,
+        worker_id: Option<u32>,
+    ) -> Result<UploadResponse, AppError> {
+        let base_url = self.base_url_for_worker(worker_id).await?;
+        let url = format!("{}/upload/image", base_url);
 
         let part = multipart::Part::bytes(bytes)
             .file_name(filename)
@@ -1509,11 +1625,30 @@ impl AppState {
         filename: String,
         allow_local_fallback: bool,
     ) -> Result<UploadResponse, AppError> {
-        if !allow_local_fallback {
-            return self.upload_image_from_bytes(bytes, filename).await;
+        self.upload_image_from_bytes_with_fallback_for_worker(
+            bytes,
+            filename,
+            allow_local_fallback,
+            None,
+        )
+        .await
+    }
+
+    pub async fn upload_image_from_bytes_with_fallback_for_worker(
+        &self,
+        bytes: Vec<u8>,
+        filename: String,
+        allow_local_fallback: bool,
+        worker_id: Option<u32>,
+    ) -> Result<UploadResponse, AppError> {
+        let is_remote = worker_id.is_some_and(|id| self.gpu_manager.is_remote_worker(id));
+        if !allow_local_fallback || is_remote {
+            return self
+                .upload_image_from_bytes_for_worker(bytes, filename, worker_id)
+                .await;
         }
         match self
-            .upload_image_from_bytes(bytes.clone(), filename.clone())
+            .upload_image_from_bytes_for_worker(bytes.clone(), filename.clone(), worker_id)
             .await
         {
             Ok(resp) => Ok(resp),
@@ -1533,8 +1668,21 @@ impl AppState {
         file_path: &str,
         allow_local_fallback: bool,
     ) -> Result<UploadResponse, AppError> {
-        if !allow_local_fallback {
-            return self.upload_image_file(file_path).await;
+        self.upload_image_file_with_fallback_for_worker(file_path, allow_local_fallback, None)
+            .await
+    }
+
+    pub async fn upload_image_file_with_fallback_for_worker(
+        &self,
+        file_path: &str,
+        allow_local_fallback: bool,
+        worker_id: Option<u32>,
+    ) -> Result<UploadResponse, AppError> {
+        let is_remote = worker_id.is_some_and(|id| self.gpu_manager.is_remote_worker(id));
+        if !allow_local_fallback || is_remote {
+            return self
+                .upload_image_file_for_worker(file_path, worker_id)
+                .await;
         }
         let bytes = tokio::fs::read(file_path).await?;
         let filename = std::path::Path::new(file_path)
@@ -1542,7 +1690,7 @@ impl AppState {
             .unwrap_or_default()
             .to_string_lossy()
             .to_string();
-        self.upload_image_from_bytes_with_fallback(bytes, filename, true)
+        self.upload_image_from_bytes_with_fallback_for_worker(bytes, filename, true, worker_id)
             .await
     }
 
@@ -1821,7 +1969,27 @@ impl AppState {
         filename: &str,
         subfolder: &str,
     ) -> Result<Vec<u8>, AppError> {
-        let base_url = self.base_url().await;
+        self.get_output_image_bytes_for_prompt(filename, subfolder, None)
+            .await
+    }
+
+    pub async fn get_output_image_bytes_for_prompt(
+        &self,
+        filename: &str,
+        subfolder: &str,
+        prompt_id: Option<&str>,
+    ) -> Result<Vec<u8>, AppError> {
+        let worker_id = prompt_id
+            .and_then(|pid| self.prompt_queue.recent_worker_of(pid))
+            .or_else(|| {
+                self.output_owners
+                    .lookup(subfolder, filename)
+                    .and_then(|record| record.worker_id)
+            });
+        let base_url = match worker_id.and_then(|wid| self.gpu_manager.worker(wid)) {
+            Some(worker) => worker.base_url(),
+            None => self.base_url_for_worker(None).await?,
+        };
         let resp = output_view_request(&self.http_client, &base_url, filename, subfolder)?
             .send()
             .await?;
@@ -1844,6 +2012,16 @@ impl AppState {
         filename: &str,
         subfolder: &str,
     ) -> Result<Vec<u8>, AppError> {
+        self.get_input_image_bytes_for_worker(filename, subfolder, None)
+            .await
+    }
+
+    pub async fn get_input_image_bytes_for_worker(
+        &self,
+        filename: &str,
+        subfolder: &str,
+        worker_id: Option<u32>,
+    ) -> Result<Vec<u8>, AppError> {
         if filename.starts_with(Self::LOCAL_UPLOAD_PREFIX) {
             return self.get_local_upload(filename).ok_or_else(|| {
                 AppError::Other(format!(
@@ -1856,9 +2034,10 @@ impl AppState {
         let encode = |s: &str| {
             percent_encoding::utf8_percent_encode(s, percent_encoding::NON_ALPHANUMERIC).to_string()
         };
+        let base_url = self.base_url_for_worker(worker_id).await?;
         let url = format!(
             "{}/view?filename={}&subfolder={}&type=input",
-            self.base_url().await,
+            base_url,
             encode(filename),
             encode(subfolder)
         );

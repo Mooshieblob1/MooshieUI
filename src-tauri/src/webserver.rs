@@ -656,6 +656,7 @@ const ADMIN_COMMANDS: &[&str] = &[
     "save_image_file",
     "save_text_file",
     "upload_image",
+    "test_remote_worker",
     // the MCP token is a key to the owner's queue and gallery
     "get_mcp_status",
     "set_mcp_settings",
@@ -972,10 +973,15 @@ fn record_output_owners(state: &AppState, raw_prompt_id: &str, payload: &serde_j
         .prompt_queue
         .owner_of(&resolved)
         .or_else(|| state.prompt_queue.owner_of(raw_prompt_id));
+    let worker_id = state.prompt_queue.recent_worker_of(raw_prompt_id);
     for (subfolder, filename) in files {
-        state
-            .output_owners
-            .record(&subfolder, &filename, raw_prompt_id, owner.clone());
+        state.output_owners.record_with_worker(
+            &subfolder,
+            &filename,
+            raw_prompt_id,
+            owner.clone(),
+            worker_id,
+        );
     }
 }
 
@@ -1017,7 +1023,7 @@ pub fn spawn_stuck_worker_watchdog(state: Arc<AppState>) {
         let max_stuck_secs = 600u64;
         loop {
             interval.tick().await;
-            for worker in &watchdog_state.gpu_manager.workers {
+            for worker in watchdog_state.gpu_manager.workers_snapshot() {
                 let status = *worker.status.read().await;
                 let reserved = worker.reserved.load(std::sync::atomic::Ordering::Acquire);
                 if status == crate::comfyui::gpu_manager::WorkerStatus::Running && reserved {
@@ -1326,7 +1332,12 @@ pub async fn start_server(
                     let timeout = std::time::Duration::from_secs(300);
                     let res = drain_state
                         .gpu_manager
-                        .submit_prompt(hp.workflow, &drain_state.client_id, timeout)
+                        .submit_prompt_preferring(
+                            hp.target_worker,
+                            hp.workflow,
+                            &drain_state.client_id,
+                            timeout,
+                        )
                         .await;
                     match res {
                         Ok((worker_id, response)) => {
@@ -2544,7 +2555,16 @@ async fn gpu_stats_handler(
     }
 
     match crate::commands::api::get_gpu_stats_inner(&state.app).await {
-        Ok(stats) => axum::Json(stats).into_response(),
+        Ok(mut stats) => {
+            if role != UserRole::Admin {
+                for gpu in &mut stats {
+                    if let Some(ref mut w) = gpu.worker {
+                        w.remote_url = None;
+                    }
+                }
+            }
+            axum::Json(stats).into_response()
+        }
         Err(e) => (
             StatusCode::INTERNAL_SERVER_ERROR,
             format!("Failed to get GPU stats: {}", e),
@@ -2795,6 +2815,7 @@ async fn dispatch_command(
                 serde_json::from_value(args["config"].clone())
                     .map_err(|e| format!("Invalid config: {}", e))?;
             config::normalize_config_fields(&mut new_config);
+            config::validate_gpu_workers(&new_config.gpu_workers)?;
             let mut current = state.config.write().await;
             preserve_config_secrets_for_role(&mut new_config, &current, caller_role);
             config::validate_civitai_proxy(new_config.civitai_proxy.as_deref())?;
@@ -2804,8 +2825,11 @@ async fn dispatch_command(
                 std::sync::atomic::Ordering::SeqCst,
             );
             let upnp_enabled = new_config.upnp_enabled;
+            let saved_config = new_config.clone();
             *current = new_config;
             drop(current);
+            crate::comfyui::process::sync_gpu_workers_after_config_update(&state, &saved_config)
+                .await;
             crate::lan_upnp::sync(upnp_enabled);
             Ok(serde_json::json!(null))
         }
@@ -2861,7 +2885,7 @@ async fn dispatch_command(
                 crate::comfyui::websocket::disconnect_websocket(&state)
                     .await
                     .map_err(|e| e.to_string())?;
-                for worker in &state.gpu_manager.workers {
+                for worker in state.gpu_manager.workers_snapshot() {
                     if let Some(h) = worker.ws_handle.lock().await.take() {
                         h.abort();
                     }
@@ -2950,7 +2974,7 @@ async fn dispatch_command(
                             process::wait_all_workers_ready(&state_clone, 120).await;
 
                             let mut ready_any = false;
-                            for worker in &state_clone.gpu_manager.workers {
+                            for worker in state_clone.gpu_manager.workers_snapshot() {
                                 let status = *worker.status.read().await;
                                 if status != crate::comfyui::gpu_manager::WorkerStatus::Idle {
                                     continue;
@@ -2958,7 +2982,7 @@ async fn dispatch_command(
                                 ready_any = true;
                                 if let Err(e) = websocket::connect_websocket_for_worker(
                                     &state_clone,
-                                    worker,
+                                    &worker,
                                     event_tx.clone(),
                                 )
                                 .await
@@ -3058,35 +3082,85 @@ async fn dispatch_command(
         // --- API proxy commands (forwarded to ComfyUI backend) ---
         "get_models" => {
             let category = args["category"].as_str().unwrap_or("checkpoints");
+            let worker_id = args
+                .get("workerId")
+                .and_then(|v| v.as_u64())
+                .map(|n| n as u32);
             let result = state
-                .get_models_list(category)
+                .get_models_list_for_worker(category, worker_id)
                 .await
                 .map_err(|e| e.to_string())?;
             Ok(serde_json::json!(result))
         }
         "list_model_architectures" => Ok(serde_json::json!(crate::architectures::list())),
         "get_samplers" => {
+            let worker_id = args
+                .get("workerId")
+                .and_then(|v| v.as_u64())
+                .map(|n| n as u32);
             let result = state
-                .get_samplers_and_schedulers()
+                .get_samplers_and_schedulers_for_worker(worker_id)
                 .await
                 .map_err(|e| e.to_string())?;
             serde_json::to_value(result).map_err(|e| e.to_string())
         }
         "get_embeddings" => {
+            let worker_id = args
+                .get("workerId")
+                .and_then(|v| v.as_u64())
+                .map(|n| n as u32);
             let result = state
-                .get_embeddings_list()
+                .get_embeddings_list_for_worker(worker_id)
                 .await
                 .map_err(|e| e.to_string())?;
             Ok(serde_json::json!(result))
         }
+        "get_gpu_workers" => {
+            let include_remote_url = caller_role == UserRole::Admin;
+            let workers =
+                crate::commands::api::get_gpu_workers_inner(&state, include_remote_url).await;
+            serde_json::to_value(workers).map_err(|e| e.to_string())
+        }
+        "test_remote_worker" => {
+            let url = args["url"].as_str().ok_or("Missing url")?;
+            let result = crate::commands::api::test_remote_worker_inner(&state, url)
+                .await
+                .map_err(|e| e.to_string())?;
+            serde_json::to_value(result).map_err(|e| e.to_string())
+        }
+        "reconnect_gpu_worker" => {
+            let worker_id = args
+                .get("workerId")
+                .and_then(|v| v.as_u64())
+                .map(|n| n as u32)
+                .ok_or("Missing workerId")?;
+            let mut result = crate::commands::api::reconnect_gpu_worker_inner(&state, worker_id)
+                .await
+                .map_err(|e| e.to_string())?;
+            if caller_role != UserRole::Admin {
+                result.remote_url = None;
+            }
+            serde_json::to_value(result).map_err(|e| e.to_string())
+        }
         "get_queue" => {
-            // Aggregate queues from ALL GPU workers so the frontend reconciler
+            // Aggregate queues from ready GPU workers so the frontend reconciler
             // can see prompts regardless of which worker is executing them.
+            use crate::comfyui::gpu_manager::WorkerStatus;
             let mut running: Vec<serde_json::Value> = Vec::new();
             let mut pending: Vec<serde_json::Value> = Vec::new();
-            for worker in &state.gpu_manager.workers {
+            for worker in state.gpu_manager.workers_snapshot() {
+                let status = *worker.status.read().await;
+                if !matches!(status, WorkerStatus::Idle | WorkerStatus::Running) {
+                    continue;
+                }
                 let url = format!("{}/queue", worker.base_url());
-                if let Ok(resp) = state.http_client.get(&url).send().await {
+                if let Ok(resp) = state
+                    .http_client
+                    .get(&url)
+                    .timeout(std::time::Duration::from_secs(3))
+                    .send()
+                    .await
+                {
                     if let Ok(val) = resp.json::<serde_json::Value>().await {
                         if let Some(arr) = val.get("queue_running").and_then(|v| v.as_array()) {
                             running.extend(arr.iter().cloned());
@@ -3288,8 +3362,15 @@ async fn dispatch_command(
             // 2. Interrupt all currently running workers
             let _ = state.gpu_manager.interrupt(None).await;
 
-            // 3. Delete all pending items from each ComfyUI worker queue
-            for worker in &state.gpu_manager.workers {
+            // 3. Delete all pending items from each eligible ComfyUI worker queue
+            //    (skip sleeping on-demand workers so queue clearing never wakes them).
+            for worker in state.gpu_manager.workers_snapshot() {
+                let status = *worker.status.read().await;
+                if worker.is_on_demand()
+                    && status != crate::comfyui::gpu_manager::WorkerStatus::Running
+                {
+                    continue;
+                }
                 let queue_url = format!("{}/queue", worker.base_url());
                 if let Ok(resp) = state.http_client.get(&queue_url).send().await {
                     if let Ok(val) = resp.json::<serde_json::Value>().await {
@@ -3509,9 +3590,13 @@ async fn dispatch_command(
                 .ok_or("Missing filename")?
                 .to_string();
             let subfolder = args["subfolder"].as_str().unwrap_or("").to_string();
+            let prompt_id = args
+                .get("promptId")
+                .and_then(|v| v.as_str())
+                .map(str::to_string);
             ensure_output_owned(&state, &filename, &subfolder, username)?;
             let result = state
-                .get_output_image_bytes(&filename, &subfolder)
+                .get_output_image_bytes_for_prompt(&filename, &subfolder, prompt_id.as_deref())
                 .await
                 .map_err(|e| e.to_string())?;
             Ok(serde_json::json!(result))
@@ -3519,7 +3604,6 @@ async fn dispatch_command(
 
         // --- Generation ---
         "generate" => {
-            crate::comfyui::process::mark_legacy_worker_idle(&state).await;
             let mut params: crate::comfyui::types::GenerationParams =
                 serde_json::from_value(args["params"].clone())
                     .map_err(|e| format!("Invalid params: {}", e))?;
@@ -3527,26 +3611,48 @@ async fn dispatch_command(
             // Tauri command, so it needs the same NovelAI -> local model swap.
             crate::templates::upscale_standalone::rewrite_novelai_request(&mut params)?;
             crate::templates::validate_generation_params(&params)?;
+            let preferred_worker = params
+                .target_worker
+                .or_else(|| params.resume_stages.last().and_then(|s| s.worker_id));
+            let target_is_remote =
+                preferred_worker.is_some_and(|wid| state.gpu_manager.is_remote_worker(wid));
+            if !target_is_remote {
+                crate::comfyui::process::mark_legacy_worker_idle(&state).await;
+            }
+            let target_base_url = state
+                .base_url_for_worker(preferred_worker)
+                .await
+                .map_err(|e| e.to_string())?;
             crate::comfyui::nodes::verify_snapref_for_generation(
                 &state.http_client,
-                &state.base_url().await,
+                &target_base_url,
                 &params,
             )
             .await?;
             crate::comfyui::nodes::verify_architecture_nodes_for_generation(
                 &state.http_client,
-                &state.base_url().await,
+                &target_base_url,
                 &params,
             )
             .await?;
             {
-                // Skipped for a remote ComfyUI, whose LoRAs live on that server.
+                // Skipped for a remote ComfyUI or remote worker, whose LoRAs live on that server.
                 let config = state.config.read().await;
-                crate::commands::api::validate_generation_loras(&config, &params.loras)
-                    .map_err(|e| e.to_string())?;
+                crate::commands::api::validate_generation_loras_for_worker(
+                    &config,
+                    &state.gpu_manager,
+                    preferred_worker,
+                    &params.loras,
+                )
+                .map_err(|e| e.to_string())?;
                 if params.mode == "video" {
-                    crate::commands::api::validate_generation_loras(&config, &params.video_loras)
-                        .map_err(|e| e.to_string())?;
+                    crate::commands::api::validate_generation_loras_for_worker(
+                        &config,
+                        &state.gpu_manager,
+                        preferred_worker,
+                        &params.video_loras,
+                    )
+                    .map_err(|e| e.to_string())?;
                 }
             }
             // The MCP server acts as the owner, so only the owner's runs
@@ -3558,10 +3664,9 @@ async fn dispatch_command(
             // missing MiniMax H3 node before submission instead of surfacing
             // ComfyUI's raw `missing_node_type` prompt-validation error.
             if params.mode == "video" {
-                let base_url = state.base_url().await;
                 crate::comfyui::nodes::verify_required_h3_nodes_for_generation(
                     &state.http_client,
-                    &base_url,
+                    &target_base_url,
                     &params,
                 )
                 .await?;
@@ -3572,10 +3677,9 @@ async fn dispatch_command(
                 params.seed
             };
             let video_metadata_supported = if params.mode == "video" {
-                let base_url = state.base_url().await;
                 crate::comfyui::nodes::node_declares_input(
                     &state.http_client,
-                    &base_url,
+                    &target_base_url,
                     "MooshieSaveVideo",
                     "metadata_json",
                 )
@@ -3621,9 +3725,32 @@ async fn dispatch_command(
             let bg_placeholder = placeholder_id.clone();
             tokio::spawn(async move {
                 // Release the prompt-assistant LLM's VRAM so it doesn't starve
-                // ComfyUI's diffusion model during this generation. Done inside
-                // the spawned task so it never delays the HTTP acknowledgment.
-                bg_state.free_llm_vram_for_generation().await;
+                // local diffusion models during generation.
+                if !target_is_remote {
+                    bg_state.free_llm_vram_for_generation().await;
+                }
+                if target_is_remote {
+                    if let Some(w) = preferred_worker.and_then(|id| bg_state.gpu_manager.worker(id))
+                    {
+                        let ws_missing = w
+                            .ws_handle
+                            .lock()
+                            .await
+                            .as_ref()
+                            .is_none_or(|h| h.is_finished());
+                        let not_ready = matches!(
+                            *w.status.read().await,
+                            crate::comfyui::gpu_manager::WorkerStatus::Stopped
+                                | crate::comfyui::gpu_manager::WorkerStatus::Error
+                        );
+                        if ws_missing || not_ready {
+                            let _ = crate::comfyui::process::probe_and_attach_remote_worker(
+                                &bg_state, &w,
+                            )
+                            .await;
+                        }
+                    }
+                }
                 if needs_hold {
                     // Fair queue: hold this prompt until a slot opens for this user.
                     let submitted = Arc::new(tokio::sync::Notify::new());
@@ -3634,6 +3761,7 @@ async fn dispatch_command(
                         workflow,
                         username: user.clone(),
                         placeholder_id: bg_placeholder.clone(),
+                        target_worker: preferred_worker,
                         submitted: submitted.clone(),
                         result: result_slot.clone(),
                     };
@@ -3685,7 +3813,12 @@ async fn dispatch_command(
                     let timeout = std::time::Duration::from_secs(300);
                     match bg_state
                         .gpu_manager
-                        .submit_prompt(workflow, &bg_state.client_id, timeout)
+                        .submit_prompt_preferring(
+                            preferred_worker,
+                            workflow,
+                            &bg_state.client_id,
+                            timeout,
+                        )
                         .await
                     {
                         Ok((worker_id, response)) => {
@@ -4203,12 +4336,39 @@ async fn dispatch_command(
                 .ok_or("Missing preprocessor")?
                 .trim()
                 .to_string();
+            let target_worker = args
+                .get("targetWorker")
+                .and_then(|v| v.as_u64())
+                .map(|n| n as u32);
 
             if image.is_empty() {
                 return Err("ControlNet preprocessor preview needs a control image.".into());
             }
             if preprocessor.is_empty() {
                 return Err("ControlNet preprocessor preview needs a preprocessor.".into());
+            }
+
+            if let Some(wid) = target_worker {
+                if let Some(w) = state.gpu_manager.worker(wid) {
+                    if w.is_remote() {
+                        let ws_missing = w
+                            .ws_handle
+                            .lock()
+                            .await
+                            .as_ref()
+                            .is_none_or(|h| h.is_finished());
+                        let not_ready = matches!(
+                            *w.status.read().await,
+                            crate::comfyui::gpu_manager::WorkerStatus::Stopped
+                                | crate::comfyui::gpu_manager::WorkerStatus::Error
+                        );
+                        if ws_missing || not_ready {
+                            let _ =
+                                crate::comfyui::process::probe_and_attach_remote_worker(&state, &w)
+                                    .await;
+                        }
+                    }
+                }
             }
 
             let workflow = crate::templates::controlnet::build_preprocessor_preview_workflow(
@@ -4218,7 +4378,7 @@ async fn dispatch_command(
             let timeout = std::time::Duration::from_secs(120);
             let (worker_id, response) = state
                 .gpu_manager
-                .submit_prompt(workflow, &state.client_id, timeout)
+                .submit_prompt_preferring(target_worker, workflow, &state.client_id, timeout)
                 .await
                 .map_err(|e| e.to_string())?;
 
@@ -4296,7 +4456,13 @@ async fn dispatch_command(
                 .cloned()
                 .ok_or("queue_item_not_found_in_comfyui")?;
 
-            for worker in &state.gpu_manager.workers {
+            let target_wid = state.prompt_queue.recent_worker_of(prompt_id);
+            for worker in state.gpu_manager.workers_snapshot() {
+                let is_running = *worker.status.read().await
+                    == crate::comfyui::gpu_manager::WorkerStatus::Running;
+                if worker.is_on_demand() && target_wid != Some(worker.id) && !is_running {
+                    continue;
+                }
                 let _ = state
                     .http_client
                     .post(format!("{}/queue", worker.base_url()))
@@ -4324,8 +4490,17 @@ async fn dispatch_command(
                 .unwrap_or("upload.png")
                 .to_string();
             let allow_local_fallback = args["allowLocalFallback"].as_bool().unwrap_or(false);
+            let worker_id = args
+                .get("workerId")
+                .and_then(|v| v.as_u64())
+                .map(|n| n as u32);
             let result = state
-                .upload_image_from_bytes_with_fallback(image_bytes, filename, allow_local_fallback)
+                .upload_image_from_bytes_with_fallback_for_worker(
+                    image_bytes,
+                    filename,
+                    allow_local_fallback,
+                    worker_id,
+                )
                 .await
                 .map_err(|e| e.to_string())?;
             serde_json::to_value(result).map_err(|e| e.to_string())
@@ -4372,7 +4547,15 @@ async fn dispatch_command(
                 .map(|s| s.to_string());
             ensure_output_owned(&state, &filename, &subfolder, username)?;
             let bytes = state
-                .get_output_image_bytes(&filename, &subfolder)
+                .get_output_image_bytes_for_prompt(
+                    &filename,
+                    &subfolder,
+                    if prompt_id.is_empty() {
+                        None
+                    } else {
+                        Some(prompt_id.as_str())
+                    },
+                )
                 .await
                 .map_err(|e| e.to_string())?;
             let dir = user_gallery_dir(username).ok_or("Cannot find gallery directory")?;
@@ -5132,9 +5315,14 @@ async fn dispatch_command(
         "detect_h3_video_loras" => {
             let filenames: Vec<String> = serde_json::from_value(args["filenames"].clone())
                 .map_err(|e| format!("Invalid filenames: {}", e))?;
-            let result = crate::commands::api::h3_video_loras_internal(&state, filenames)
-                .await
-                .map_err(|e| e.to_string())?;
+            let worker_id = args
+                .get("workerId")
+                .and_then(|v| v.as_u64())
+                .map(|n| n as u32);
+            let result =
+                crate::commands::api::h3_video_loras_internal(&state, filenames, worker_id)
+                    .await
+                    .map_err(|e| e.to_string())?;
             serde_json::to_value(result).map_err(|e| e.to_string())
         }
 
@@ -5528,7 +5716,14 @@ async fn dispatch_command(
                     .filter_map(|v| v.as_str().map(str::to_string))
                     .collect()
             });
-            match state.api_get(&format!("/object_info/{}", node_class)).await {
+            let worker_id = args
+                .get("workerId")
+                .and_then(|v| v.as_u64())
+                .map(|n| n as u32);
+            match state
+                .api_get_for_worker(worker_id, &format!("/object_info/{}", node_class))
+                .await
+            {
                 Ok(val) => Ok(serde_json::json!(crate::commands::api::node_info_matches(
                     &val,
                     &node_class,
@@ -7385,8 +7580,16 @@ async fn dispatch_command(
                 .ok_or("Missing imagePath")?
                 .to_string();
             let allow_local_fallback = args["allowLocalFallback"].as_bool().unwrap_or(false);
+            let worker_id = args
+                .get("workerId")
+                .and_then(|v| v.as_u64())
+                .map(|n| n as u32);
             let result = state
-                .upload_image_file_with_fallback(&image_path, allow_local_fallback)
+                .upload_image_file_with_fallback_for_worker(
+                    &image_path,
+                    allow_local_fallback,
+                    worker_id,
+                )
                 .await
                 .map_err(|e| e.to_string())?;
             serde_json::to_value(result).map_err(|e| e.to_string())

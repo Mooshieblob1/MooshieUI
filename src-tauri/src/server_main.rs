@@ -105,7 +105,7 @@ async fn main() {
             // Explicit GPU worker mode: start all configured workers, even one.
             log::info!(
                 "Auto-starting ComfyUI on {} configured GPU worker(s)...",
-                state.gpu_manager.workers.len()
+                state.gpu_manager.workers_snapshot().len()
             );
             let results = process::start_all_workers(&state).await;
             for (wid, res) in &results {
@@ -119,13 +119,13 @@ async fn main() {
 
             // Connect WebSocket for each ready worker
             let mut ready_any = false;
-            for worker in &state.gpu_manager.workers {
+            for worker in state.gpu_manager.workers_snapshot() {
                 let status = *worker.status.read().await;
                 if status == comfyui_desktop_lib::comfyui::gpu_manager::WorkerStatus::Idle {
                     ready_any = true;
                     let event_tx = state.event_tx.clone();
                     if let Err(e) =
-                        websocket::connect_websocket_for_worker(&state, worker, event_tx).await
+                        websocket::connect_websocket_for_worker(&state, &worker, event_tx).await
                     {
                         log::error!("Worker {} WebSocket failed: {}", worker.id, e);
                     }

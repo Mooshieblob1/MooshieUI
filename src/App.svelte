@@ -10,6 +10,7 @@
     mingLayerBadgeInfo,
   } from "./lib/utils/transparentBackdrop.js";
   import { ipcInvoke, ipcListen, isTauri, isBrowserMode, startHeartbeat, getAuthToken, setAuthToken, setAuthUser, authHeaders, wasRememberMe } from "./lib/utils/ipc.js";
+  import { setActiveTargetWorkerId } from "./lib/utils/api.js";
   import { useMobileLayout } from "./lib/utils/device.js";
   import { architectures } from "./lib/stores/architectures.svelte.js";
   import SetupWizard from "./lib/components/setup/SetupWizard.svelte";
@@ -2999,6 +3000,11 @@
     }
   }
 
+  // Keep explicit Target GPU worker synced with api.ts helpers.
+  $effect(() => {
+    setActiveTargetWorkerId(generation.isNovelAi ? null : generation.targetWorker);
+  });
+
   onMount(async () => {
     // Start heartbeat in browser mode to keep backend alive
     startHeartbeat();
@@ -3190,6 +3196,10 @@
     await Promise.all([
       ipcListen("comfyui:connection", (event: any) => {
         console.log("Connection event:", event.payload);
+        if (event.payload?.on_demand && (models.hasLocalWorker || (event.payload?.worker_id ?? 0) > 0)) {
+          void models.refreshWorkers();
+          return;
+        }
         connection.connected = event.payload.connected;
         if (event.payload.connected) {
           startup.locked = false;

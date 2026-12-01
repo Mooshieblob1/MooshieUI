@@ -5,16 +5,51 @@ use std::path::PathBuf;
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GpuWorkerConfig {
     /// CUDA device index (maps to CUDA_VISIBLE_DEVICES).
+    #[serde(default)]
     pub gpu_index: u32,
     /// Port for this worker's ComfyUI instance. Auto-assigned if None.
+    #[serde(default)]
     pub port: Option<u16>,
     /// Whether this worker is enabled.
     #[serde(default = "default_true")]
     pub enabled: bool,
     /// Human-readable label (e.g. "RTX 4090").
+    #[serde(default)]
     pub label: Option<String>,
     /// VRAM mode override ("high", "normal", "low", "none"). Falls back to global.
+    #[serde(default)]
     pub vram_mode: Option<String>,
+    /// Optional external ComfyUI base URL (e.g. "http://127.0.0.1:18188").
+    #[serde(default)]
+    pub remote_url: Option<String>,
+    /// When true, automatic local prompt distribution skips this worker;
+    /// it is only used when explicitly selected via `target_worker`.
+    #[serde(default)]
+    pub on_demand: bool,
+}
+
+impl Default for GpuWorkerConfig {
+    fn default() -> Self {
+        Self {
+            gpu_index: 0,
+            port: None,
+            enabled: true,
+            label: None,
+            vram_mode: None,
+            remote_url: None,
+            on_demand: false,
+        }
+    }
+}
+
+impl GpuWorkerConfig {
+    /// True when this worker connects to an external ComfyUI URL instead of
+    /// spawning a local CUDA subprocess.
+    pub fn is_remote(&self) -> bool {
+        self.remote_url
+            .as_deref()
+            .is_some_and(|u| !u.trim().is_empty())
+    }
 }
 
 fn default_true() -> bool {
@@ -803,6 +838,53 @@ pub(crate) fn validate_civitai_proxy(proxy: Option<&str>) -> Result<(), String> 
     Ok(())
 }
 
+/// Validate and normalize a remote GPU worker base URL (e.g. `http://127.0.0.1:18188`).
+///
+/// Requires `http://` or `https://` with a non-empty host and no query or fragment,
+/// and strips any trailing `/` so API paths can be appended directly.
+pub(crate) fn normalize_remote_worker_url(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("Remote worker URL cannot be empty".to_string());
+    }
+    let parsed = reqwest::Url::parse(trimmed)
+        .map_err(|_| "Invalid remote worker URL (expected http:// or https://)".to_string())?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return Err("Invalid remote worker URL scheme (must be http or https)".to_string());
+    }
+    if parsed.host_str().is_none_or(|h| h.trim().is_empty()) {
+        return Err("Invalid remote worker URL: missing host".to_string());
+    }
+    if parsed.query().is_some() || parsed.fragment().is_some() {
+        return Err(
+            "Invalid remote worker URL: query parameters and fragments are not supported"
+                .to_string(),
+        );
+    }
+    Ok(parsed.as_str().trim_end_matches('/').to_string())
+}
+
+/// Validate all configured GPU worker entries (currently remote URL syntax).
+pub(crate) fn validate_gpu_workers(workers: &[GpuWorkerConfig]) -> Result<(), String> {
+    for (idx, worker) in workers.iter().enumerate() {
+        if let Some(raw) = worker.remote_url.as_deref() {
+            let trimmed = raw.trim();
+            if !trimmed.is_empty() {
+                normalize_remote_worker_url(trimmed).map_err(|err| {
+                    let name = worker
+                        .label
+                        .as_deref()
+                        .filter(|l| !l.trim().is_empty())
+                        .map(|l| l.to_string())
+                        .unwrap_or_else(|| format!("Worker {}", idx));
+                    format!("{name}: {err}")
+                })?;
+            }
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn normalize_config_fields(config: &mut AppConfig) {
     for field in [
         &mut config.civitai_proxy,
@@ -832,6 +914,14 @@ pub(crate) fn normalize_config_fields(config: &mut AppConfig) {
         if let Some(mode) = &mut worker.vram_mode {
             let trimmed = mode.trim().to_string();
             worker.vram_mode = if trimmed.is_empty() {
+                None
+            } else {
+                Some(trimmed)
+            };
+        }
+        if let Some(remote_url) = &mut worker.remote_url {
+            let trimmed = remote_url.trim().trim_end_matches('/').to_string();
+            worker.remote_url = if trimmed.is_empty() {
                 None
             } else {
                 Some(trimmed)
@@ -1573,5 +1663,71 @@ mod secret_handling_tests {
         );
         assert!(incoming.prompt_assistant_setup_done);
         assert_eq!(incoming.prompt_assistant_idle_timeout_secs, 120);
+    }
+
+    #[test]
+    fn gpu_worker_config_deserializes_legacy_entries_with_defaults() {
+        let legacy_json = r#"{
+            "gpu_index": 1,
+            "port": 18289,
+            "enabled": true,
+            "label": "RTX 5070",
+            "vram_mode": "normal"
+        }"#;
+        let worker: GpuWorkerConfig = serde_json::from_str(legacy_json).unwrap();
+        assert_eq!(worker.gpu_index, 1);
+        assert_eq!(worker.port, Some(18289));
+        assert!(worker.enabled);
+        assert_eq!(worker.label.as_deref(), Some("RTX 5070"));
+        assert_eq!(worker.vram_mode.as_deref(), Some("normal"));
+        assert_eq!(worker.remote_url, None);
+        assert!(!worker.on_demand);
+        assert!(!worker.is_remote());
+    }
+
+    #[test]
+    fn gpu_worker_config_deserializes_remote_entries_without_local_fields() {
+        let remote_json = r#"{
+            "label": "Colab G4",
+            "remote_url": "http://127.0.0.1:18188/",
+            "on_demand": true
+        }"#;
+        let mut cfg = AppConfig {
+            gpu_workers: vec![serde_json::from_str(remote_json).unwrap()],
+            ..AppConfig::default()
+        };
+        normalize_config_fields(&mut cfg);
+        let worker = &cfg.gpu_workers[0];
+        assert_eq!(worker.gpu_index, 0);
+        assert_eq!(worker.port, None);
+        assert!(worker.enabled);
+        assert_eq!(worker.remote_url.as_deref(), Some("http://127.0.0.1:18188"));
+        assert!(worker.on_demand);
+        assert!(worker.is_remote());
+        assert!(validate_gpu_workers(&cfg.gpu_workers).is_ok());
+    }
+
+    #[test]
+    fn remote_worker_url_validation_accepts_http_https_and_rejects_invalid() {
+        assert_eq!(
+            normalize_remote_worker_url("  http://127.0.0.1:18188/  ").unwrap(),
+            "http://127.0.0.1:18188"
+        );
+        assert_eq!(
+            normalize_remote_worker_url("https://comfy.example.com/subpath///").unwrap(),
+            "https://comfy.example.com/subpath"
+        );
+        for bad in [
+            "",
+            "   ",
+            "127.0.0.1:18188",
+            "ws://127.0.0.1:18188",
+            "ftp://example.com",
+            "http://",
+            "http://127.0.0.1:18188?token=abc",
+            "https://example.com/#frag",
+        ] {
+            assert!(normalize_remote_worker_url(bad).is_err(), "{bad}");
+        }
     }
 }

@@ -681,6 +681,8 @@ export interface GenerationParams {
   resume_edit_image?: string | null;
   /** Mask for `resume_edit_image` (white = take the edit). */
   resume_edit_mask?: string | null;
+  /** Optional explicit GPU worker ID for this generation (desktop + browser mode). */
+  target_worker?: number | null;
 }
 
 /** One completed stage of a paused txt2img run, as sent back on resume. */
@@ -841,13 +843,7 @@ export interface AppConfig {
   /** Shut the backend down when the browser tab stops sending heartbeats (browser mode). */
   browser_auto_shutdown: boolean;
   attention_backend: string;
-  gpu_workers: Array<{
-    gpu_index: number;
-    port: number | null;
-    enabled: boolean;
-    label: string | null;
-    vram_mode: string | null;
-  }>;
+  gpu_workers: GpuWorkerConfig[];
   /** HTTP(S) proxy for git/pip when installing ControlNet custom nodes (optional). */
   network_proxy: string | null;
   /** PyPI index URL for pip/uv installs, e.g. a regional mirror (optional). */
@@ -1073,12 +1069,47 @@ export interface BatchZipEntry {
   content: string;
 }
 
+export interface GpuWorkerConfig {
+  gpu_index: number;
+  port: number | null;
+  enabled: boolean;
+  label: string | null;
+  vram_mode: string | null;
+  remote_url?: string | null;
+  on_demand?: boolean;
+}
+
 export interface GpuWorkerInfo {
   worker_id: number;
   port: number;
   status: string;
   reserved: boolean;
   label: string;
+  is_remote?: boolean;
+  remote_url?: string | null;
+  on_demand?: boolean;
+}
+
+export interface GpuWorkerStatus {
+  id: number;
+  gpu_index: number;
+  label: string;
+  port: number;
+  status: "stopped" | "starting" | "idle" | "running" | "error" | "disabled";
+  reserved: boolean;
+  is_remote: boolean;
+  remote_url?: string | null;
+  on_demand: boolean;
+}
+
+export interface RemoteWorkerProbeResult {
+  ok: boolean;
+  normalized_url: string;
+  device_name?: string | null;
+  vram_total_mb?: number | null;
+  vram_free_mb?: number | null;
+  comfyui_version?: string | null;
+  error?: string | null;
 }
 
 export interface GpuStats {

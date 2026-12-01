@@ -125,8 +125,8 @@ pub(crate) async fn fetch_output(
     .ok_or_else(|| {
         AppError::Other("Remote video output requires updated MooshieUI nodes".into())
     })?;
-    let worker_id = state.prompt_queue.worker_of(prompt).unwrap_or(0);
-    let server = match state.gpu_manager.workers.iter().find(|w| w.id == worker_id) {
+    let worker_id = state.prompt_queue.recent_worker_of(prompt).unwrap_or(0);
+    let server = match state.gpu_manager.worker(worker_id) {
         Some(worker) => worker.base_url(),
         None => state.base_url().await,
     };
@@ -197,9 +197,7 @@ async fn record_server(state: &AppState, record: &DraftRecord) -> Result<String,
     }
     state
         .gpu_manager
-        .workers
-        .iter()
-        .find(|worker| worker.id == record.worker)
+        .worker(record.worker)
         .map(|worker| worker.base_url())
         .ok_or_else(|| {
             AppError::Other("The draft's GPU worker is unavailable. Restore its connection.".into())
