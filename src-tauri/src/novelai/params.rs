@@ -501,6 +501,25 @@ pub struct NovelAiParams {
     /// Guidance scale for the local pass. See [`Self::local_sampler`].
     #[serde(default)]
     pub local_cfg: Option<f64>,
+    /// Keep user-picked `local_sampler` / `local_scheduler` / `local_cfg` instead
+    /// of auto-syncing them from the local checkpoint's recommendation.
+    #[serde(default)]
+    pub local_sampling_override: bool,
+    /// Prompt source for the local refiner pass: `"scene"` (translated main
+    /// prompt), `"quality_only"` (auto quality/negative tags only), or `"custom"`.
+    #[serde(default = "default_local_prompt_mode")]
+    pub local_prompt_mode: String,
+    /// Extra LoRAs applied exclusively during the local ComfyUI refiner pass.
+    #[serde(default)]
+    pub local_loras: Vec<crate::comfyui::types::LoraParam>,
+    /// Order when both local post-process and NovelAI face detail run:
+    /// `"refine_then_faces"` (default) or `"faces_then_refine"`.
+    #[serde(default = "default_local_pass_order")]
+    pub local_pass_order: String,
+    /// Deliver the pre-face-detail image into the gallery before running the
+    /// face detail pass.
+    #[serde(default)]
+    pub save_pre_face_detail: bool,
     /// The NovelAI-mode face detailer panel's settings.
     #[serde(default)]
     pub face_detail: NovelAiFaceDetail,
@@ -615,6 +634,14 @@ fn default_face_steps() -> u32 {
 
 fn default_face_feather() -> u32 {
     20
+}
+
+fn default_local_prompt_mode() -> String {
+    "scene".to_string()
+}
+
+fn default_local_pass_order() -> String {
+    "refine_then_faces".to_string()
 }
 
 fn default_face_prompt_mode() -> String {

@@ -181,13 +181,21 @@
   }
 
   /** The upscaler model this generation will load, or null when none will run.
-   *  NovelAI mode upscales only through the local pass, which needs a local model. */
+   *  NovelAI mode upscales only through the local pass, which needs a local model
+   *  unless running checkpoint-free (`seedvr2` or `denoise === 0`). */
   function upscalerModelInUse(): string | null {
     if (generation.mode === "video" || !generation.upscaleEnabled) return null;
     if (generation.upscaleMethod !== "model" || !generation.upscaleModel) return null;
+    const localFacesArmed =
+      generation.novelaiSettings.face_detail.enabled &&
+      generation.novelaiSettings.face_detail.detailer_engine === "local";
+    const needsCkpt = localFacesArmed || generation.upscaleDenoise > 0.001;
     if (
       generation.isNovelAi &&
-      !(generation.novelaiSettings.local_post_process && generation.novelaiSettings.local_checkpoint)
+      !(
+        generation.novelaiSettings.local_post_process &&
+        (!needsCkpt || generation.novelaiSettings.local_checkpoint)
+      )
     ) {
       return null;
     }

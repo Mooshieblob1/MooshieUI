@@ -97,6 +97,7 @@ pub async fn run_face_pass(
 
     let mut base = decode_rgba(png.to_vec()).await?;
     crate::novelai::infill::scrub_stealth_alpha_if_opaque(&mut base);
+    let has_alpha = crate::novelai::alpha::has_real_transparency(&base);
     let (image_w, image_h) = (base.width(), base.height());
 
     // Strongest first, and each crop is taken from the running composite, so
@@ -152,7 +153,12 @@ pub async fn run_face_pass(
                 return Ok(None);
             }
             let crop = image::imageops::crop_imm(&base, plan.x, plan.y, plan.w, plan.h).to_image();
-            let sent = resize_rgba(crop, plan.req_w, plan.req_h).await?;
+            let crop_opaque = if has_alpha {
+                crate::novelai::alpha::bleed_rgb_into_transparent(&crop).0
+            } else {
+                crop
+            };
+            let sent = resize_rgba(crop_opaque, plan.req_w, plan.req_h).await?;
             let tags = run_wd_tagger(
                 state,
                 DynamicImage::ImageRgba8(sent),
@@ -184,7 +190,12 @@ pub async fn run_face_pass(
             break;
         }
         let crop = image::imageops::crop_imm(&base, plan.x, plan.y, plan.w, plan.h).to_image();
-        let sent = match resize_rgba(crop, plan.req_w, plan.req_h).await {
+        let crop_opaque = if has_alpha {
+            crate::novelai::alpha::bleed_rgb_into_transparent(&crop).0
+        } else {
+            crop
+        };
+        let sent = match resize_rgba(crop_opaque, plan.req_w, plan.req_h).await {
             Ok(img) => img,
             Err(err) => {
                 log::warn!("NovelAI {prompt_id}: face crop failed ({err})");

@@ -681,6 +681,9 @@ pub fn match_crop_color(
                 let a = mask.get(row_offset + x as usize).copied().unwrap_or(0.0);
                 if (0.05..=0.6).contains(&a) {
                     let bpx = base.get_pixel(plan.x + x, plan.y + y).0;
+                    if bpx[3] < 250 {
+                        continue;
+                    }
                     let ppx = patch.get_pixel(x, y).0;
                     for c in 0..3 {
                         samples_b[c].push(f64::from(bpx[c]));
@@ -702,6 +705,9 @@ pub fn match_crop_color(
             for x in 0..w {
                 if x < bx || x >= w - bx || y < by || y >= h - by {
                     let bpx = base.get_pixel(plan.x + x, plan.y + y).0;
+                    if bpx[3] < 250 {
+                        continue;
+                    }
                     let ppx = patch.get_pixel(x, y).0;
                     for c in 0..3 {
                         samples_b[c].push(f64::from(bpx[c]));

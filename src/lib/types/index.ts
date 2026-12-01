@@ -369,9 +369,19 @@ export interface NovelAiParams {
   local_sampler: string | null;
   local_scheduler: string | null;
   local_cfg: number | null;
+  /** Keep custom `local_sampler` / `local_scheduler` / `local_cfg` instead of syncing to model defaults. */
+  local_sampling_override: boolean;
+  /** Prompt source for local refine: `"scene"`, `"quality_only"`, or `"custom"`. */
+  local_prompt_mode: "scene" | "quality_only" | "custom";
   /** Prompt in ComfyUI weight syntax, for the local pass only. */
   local_positive_prompt: string | null;
   local_negative_prompt: string | null;
+  /** Extra LoRAs applied exclusively to the local refiner pass. */
+  local_loras: LoraPayloadEntry[];
+  /** Pass order when both local refine and NovelAI faces run. */
+  local_pass_order: "refine_then_faces" | "faces_then_refine";
+  /** Save the pre-face-detail image into the gallery before running the face pass. */
+  save_pre_face_detail: boolean;
   /** The NovelAI-mode face detailer panel's settings. */
   face_detail: NovelAiFaceDetail;
   /** Experimental multi-character Precise Reference isolation settings. */

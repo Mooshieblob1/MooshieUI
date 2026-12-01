@@ -12,6 +12,7 @@
   import { models } from "../../stores/models.svelte.js";
   import NovelAiReferences from "./NovelAiReferences.svelte";
   import InfoTip from "../ui/InfoTip.svelte";
+  import EditableValue from "../ui/EditableValue.svelte";
   import {
     NAI_EFFORT_HIGH,
     NAI_EFFORT_MEDIUM,
@@ -75,20 +76,46 @@
       quality_preset: choice === "light" ? NAI_QUALITY_LIGHT : NAI_QUALITY_STANDARD,
     });
   }
-  const postProcessArmed = $derived(
-    generation.upscaleEnabled ||
-      (nai.face_detail.enabled && nai.face_detail.detailer_engine === "local"),
+  const localFacesArmed = $derived(
+    nai.face_detail.enabled && nai.face_detail.detailer_engine === "local",
   );
+  const naiFacesArmed = $derived(
+    nai.face_detail.enabled && nai.face_detail.detailer_engine !== "local",
+  );
+  const postProcessArmed = $derived(generation.upscaleEnabled || localFacesArmed);
+  const localRefineNeedsCheckpoint = $derived(
+    !(
+      generation.upscaleEnabled &&
+      !localFacesArmed &&
+      (generation.upscaleMethod === "seedvr2" || generation.upscaleDenoise <= 0.001)
+    ),
+  );
+  const bothPassesArmed = $derived(generation.upscaleEnabled && naiFacesArmed);
 
-  /**
-   * The local pass loads the image through ComfyUI's `LoadImage`, whose IMAGE
-   * output is RGB, so it would flatten the alpha the user paid V5 for. The
-   * backend skips the pass rather than destroy the transparency; this says so
-   * before the Anlas is spent.
-   */
-  const transparencyActive = $derived(
-    nai.transparent_background && generation.supportsNovelAiTransparency,
-  );
+  function addLocalLora(name: string) {
+    if (!name) return;
+    if (nai.local_loras.some((l) => l.name === name)) return;
+    generation.updateNovelAiSettings({
+      local_loras: [
+        ...nai.local_loras,
+        { name, strength_model: 0.7, strength_clip: 0.7 },
+      ],
+    });
+  }
+
+  function updateLocalLoraStrength(index: number, strength: number) {
+    generation.updateNovelAiSettings({
+      local_loras: nai.local_loras.map((l, i) =>
+        i === index ? { ...l, strength_model: strength, strength_clip: strength } : l,
+      ),
+    });
+  }
+
+  function removeLocalLora(index: number) {
+    generation.updateNovelAiSettings({
+      local_loras: nai.local_loras.filter((_, i) => i !== index),
+    });
+  }
 
   /**
    * The local model picker spans two folders, so the option value carries the
@@ -293,69 +320,266 @@
     </label>
 
     {#if nai.local_post_process}
-      <label class="block text-[11px] text-neutral-500">
-        {locale.t("generation.novelai.local.checkpoint")}
-        <select
-          class="mt-1 w-full px-2 py-1 text-xs rounded-md bg-neutral-950 border border-neutral-800 text-neutral-200 focus:outline-none focus:border-indigo-600"
-          value={localModelValue}
-          onchange={(e) => pickLocalModel(e.currentTarget.value)}
-        >
-          <option value="">{locale.t("generation.novelai.local.checkpoint_none")}</option>
-          {#if models.checkpoints.length > 0}
-            <optgroup label={locale.t("generation.novelai.local.group_checkpoints")}>
-              {#each models.checkpoints as name (name)}
-                <option value={`checkpoints:${name}`}>{name}</option>
-              {/each}
-            </optgroup>
-          {/if}
-          {#if models.diffusionModels.length > 0}
-            <optgroup label={locale.t("generation.novelai.local.group_diffusion")}>
-              {#each models.diffusionModels as name (name)}
-                <option value={`diffusion_models:${name}`}>{name}</option>
-              {/each}
-            </optgroup>
-          {/if}
-        </select>
-      </label>
+      {#if !localRefineNeedsCheckpoint}
+        <p class="text-[11px] text-emerald-400/90">
+          {locale.t("generation.novelai.local.checkpoint_free_active")}
+        </p>
+      {/if}
 
-      {#if nai.local_checkpoint && nai.local_use_split_model}
-        {#if splitCompanionsMissing}
+      {#if localRefineNeedsCheckpoint}
+        <label class="block text-[11px] text-neutral-500">
+          {locale.t("generation.novelai.local.checkpoint")}
+          <select
+            class="mt-1 w-full px-2 py-1 text-xs rounded-md bg-neutral-950 border border-neutral-800 text-neutral-200 focus:outline-none focus:border-indigo-600"
+            value={localModelValue}
+            onchange={(e) => pickLocalModel(e.currentTarget.value)}
+          >
+            <option value="">{locale.t("generation.novelai.local.checkpoint_none")}</option>
+            {#if models.checkpoints.length > 0}
+              <optgroup label={locale.t("generation.novelai.local.group_checkpoints")}>
+                {#each models.checkpoints as name (name)}
+                  <option value={`checkpoints:${name}`}>{name}</option>
+                {/each}
+              </optgroup>
+            {/if}
+            {#if models.diffusionModels.length > 0}
+              <optgroup label={locale.t("generation.novelai.local.group_diffusion")}>
+                {#each models.diffusionModels as name (name)}
+                  <option value={`diffusion_models:${name}`}>{name}</option>
+                {/each}
+              </optgroup>
+            {/if}
+          </select>
+        </label>
+
+        {#if nai.local_checkpoint && nai.local_use_split_model}
+          {#if splitCompanionsMissing}
+            <p class="text-[11px] text-amber-400/90">
+              {locale.t("generation.novelai.local.split_missing")}
+            </p>
+          {:else}
+            <p class="text-[11px] text-neutral-500">
+              {locale.t("generation.novelai.local.auto_split", {
+                clip: nai.local_clip_model ?? "",
+                vae: nai.local_vae ?? "",
+              })}
+            </p>
+          {/if}
+        {/if}
+
+        {#if nai.local_checkpoint}
+          <label class="flex items-center gap-2 text-xs text-neutral-300">
+            <input
+              type="checkbox"
+              class="accent-indigo-500"
+              checked={nai.local_sampling_override}
+              onchange={(e) => {
+                const checked = e.currentTarget.checked;
+                generation.updateNovelAiSettings({ local_sampling_override: checked });
+                if (!checked) void generation.refreshNovelAiLocalSampling();
+              }}
+            />
+            {locale.t("generation.novelai.local.sampling_override")}
+            <InfoTip text={locale.t("generation.novelai.local.sampling_override_tip")} />
+          </label>
+
+          {#if nai.local_sampling_override}
+            <div class="grid grid-cols-3 gap-1.5 pl-2 border-l border-neutral-800">
+              <label class="block text-[10px] text-neutral-500">
+                {locale.t("generation.novelai.local.sampler_label")}
+                <select
+                  class="mt-0.5 w-full px-1.5 py-1 text-[11px] rounded bg-neutral-950 border border-neutral-800 text-neutral-200 focus:outline-none focus:border-indigo-600"
+                  value={nai.local_sampler ?? ""}
+                  onchange={(e) =>
+                    generation.updateNovelAiSettings({ local_sampler: e.currentTarget.value || null })}
+                >
+                  {#each models.samplers as s (s)}
+                    <option value={s}>{s}</option>
+                  {/each}
+                  {#if nai.local_sampler && !models.samplers.includes(nai.local_sampler)}
+                    <option value={nai.local_sampler}>{nai.local_sampler}</option>
+                  {/if}
+                </select>
+              </label>
+              <label class="block text-[10px] text-neutral-500">
+                {locale.t("generation.novelai.local.scheduler_label")}
+                <select
+                  class="mt-0.5 w-full px-1.5 py-1 text-[11px] rounded bg-neutral-950 border border-neutral-800 text-neutral-200 focus:outline-none focus:border-indigo-600"
+                  value={nai.local_scheduler ?? ""}
+                  onchange={(e) =>
+                    generation.updateNovelAiSettings({ local_scheduler: e.currentTarget.value || null })}
+                >
+                  {#each models.schedulers as sc (sc)}
+                    <option value={sc}>{sc}</option>
+                  {/each}
+                  {#if nai.local_scheduler && !models.schedulers.includes(nai.local_scheduler)}
+                    <option value={nai.local_scheduler}>{nai.local_scheduler}</option>
+                  {/if}
+                </select>
+              </label>
+              <div class="text-[10px] text-neutral-500 flex flex-col justify-between">
+                <span>{locale.t("generation.novelai.local.cfg_label")}</span>
+                <EditableValue
+                  value={nai.local_cfg ?? 5.0}
+                  min={0.5}
+                  max={30}
+                  step={0.5}
+                  decimals={1}
+                  onchange={(v) => generation.updateNovelAiSettings({ local_cfg: v })}
+                />
+              </div>
+            </div>
+          {:else if nai.local_sampler}
+            <p class="text-[11px] text-neutral-500">
+              {locale.t("generation.novelai.local.sampling", {
+                sampler: nai.local_sampler,
+                scheduler: nai.local_scheduler ?? "",
+                cfg: (nai.local_cfg ?? 0).toFixed(1),
+              })}
+            </p>
+          {/if}
+
+          <div class="text-[11px] text-neutral-500">
+            <span class="flex items-center gap-1.5">
+              {locale.t("generation.novelai.local.prompt_mode")}
+              <InfoTip text={locale.t("generation.novelai.local.prompt_mode_tip")} />
+            </span>
+            <select
+              class="mt-1 w-full px-2 py-1 text-xs rounded-md bg-neutral-950 border border-neutral-800 text-neutral-200 focus:outline-none focus:border-indigo-600"
+              value={nai.local_prompt_mode}
+              onchange={(e) =>
+                generation.updateNovelAiSettings({
+                  local_prompt_mode: e.currentTarget.value as "scene" | "quality_only" | "custom",
+                })}
+            >
+              <option value="scene">{locale.t("generation.novelai.local.prompt_mode_scene")}</option>
+              <option value="quality_only">{locale.t("generation.novelai.local.prompt_mode_quality_only")}</option>
+              <option value="custom">{locale.t("generation.novelai.local.prompt_mode_custom")}</option>
+            </select>
+          </div>
+
+          {#if nai.local_prompt_mode === "custom"}
+            <div class="space-y-1.5 pl-2 border-l border-neutral-800">
+              <textarea
+                rows="2"
+                class="w-full px-2 py-1 text-xs rounded-md bg-neutral-950 border border-neutral-800 text-neutral-200 placeholder-neutral-600 focus:outline-none focus:border-indigo-600 resize-y"
+                placeholder={locale.t("generation.novelai.local.custom_positive_placeholder")}
+                value={nai.local_positive_prompt ?? ""}
+                oninput={(e) =>
+                  generation.updateNovelAiSettings({
+                    local_positive_prompt: e.currentTarget.value,
+                  })}
+              ></textarea>
+              <textarea
+                rows="2"
+                class="w-full px-2 py-1 text-xs rounded-md bg-neutral-950 border border-neutral-800 text-neutral-200 placeholder-neutral-600 focus:outline-none focus:border-indigo-600 resize-y"
+                placeholder={locale.t("generation.novelai.local.custom_negative_placeholder")}
+                value={nai.local_negative_prompt ?? ""}
+                oninput={(e) =>
+                  generation.updateNovelAiSettings({
+                    local_negative_prompt: e.currentTarget.value,
+                  })}
+              ></textarea>
+            </div>
+          {/if}
+
+          {#if models.loras.length > 0 || nai.local_loras.length > 0}
+            <div class="text-[11px] text-neutral-500 space-y-1">
+              <span class="flex items-center gap-1.5">
+                {locale.t("generation.novelai.local.loras")}
+                <InfoTip text={locale.t("generation.novelai.local.loras_tip")} />
+              </span>
+              {#each nai.local_loras as lora, idx (lora.name)}
+                <div class="flex items-center gap-1.5 bg-neutral-950 border border-neutral-800 rounded px-2 py-1">
+                  <span class="min-w-0 flex-1 truncate text-[11px] text-neutral-200" title={lora.name}>
+                    {lora.name}
+                  </span>
+                  <EditableValue
+                    value={lora.strength_model}
+                    min={-2}
+                    max={5}
+                    step={0.05}
+                    decimals={2}
+                    onchange={(v) => updateLocalLoraStrength(idx, v)}
+                  />
+                  <button
+                    type="button"
+                    class="text-neutral-500 hover:text-red-400 text-xs px-1"
+                    aria-label={locale.t("common.remove")}
+                    onclick={() => removeLocalLora(idx)}
+                  >
+                    &times;
+                  </button>
+                </div>
+              {/each}
+              {#if models.loras.length > 0}
+                <select
+                  class="w-full px-2 py-1 text-xs rounded-md bg-neutral-950 border border-neutral-800 text-neutral-300 focus:outline-none focus:border-indigo-600"
+                  value=""
+                  onchange={(e) => {
+                    const picked = e.currentTarget.value;
+                    e.currentTarget.value = "";
+                    addLocalLora(picked);
+                  }}
+                >
+                  <option value="">{locale.t("generation.novelai.local.add_lora")}</option>
+                  {#each models.loras as name (name)}
+                    {#if !nai.local_loras.some((l) => l.name === name)}
+                      <option value={name}>{name}</option>
+                    {/if}
+                  {/each}
+                </select>
+              {/if}
+            </div>
+          {/if}
+        {/if}
+
+        {#if !nai.local_checkpoint}
           <p class="text-[11px] text-amber-400/90">
-            {locale.t("generation.novelai.local.split_missing")}
-          </p>
-        {:else}
-          <p class="text-[11px] text-neutral-500">
-            {locale.t("generation.novelai.local.auto_split", {
-              clip: nai.local_clip_model ?? "",
-              vae: nai.local_vae ?? "",
-            })}
+            {locale.t("generation.novelai.local.checkpoint_required")}
           </p>
         {/if}
       {/if}
 
-      {#if nai.local_checkpoint && nai.local_sampler}
-        <p class="text-[11px] text-neutral-500">
-          {locale.t("generation.novelai.local.sampling", {
-            sampler: nai.local_sampler,
-            scheduler: nai.local_scheduler ?? "",
-            cfg: (nai.local_cfg ?? 0).toFixed(1),
-          })}
-        </p>
-      {/if}
-
-      {#if !nai.local_checkpoint}
-        <p class="text-[11px] text-amber-400/90">
-          {locale.t("generation.novelai.local.checkpoint_required")}
-        </p>
-      {:else if !postProcessArmed}
+      {#if !postProcessArmed}
         <p class="text-[11px] text-amber-400/90">
           {locale.t("generation.novelai.local.nothing_to_do")}
         </p>
-      {:else if transparencyActive}
-        <p class="text-[11px] text-amber-400/90">
-          {locale.t("generation.novelai.local.transparency_conflict")}
-        </p>
       {/if}
+
+      {#if bothPassesArmed}
+        <div class="text-[11px] text-neutral-500">
+          <span class="flex items-center gap-1.5">
+            {locale.t("generation.novelai.local.pass_order")}
+            <InfoTip text={locale.t("generation.novelai.local.pass_order_tip")} />
+          </span>
+          <select
+            class="mt-1 w-full px-2 py-1 text-xs rounded-md bg-neutral-950 border border-neutral-800 text-neutral-200 focus:outline-none focus:border-indigo-600"
+            value={nai.local_pass_order}
+            onchange={(e) =>
+              generation.updateNovelAiSettings({
+                local_pass_order: e.currentTarget.value as "refine_then_faces" | "faces_then_refine",
+              })}
+          >
+            <option value="refine_then_faces">{locale.t("generation.novelai.local.order_refine_then_faces")}</option>
+            <option value="faces_then_refine">{locale.t("generation.novelai.local.order_faces_then_refine")}</option>
+          </select>
+        </div>
+      {/if}
+    {/if}
+
+    {#if nai.face_detail.enabled}
+      <label class="flex items-center gap-2 text-xs text-neutral-300">
+        <input
+          type="checkbox"
+          class="accent-indigo-500"
+          checked={nai.save_pre_face_detail}
+          onchange={(e) =>
+            generation.updateNovelAiSettings({ save_pre_face_detail: e.currentTarget.checked })}
+        />
+        {locale.t("generation.novelai.local.save_pre_face_detail")}
+        <InfoTip text={locale.t("generation.novelai.local.save_pre_face_detail_tip")} />
+      </label>
     {/if}
   </div>
 </div>

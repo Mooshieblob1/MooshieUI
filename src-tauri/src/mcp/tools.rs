@@ -410,14 +410,15 @@ pub fn definitions() -> Value {
         json!({
             "name": "upscale_image",
             "title": "Upscale image",
-            "description": "Upscale a gallery image (or a base64 image) and refine it with a local model, the way MooshieUI's Refine does. Uses the setup of the model that made the image when it has one, else the given or most recent local setup, and the image's own prompt to guide the refine.",
+            "description": "Upscale a gallery image (or a base64 image) and refine it with a local model, SeedVR2 restoration, or pure pixel upscale (`denoise: 0`). Uses the setup of the model that made the image when it has one, else the given or most recent local setup, and the image's own prompt to guide the refine.",
             "inputSchema": {
                 "type": "object",
                 "required": ["image"],
                 "properties": {
                     "image": { "type": "string", "description": "Gallery filename, or base64 / data URL." },
                     "scale": { "type": "number", "minimum": 1, "maximum": 4, "description": "Default 2." },
-                    "denoise": { "type": "number", "minimum": 0.05, "maximum": 1, "description": "Refine strength. Default: the setup's upscale denoise." },
+                    "denoise": { "type": "number", "minimum": 0, "maximum": 1, "description": "Refine strength (0 for pure pixel upscale). Default: the setup's upscale denoise." },
+                    "method": { "type": "string", "enum": ["model", "algorithmic", "seedvr2"], "description": "Upscale method. Default: the setup's method (or model when upscale_model is given)." },
                     "upscale_model": { "type": "string", "description": "Upscale model file (list_models category upscale_models). Default: the setup's." },
                     "model": { "type": "string", "description": "Local model setup to refine with." },
                     "prompt": { "type": "string", "description": "Replaces the image's own prompt for the refine pass." },
@@ -771,10 +772,11 @@ async fn run_job(
 }
 
 /// `denoise` from the arguments, checked.
-fn arg_denoise(args: &Value, default: f64) -> Result<f64, String> {
+fn arg_denoise(args: &Value, default: f64, allow_zero: bool) -> Result<f64, String> {
+    let min = if allow_zero { 0.0 } else { 0.05 };
     let d = args["denoise"].as_f64().unwrap_or(default);
-    if !(0.05..=1.0).contains(&d) {
-        return Err("denoise must be between 0.05 and 1".into());
+    if !(min..=1.0).contains(&d) {
+        return Err(format!("denoise must be between {min} and 1"));
     }
     Ok(d)
 }
@@ -823,7 +825,7 @@ async fn apply_source_image(
     if has_outpaint && nai {
         return Err("Outpainting over MCP supports local models only.".into());
     }
-    let denoise = arg_denoise(args, if has_outpaint { 1.0 } else { 0.6 })?;
+    let denoise = arg_denoise(args, if has_outpaint { 1.0 } else { 0.6 }, false)?;
     if nai {
         setups::check_novelai_free_window(params)?;
         let data = inputs::base64_png_at(&src, params.width, params.height).await?;
@@ -947,20 +949,6 @@ async fn upscale_image(
     let spec = arg_str(args, "image").ok_or("image is required")?;
     let src = inputs::load(spec).await?;
     let all = setups::list();
-    // The model that made the image, when it has a local setup; else the
-    // one asked for, else the most recent local one.
-    let local: Vec<setups::Setup> = all
-        .iter()
-        .filter(|s| !setups::is_novelai(&s.params))
-        .cloned()
-        .collect();
-    let made_with = src.metadata.get("model").map(String::as_str);
-    let setup = match arg_str(args, "model") {
-        Some(m) => setups::find(&local, Some(m), setups::Purpose::Generate)?,
-        None => made_with
-            .and_then(|m| setups::find(&local, Some(m), setups::Purpose::Generate).ok())
-            .map_or_else(|| setups::find(&local, None, setups::Purpose::Generate), Ok)?,
-    };
     let scale = args["scale"].as_f64().unwrap_or(2.0);
     if !(1.0..=4.0).contains(&scale) {
         return Err("scale must be between 1 and 4".into());
@@ -969,18 +957,60 @@ async fn upscale_image(
     if (f64::from(w.max(h)) * scale) > 8192.0 {
         return Err(format!("{w}x{h} at {scale}x is over 8192 px on a side."));
     }
-    let mut params = setup.params.clone();
+    let method_arg = arg_str(args, "method");
+    if let Some(m) = method_arg {
+        if !matches!(m, "model" | "algorithmic" | "seedvr2") {
+            return Err("method must be model, algorithmic or seedvr2".into());
+        }
+    }
+    let denoise_zero = args["denoise"].as_f64().is_some_and(|d| d <= 0.001);
+    let checkpoint_free_args =
+        method_arg == Some("seedvr2") || (denoise_zero && arg_str(args, "model").is_none());
+
+    let local: Vec<setups::Setup> = all
+        .iter()
+        .filter(|s| !setups::is_novelai(&s.params))
+        .cloned()
+        .collect();
+    let made_with = src.metadata.get("model").map(String::as_str);
+    let base_params = match arg_str(args, "model") {
+        Some(m) => setups::find(&local, Some(m), setups::Purpose::Generate)?.params,
+        None => match made_with
+            .and_then(|m| setups::find(&local, Some(m), setups::Purpose::Generate).ok())
+            .or_else(|| setups::find(&local, None, setups::Purpose::Generate).ok())
+        {
+            Some(s) => s.params,
+            None if checkpoint_free_args => GenerationParams {
+                upscale_method: method_arg.unwrap_or("algorithmic").to_string(),
+                upscale_denoise: args["denoise"].as_f64().unwrap_or(0.0),
+                ..Default::default()
+            },
+            None => setups::find(&local, None, setups::Purpose::Generate)?.params,
+        },
+    };
+    let mut params = base_params;
     params.mode = "img2img".into();
     params.refine_only = true;
     params.upscale_enabled = true;
     params.upscale_scale = scale;
     params.denoise = 1.0;
     if !args["denoise"].is_null() {
-        params.upscale_denoise = arg_denoise(args, params.upscale_denoise)?;
+        params.upscale_denoise = arg_denoise(args, params.upscale_denoise, true)?;
     }
-    if let Some(m) = arg_str(args, "upscale_model") {
+    if let Some(m) = method_arg {
+        params.upscale_method = m.to_string();
+    } else if let Some(m) = arg_str(args, "upscale_model") {
         params.upscale_method = "model".into();
         params.upscale_model = Some(m.to_string());
+    }
+    if arg_str(args, "upscale_model").is_some() && method_arg.is_none() {
+        params.upscale_model = arg_str(args, "upscale_model").map(str::to_string);
+    } else if let Some(m) = arg_str(args, "upscale_model") {
+        params.upscale_model = Some(m.to_string());
+    }
+    if params.upscale_method == "seedvr2" || params.upscale_denoise <= 0.001 {
+        params.facefix_enabled = false;
+        params.detail_segments.clear();
     }
     params.width = w;
     params.height = h;

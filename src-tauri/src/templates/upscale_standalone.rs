@@ -25,16 +25,30 @@ use serde_json::Value;
 
 use crate::comfyui::types::GenerationParams;
 
+/// True when the local post-process needs a local checkpoint/diffusion model to
+/// sample with. SeedVR2 and pure pixel upscale (`denoise <= 0.001`) without the
+/// local face detailer load no base checkpoint at all.
+pub fn needs_local_checkpoint(params: &GenerationParams) -> bool {
+    let Some(nai) = params.novelai.as_ref() else {
+        return true;
+    };
+    !(params.upscale_enabled
+        && !nai.face_detail.uses_local_engine()
+        && (params.upscale_method == "seedvr2" || super::upscale::is_pure_pixel_upscale(params)))
+}
+
 /// Is a local pass possible at all, whether or not one was asked for?
 ///
-/// The local checkpoint is the hard requirement: `params.checkpoint` names a
-/// NovelAI model here, and ComfyUI has no such file. Without one there is
-/// nothing to sample with, so the NovelAI image is delivered untouched.
+/// Usually requires `local_checkpoint` because ComfyUI cannot load NovelAI
+/// model names. Checkpoint-free paths (SeedVR2 or pure pixel upscale without
+/// local face detailing) can run even with `local_checkpoint == None`.
 pub fn can_run(params: &GenerationParams) -> bool {
     params.novelai.as_ref().is_some_and(|nai| {
-        nai.local_checkpoint
-            .as_deref()
-            .is_some_and(|c| !c.trim().is_empty())
+        !needs_local_checkpoint(params)
+            || nai
+                .local_checkpoint
+                .as_deref()
+                .is_some_and(|c| !c.trim().is_empty())
     })
 }
 
@@ -84,54 +98,72 @@ pub fn build_params(params: &GenerationParams, input_filename: &str) -> Option<G
     out.mask_image = None;
     out.grow_mask_by = None;
 
-    // Local model identity. `model_architecture` and `is_vpred_model` describe
-    // the *sampling* model, so they have to follow the checkpoint swap or the
-    // injections would be applied on the strength of the NovelAI model's
-    // metadata.
-    out.checkpoint = nai.local_checkpoint.clone()?;
-    out.model_architecture = nai.local_architecture.clone().unwrap_or_default();
-    out.is_vpred_model = nai.local_is_vpred;
-    // The same family test the frontend and the regional path use. NAG, APG
-    // and the v-pred patch are SDXL UNet patchers, so an Anima refiner must
-    // not count.
-    out.is_sdxl_like = super::is_sdxl_like_family(&out.model_architecture);
-    // Loader mode follows the file the user picked. A split-file model (Anima,
-    // Flux, Chroma, ...) has no text encoder or VAE baked in, so it needs
-    // UNETLoader + CLIPLoader + VAELoader; the frontend resolves the companion
-    // files when the model is chosen.
-    out.use_split_model = nai.local_use_split_model;
-    if out.use_split_model {
-        out.diffusion_model = Some(out.checkpoint.clone());
-        out.clip_model = nai.local_clip_model.clone();
-        // A registered family's loader type is the family's, so a type saved
-        // before it was registered (Flux.1 used "chroma") cannot go stale.
-        out.clip_type = crate::architectures::text_encoder(&out.model_architecture)
-            .map(|encoder| encoder.clip_type.to_string())
-            .or_else(|| nai.local_clip_type.clone());
-        out.architecture_files = nai.local_architecture_files.clone();
+    let needs_ckpt = needs_local_checkpoint(params);
+    if needs_ckpt {
+        // Local model identity. `model_architecture` and `is_vpred_model` describe
+        // the *sampling* model, so they have to follow the checkpoint swap or the
+        // injections would be applied on the strength of the NovelAI model's
+        // metadata.
+        out.checkpoint = nai.local_checkpoint.clone()?;
+        out.model_architecture = nai.local_architecture.clone().unwrap_or_default();
+        out.is_vpred_model = nai.local_is_vpred;
+        // The same family test the frontend and the regional path use. NAG, APG
+        // and the v-pred patch are SDXL UNet patchers, so an Anima refiner must
+        // not count.
+        out.is_sdxl_like = super::is_sdxl_like_family(&out.model_architecture);
+        // Loader mode follows the file the user picked. A split-file model (Anima,
+        // Flux, Chroma, ...) has no text encoder or VAE baked in, so it needs
+        // UNETLoader + CLIPLoader + VAELoader; the frontend resolves the companion
+        // files when the model is chosen.
+        out.use_split_model = nai.local_use_split_model;
+        if out.use_split_model {
+            out.diffusion_model = Some(out.checkpoint.clone());
+            out.clip_model = nai.local_clip_model.clone();
+            // A registered family's loader type is the family's, so a type saved
+            // before it was registered (Flux.1 used "chroma") cannot go stale.
+            out.clip_type = crate::architectures::text_encoder(&out.model_architecture)
+                .map(|encoder| encoder.clip_type.to_string())
+                .or_else(|| nai.local_clip_type.clone());
+            out.architecture_files = nai.local_architecture_files.clone();
+        } else {
+            out.diffusion_model = None;
+            out.clip_model = None;
+            out.clip_type = None;
+            out.architecture_files.clear();
+        }
+        out.vae = nai.local_vae.clone().filter(|v| !v.trim().is_empty());
+        // Misplaced file: a split-file model sitting in checkpoints/, or a full
+        // checkpoint sitting in diffusion_models/. ComfyUI's stock loaders validate
+        // the name against their own folder listing, so those load by absolute path
+        // instead. `resolved_model_path` is filled in by the caller, which has the
+        // config the lookup needs.
+        let category = nai
+            .local_model_category
+            .as_deref()
+            .map(str::trim)
+            .filter(|c| !c.is_empty());
+        out.model_source_category = match category {
+            Some("checkpoints") if out.use_split_model => Some("checkpoints".to_string()),
+            Some("diffusion_models") if !out.use_split_model => {
+                Some("diffusion_models".to_string())
+            }
+            _ => None,
+        };
+        out.resolved_model_path = None;
     } else {
+        out.checkpoint = String::new();
+        out.model_architecture = String::new();
+        out.is_vpred_model = false;
+        out.is_sdxl_like = false;
+        out.use_split_model = false;
         out.diffusion_model = None;
         out.clip_model = None;
         out.clip_type = None;
         out.architecture_files.clear();
+        out.vae = None;
+        out.model_source_category = None;
+        out.resolved_model_path = None;
     }
-    out.vae = nai.local_vae.clone().filter(|v| !v.trim().is_empty());
-    // Misplaced file: a split-file model sitting in checkpoints/, or a full
-    // checkpoint sitting in diffusion_models/. ComfyUI's stock loaders validate
-    // the name against their own folder listing, so those load by absolute path
-    // instead. `resolved_model_path` is filled in by the caller, which has the
-    // config the lookup needs.
-    let category = nai
-        .local_model_category
-        .as_deref()
-        .map(str::trim)
-        .filter(|c| !c.is_empty());
-    out.model_source_category = match category {
-        Some("checkpoints") if out.use_split_model => Some("checkpoints".to_string()),
-        Some("diffusion_models") if !out.use_split_model => Some("diffusion_models".to_string()),
-        _ => None,
-    };
-    out.resolved_model_path = None;
 
     // Sampler and guidance follow the local model, because nothing in the UI
     // sets them in NovelAI mode: the sampler panel is hidden, so these are
@@ -159,11 +191,17 @@ pub fn build_params(params: &GenerationParams, input_filename: &str) -> Option<G
         out.cfg = cfg;
     }
 
-    // LoRAs, ControlNet, style transfer, hidden local sampler/canvas toggles and
-    // `<segment:...>` refinement all belong to whatever mode set them before.
-    // Carrying them unseen into a NovelAI refiner pass would silently distort or
-    // break the refinement.
-    out.loras = Vec::new();
+    // NovelAI LoRAs do not exist locally, while `local_loras` are explicitly
+    // chosen for the local refiner checkpoint.
+    out.loras = if needs_ckpt {
+        nai.local_loras
+            .iter()
+            .filter(|l| !l.name.trim().is_empty())
+            .cloned()
+            .collect()
+    } else {
+        Vec::new()
+    };
     out.controlnet = None;
     out.style_transfer_enabled = false;
     // The Style Reference panel is hidden in NovelAI mode, so a reference left
@@ -192,18 +230,29 @@ pub fn build_params(params: &GenerationParams, input_filename: &str) -> Option<G
 
     // A NovelAI request carries its prompt as the user wrote it, NovelAI weight
     // syntax included, and `CLIPTextEncode` would take `1.2::tag::` and `{tag}`
-    // literally. Translated here, for this pass only, into the ComfyUI syntax
-    // a local generation would have been sent with.
-    out.positive_prompt = crate::novelai::prompt_syntax::from_novelai(&out.positive_prompt);
-    out.negative_prompt = crate::novelai::prompt_syntax::from_novelai(&out.negative_prompt);
-
-    // Optional overrides, already in ComfyUI syntax, for a caller that wants
-    // the local pass to run on different text.
-    if let Some(pos) = nai.local_positive_prompt.clone() {
-        out.positive_prompt = pos;
-    }
-    if let Some(neg) = nai.local_negative_prompt.clone() {
-        out.negative_prompt = neg;
+    // literally. Translated here into ComfyUI syntax, then adjusted for the
+    // selected `local_prompt_mode` (`"scene"`, `"quality_only"`, `"custom"`).
+    let translated_pos = crate::novelai::prompt_syntax::from_novelai(&out.positive_prompt);
+    let translated_neg = crate::novelai::prompt_syntax::from_novelai(&out.negative_prompt);
+    match nai.local_prompt_mode.trim().to_ascii_lowercase().as_str() {
+        "quality_only" => {
+            out.positive_prompt = out.upscale_positive_prompt.clone().unwrap_or_default();
+            out.negative_prompt = out.upscale_negative_prompt.clone().unwrap_or_default();
+        }
+        "custom" => {
+            out.positive_prompt = nai.local_positive_prompt.clone().unwrap_or_default();
+            out.negative_prompt = nai.local_negative_prompt.clone().unwrap_or_default();
+        }
+        _ => {
+            out.positive_prompt = translated_pos;
+            out.negative_prompt = translated_neg;
+            if let Some(pos) = nai.local_positive_prompt.clone() {
+                out.positive_prompt = pos;
+            }
+            if let Some(neg) = nai.local_negative_prompt.clone() {
+                out.negative_prompt = neg;
+            }
+        }
     }
 
     // Faces come from the NovelAI face-detail panel, never from FaceFix. In
@@ -917,5 +966,65 @@ mod tests {
         assert!(out.guide_image.is_none());
         assert!(out.pause_at_step.is_none());
         assert!(out.resume_stages.is_empty());
+    }
+
+    #[test]
+    fn seedvr2_and_zero_denoise_run_without_local_checkpoint() {
+        let mut seedvr2_p = with_nai(local_nai());
+        seedvr2_p.novelai.as_mut().unwrap().local_checkpoint = None;
+        seedvr2_p.upscale_method = "seedvr2".into();
+        assert!(can_run(&seedvr2_p));
+        let seedvr2_out = build_params(&seedvr2_p, "nai.png").expect("seedvr2 derived");
+        assert!(crate::templates::is_checkpoint_free_refine(&seedvr2_out));
+        crate::templates::validate_generation_params(&seedvr2_out).expect("seedvr2 validates");
+        let wf = crate::templates::build_workflow(&seedvr2_out, 42, false);
+        assert!(
+            !wf.as_object()
+                .unwrap()
+                .values()
+                .any(|n| n["class_type"] == "CheckpointLoaderSimple"),
+            "seedvr2 should not load a checkpoint"
+        );
+
+        let mut pure_p = with_nai(local_nai());
+        pure_p.novelai.as_mut().unwrap().local_checkpoint = None;
+        pure_p.upscale_method = "model".into();
+        pure_p.upscale_model = Some("4x-UltraSharp.pth".into());
+        pure_p.upscale_denoise = 0.0;
+        assert!(can_run(&pure_p));
+        let pure_out = build_params(&pure_p, "nai.png").expect("pure pixel derived");
+        assert!(crate::templates::is_checkpoint_free_refine(&pure_out));
+        crate::templates::validate_generation_params(&pure_out).expect("pure pixel validates");
+        let pure_wf = crate::templates::build_workflow(&pure_out, 42, false);
+        let pure_nodes: Vec<_> = pure_wf.as_object().unwrap().values().collect();
+        assert!(pure_nodes
+            .iter()
+            .any(|n| n["class_type"] == "ImageUpscaleWithModel"));
+        assert!(!pure_nodes.iter().any(|n| n["class_type"] == "KSampler"));
+    }
+
+    #[test]
+    fn local_prompt_mode_and_local_loras_are_honored() {
+        let mut p = with_nai(local_nai());
+        p.upscale_positive_prompt = Some("masterpiece, highres".into());
+        p.upscale_negative_prompt = Some("worst quality".into());
+        p.novelai.as_mut().unwrap().local_prompt_mode = "quality_only".into();
+        p.novelai.as_mut().unwrap().local_loras = vec![crate::comfyui::types::LoraParam {
+            name: "detail_tweaker.safetensors".into(),
+            strength_model: 0.65,
+            strength_clip: 0.65,
+        }];
+        let q_out = build_params(&p, "nai.png").expect("quality_only derived");
+        assert_eq!(q_out.positive_prompt, "masterpiece, highres");
+        assert_eq!(q_out.negative_prompt, "worst quality");
+        assert_eq!(q_out.loras.len(), 1);
+        assert_eq!(q_out.loras[0].name, "detail_tweaker.safetensors");
+
+        p.novelai.as_mut().unwrap().local_prompt_mode = "custom".into();
+        p.novelai.as_mut().unwrap().local_positive_prompt = Some("sharp focus".into());
+        p.novelai.as_mut().unwrap().local_negative_prompt = Some("blur".into());
+        let c_out = build_params(&p, "nai.png").expect("custom derived");
+        assert_eq!(c_out.positive_prompt, "sharp focus");
+        assert_eq!(c_out.negative_prompt, "blur");
     }
 }
