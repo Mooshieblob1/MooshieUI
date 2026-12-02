@@ -46,7 +46,14 @@
   import LayerPanel from "../canvas/layers/LayerPanel.svelte";
   import { canvas } from "../../stores/canvas.svelte.js";
   import { uploadImage, uploadImageBytes, getOutputImage, readClipboardImageSafe } from "../../utils/api.js";
-  import { addOutputImageAsPreciseReference, uploadOutputImageForGenerationInput } from "../../utils/galleryActions.js";
+  import {
+    addOutputImageAsPreciseReference,
+    loadOutputImageForGenerationInput,
+    sendImageToTab,
+    uploadOutputImageForGenerationInput,
+  } from "../../utils/galleryActions.js";
+  import { formatTabTargetLabel, listOtherTabTargets } from "../../utils/sendToTab.js";
+  import { generationTabs } from "../../stores/generationTabs.svelte.js";
   import {
     MAX_INPUT_PIXELS_INPAINT,
     normalizeGenerationInputBytes,
@@ -120,6 +127,7 @@
 
   let canvasEditorRef: CanvasEditor | undefined = $state();
   let imagePreviewUrl = $state<string | null>(null);
+  const resolvedImagePreviewUrl = $derived(canvas.referenceImageUrl ?? imagePreviewUrl);
   let maskPreviewUrl = $state<string | null>(null);
   let uploading = $state(false);
   let imageAspect = $state<{ w: number; h: number } | null>(null);
@@ -533,6 +541,18 @@
     return () => window.removeEventListener("mooshie:open-precise-references", handler);
   });
 
+  $effect(() => {
+    const handler = (e: Event) => {
+      const detail = (e as CustomEvent<{ width?: number; height?: number }>).detail;
+      if (detail?.width && detail?.height) {
+        imageAspect = { w: detail.width, h: detail.height };
+      }
+      void revealImageInputSection();
+    };
+    window.addEventListener("mooshie:reveal-image-input", handler);
+    return () => window.removeEventListener("mooshie:reveal-image-input", handler);
+  });
+
   let collapseSaveTimer: ReturnType<typeof setTimeout> | null = null;
   $effect(() => {
     const state: Record<string, boolean> = {
@@ -833,9 +853,14 @@
 
   async function refineImage(image: OutputImage) {
     try {
-      generation.inputImage = await uploadOutputImageForGenerationInput(image, "img2img_input.png", generation.isNovelAi);
+      const source = await loadOutputImageForGenerationInput(image, "img2img_input.png");
+      const normalized = await normalizeGenerationInputBytes(source.bytes, source.filename);
+      resetStagedInputForManualReplacement();
+      const response = await uploadImageBytes(normalized.bytes, normalized.filename, generation.isNovelAi);
+      generation.inputImage = response.name;
       generation.mode = "img2img";
       generation.upscaleEnabled = false;
+      applyNormalizedImagePreview(normalized);
       gallery.showToast(locale.t('gallery.toast.loaded_img2img'), "success");
       await revealImageInputSection();
     } catch (e) {
@@ -939,12 +964,26 @@
   const sessionCtxMenuItems = $derived.by((): ContextMenuItem[] => {
     const image = ctxMenuImage;
     if (!image) return [];
+    const otherTabs = listOtherTabTargets(generationTabs.stripTabs, generationTabs.activeId, (tab) =>
+      generationTabs.label(tab),
+    );
+    const sendToTabChildren: ContextMenuItem[] = otherTabs.map((target) => ({
+      label: formatTabTargetLabel(target, locale.t("generation.tabs.empty_prompt")),
+      hint: locale.t(`generation.mode.${target.mode}`),
+      action: () => void sendImageToTab({ kind: "output", image }, target.id),
+    }));
     return [
       { label: locale.t('generation.ctx.get_tags'), action: () => interrogateSessionImage(image) },
       { label: "", action: () => {}, separator: true },
+      ...(!isVideoImage(image)
+        ? [{ label: locale.t('gallery.send_to_img2img'), action: () => refineImage(image) }]
+        : []),
       { label: locale.t('generation.ctx.upscale'), action: () => upscaleImage(image) },
       { label: locale.t('generation.ctx.inpaint'), action: () => inpaintImage(image) },
       { label: locale.t('generation.ctx.outpaint'), action: () => outpaintImage(image) },
+      ...(!isVideoImage(image) && sendToTabChildren.length > 0
+        ? [{ label: locale.t('generation.tabs.send_to_tab'), children: sendToTabChildren }]
+        : []),
       // NovelAI only, and only with a key: the entry is hidden rather than
       // disabled, because there is nothing the user can do about it from here.
       ...(directorToolsAvailable()
@@ -2022,7 +2061,7 @@
 
           <div class="{canvas.currentPreparedInputImage ? 'opacity-50 pointer-events-none' : ''}">
             <p class="text-xs text-neutral-400 mb-1">{locale.t('generation.image.input')}</p>
-            {#if imagePreviewUrl}
+            {#if resolvedImagePreviewUrl}
               <!-- svelte-ignore a11y_no_static_element_interactions -->
               <div
                 class="relative group"
@@ -2032,7 +2071,7 @@
                 ondrop={handleImageDrop}
               >
                 <img
-                  src={imagePreviewUrl}
+                  src={resolvedImagePreviewUrl}
                   alt={locale.t('generation.image.input')}
                   class="w-full rounded-lg border border-neutral-700 object-contain max-h-40"
                 />
@@ -2120,7 +2159,7 @@
           {/if}
 
           {#if generation.mode === "outpainting"}
-            <OutpaintControls {imagePreviewUrl} {imageAspect} />
+            <OutpaintControls imagePreviewUrl={resolvedImagePreviewUrl} {imageAspect} />
           {/if}
 
           {#if generation.mode === "inpainting"}
@@ -2232,7 +2271,7 @@
               class="px-2 py-1 text-[10px] rounded border transition-colors {canvas.inpaintDrawMode === 'mask'
                 ? 'border-indigo-500 text-indigo-300 bg-indigo-500/10'
                 : 'border-neutral-700 text-neutral-400 hover:border-neutral-500 hover:text-neutral-200'}"
-              title={locale.t('generation.inpaint.inpaint_mask')}
+              title={locale.t('canvas.inpaint_mask_mode')}
             >
               {locale.t('generation.inpaint.inpaint_mask')}
             </button>
@@ -2241,7 +2280,7 @@
               class="px-2 py-1 text-[10px] rounded border transition-colors {canvas.inpaintDrawMode === 'regular'
                 ? 'border-indigo-500 text-indigo-300 bg-indigo-500/10'
                 : 'border-neutral-700 text-neutral-400 hover:border-neutral-500 hover:text-neutral-200'}"
-              title={locale.t('generation.inpaint.regular_inpaint')}
+              title={locale.t('canvas.regular_inpaint_mode')}
             >
               {locale.t('generation.inpaint.regular_inpaint')}
             </button>

@@ -7,6 +7,7 @@
   import { canvas } from "../../stores/canvas.svelte.js";
   import { models } from "../../stores/models.svelte.js";
   import { locale } from "../../stores/locale.svelte.js";
+  import { generationTabs } from "../../stores/generationTabs.svelte.js";
   import { directorTools, directorToolsAvailable } from "../../stores/directorTools.svelte.js";
   import { imageEditor } from "../../stores/imageEditor.svelte.js";
   import {
@@ -20,7 +21,9 @@
     uploadImageUrlForGenerationInput,
     imageUrlToPngBytes,
     addOutputImageAsPreciseReference,
+    sendImageToTab,
   } from "../../utils/galleryActions.js";
+  import { formatTabTargetLabel, listOtherTabTargets } from "../../utils/sendToTab.js";
   import { fileToNovelAiBase64 } from "../../utils/novelaiImage.js";
   import { NOVELAI_MAX_DIRECTOR_REFERENCES } from "../../utils/novelaiModels.js";
   import { normalizeGenerationInputBytes, MAX_INPUT_PIXELS_INPAINT } from "../../utils/editImagePreparation.js";
@@ -222,12 +225,36 @@
   /** Load the current preview into img2img mode without starting a generation (#391). */
   async function sendToImg2img() {
     try {
-      const uploadName = await resolvePreviewUploadName("img2img");
-      if (!uploadName) return;
-      generation.inputImage = uploadName;
+      let rawBytes: number[];
+      let fallbackFilename = `img2img_${Date.now()}.png`;
+      const savedImage = getActiveSavedImage();
+      if (savedImage) {
+        const source = await loadOutputImageForGenerationInput(savedImage, fallbackFilename);
+        rawBytes = source.bytes;
+        fallbackFilename = source.filename;
+      } else {
+        const sourceUrl = previewSrc ?? progress.lastOutputImage;
+        if (!sourceUrl) {
+          gallery.showToast(locale.t("preview.not_available"), "info");
+          return;
+        }
+        rawBytes = await imageUrlToPngBytes(sourceUrl);
+      }
+
+      const normalized = await normalizeGenerationInputBytes(rawBytes, fallbackFilename);
+      const upload = await uploadImageBytes(normalized.bytes, normalized.filename, generation.isNovelAi);
+      generation.inputImage = upload.name;
       generation.mode = "img2img";
       generation.refineOnly = false;
       generation.upscaleEnabled = false;
+      canvas.clearStaging();
+      canvas.clearInpaintSession();
+      canvas.setReferenceImage(normalized.previewUrl);
+      window.dispatchEvent(
+        new CustomEvent("mooshie:reveal-image-input", {
+          detail: { width: normalized.width, height: normalized.height },
+        }),
+      );
       gallery.showToast(locale.t("gallery.toast.loaded_img2img"), "success");
     } catch (e) {
       console.error("Send to img2img failed:", e);
@@ -580,6 +607,12 @@
     e.preventDefault();
     e.stopPropagation();
 
+    const savedImage = getActiveSavedImage();
+    const fallbackUrl = previewSrc ?? progress.lastOutputImage;
+    const otherTabs = listOtherTabTargets(generationTabs.stripTabs, generationTabs.activeId, (tab) =>
+      generationTabs.label(tab),
+    );
+
     const items: ContextMenuItem[] = [
       { label: locale.t("gallery.save_as"), action: () => void handleSave() },
       { label: locale.t("gallery.copy"), action: () => void handleCopy() },
@@ -587,6 +620,24 @@
       { label: locale.t("gallery.send_to_img2img"), action: () => void sendToImg2img() },
       { label: locale.t("gallery.send_to_inpaint"), action: () => void sendToInpaint() },
       { label: locale.t("gallery.send_to_outpaint"), action: () => void sendToOutpaint() },
+      ...(otherTabs.length > 0 && (savedImage || fallbackUrl)
+        ? [
+            {
+              label: locale.t("generation.tabs.send_to_tab"),
+              children: otherTabs.map((target) => ({
+                label: formatTabTargetLabel(target, locale.t("generation.tabs.empty_prompt")),
+                hint: locale.t(`generation.mode.${target.mode}`),
+                action: () =>
+                  void sendImageToTab(
+                    savedImage
+                      ? { kind: "output", image: savedImage }
+                      : { kind: "url", url: fallbackUrl!, filename: `tab_${Date.now()}.png` },
+                    target.id,
+                  ),
+              })),
+            },
+          ]
+        : []),
       { label: locale.t("gallery.edit"), action: () => openEditor() },
     ];
     if (!progress.wasUpscaled) {

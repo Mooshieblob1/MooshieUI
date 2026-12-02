@@ -543,6 +543,46 @@ export function alphaBounds(data: Uint8ClampedArray, width: number, height: numb
   return { x: left, y: top, w: right - left + 1, h: bottom - top + 1 };
 }
 
+/** Axis-aligned bounding rectangle of an editor selection clamped to document dimensions. */
+export function selectionBounds(
+  points: readonly [number, number][],
+  inverted: boolean,
+  width: number,
+  height: number,
+): Rect | null {
+  if (width < 1 || height < 1) return null;
+  if (inverted) return { x: 0, y: 0, w: width, h: height };
+  if (points.length < 3) return null;
+  let minX = width;
+  let minY = height;
+  let maxX = 0;
+  let maxY = 0;
+  for (const [px, py] of points) {
+    const cx = clamp(px, 0, width);
+    const cy = clamp(py, 0, height);
+    if (cx < minX) minX = cx;
+    if (cy < minY) minY = cy;
+    if (cx > maxX) maxX = cx;
+    if (cy > maxY) maxY = cy;
+  }
+  const x = Math.floor(minX);
+  const y = Math.floor(minY);
+  const w = Math.ceil(maxX) - x;
+  const h = Math.ceil(maxY) - y;
+  return w >= 1 && h >= 1 ? { x, y, w, h } : null;
+}
+
+/** Intersection of two rectangles, or null when they do not overlap with positive area. */
+export function intersectRect(a: Rect, b: Rect): Rect | null {
+  const x0 = Math.max(a.x, b.x);
+  const y0 = Math.max(a.y, b.y);
+  const x1 = Math.min(a.x + a.w, b.x + b.w);
+  const y1 = Math.min(a.y + a.h, b.y + b.h);
+  const w = x1 - x0;
+  const h = y1 - y0;
+  return w > 0 && h > 0 ? { x: x0, y: y0, w, h } : null;
+}
+
 /** A crop rectangle after dragging `handle` by (dx, dy) image pixels. */
 export function dragCropRect(
   start: Rect,
