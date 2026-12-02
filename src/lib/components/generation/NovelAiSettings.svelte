@@ -29,6 +29,8 @@
   // labelable descendant, so the select is tied to it by id instead.
   const uid = $props.id();
   const qualitySelectId = `${uid}-quality`;
+  const cfgRescaleId = `${uid}-cfg-rescale`;
+  const uncondScaleId = `${uid}-uncond-scale`;
 
   const nai = $derived(generation.novelaiSettings);
   const novelAiModel = $derived(generation.novelAiModel);
@@ -274,10 +276,16 @@
 
     <!-- The medium checkpoint has no CFG rescale; NovelAI's client hides it. -->
     {#if !mediumEffort}
-      <label class="block text-[11px] text-neutral-500">
-        {locale.t("generation.novelai.advanced.cfg_rescale")}
-        {nai.cfg_rescale.toFixed(2)}
+      <div class="text-[11px] text-neutral-500">
+        <span class="flex items-center justify-between">
+          <span class="flex items-center gap-1.5">
+            <label for={cfgRescaleId}>{locale.t("generation.novelai.advanced.cfg_rescale")}</label>
+            <InfoTip text={locale.t("generation.novelai.advanced.cfg_rescale_desc")} />
+          </span>
+          <span class="tabular-nums">{nai.cfg_rescale.toFixed(2)}</span>
+        </span>
         <input
+          id={cfgRescaleId}
           type="range"
           min="0"
           max="1"
@@ -287,13 +295,19 @@
           oninput={(e) =>
             generation.updateNovelAiSettings({ cfg_rescale: Number(e.currentTarget.value) })}
         />
-      </label>
+      </div>
     {/if}
 
-    <label class="block text-[11px] text-neutral-500">
-      {locale.t("generation.novelai.advanced.uncond_scale")}
-      {nai.uncond_scale.toFixed(2)}
+    <div class="text-[11px] text-neutral-500">
+      <span class="flex items-center justify-between">
+        <span class="flex items-center gap-1.5">
+          <label for={uncondScaleId}>{locale.t("generation.novelai.advanced.uncond_scale")}</label>
+          <InfoTip text={locale.t("generation.novelai.advanced.uncond_scale_desc")} />
+        </span>
+        <span class="tabular-nums">{nai.uncond_scale.toFixed(2)}</span>
+      </span>
       <input
+        id={uncondScaleId}
         type="range"
         min="0"
         max="1.5"
@@ -303,7 +317,7 @@
         oninput={(e) =>
           generation.updateNovelAiSettings({ uncond_scale: Number(e.currentTarget.value) })}
       />
-    </label>
+    </div>
   </div>
 
   <div class="border-t border-neutral-800 pt-3 space-y-2">

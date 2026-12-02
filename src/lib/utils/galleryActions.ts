@@ -3,11 +3,20 @@
  * the mobile action-sheet UI. These helpers wrap the gallery / generation
  * stores so callers don't need to duplicate the bytes-load + upload dance.
  */
+import { tick } from "svelte";
 import type { OutputImage } from "../types/index.js";
 import { locale } from "../stores/locale.svelte.js";
 import { gallery } from "../stores/gallery.svelte.js";
 import { generation } from "../stores/generation.svelte.js";
+import { generationTabs } from "../stores/generationTabs.svelte.js";
+import { canvas } from "../stores/canvas.svelte.js";
+import { progress } from "../stores/progress.svelte.js";
 import { authHeaders, isTauri } from "./ipc.js";
+import {
+  MAX_INPUT_PIXELS_INPAINT,
+  normalizeGenerationInputBytes,
+} from "./editImagePreparation.js";
+import { formatTabTargetLabel, targetModeForTab } from "./sendToTab.js";
 import { fileToNovelAiBase64 } from "./novelaiImage.js";
 import {
   NAI_REF_STYLE,
@@ -370,6 +379,110 @@ export async function addOutputImageAsPreciseReference(
   } catch (e) {
     console.error("Failed to add image as Precise Reference:", e);
     gallery.showToast(locale.t("generation.novelai.reference.toast_failed"), "error");
+    return false;
+  }
+}
+
+export type SendToTabSource =
+  | { kind: "output"; image: OutputImage }
+  | { kind: "url"; url: string; filename?: string };
+
+/**
+ * Load an output image or preview URL into another generation tab without
+ * overwriting that tab's prompt, negative/UC, artist mix, or sampler settings.
+ */
+export async function sendImageToTab(
+  source: SendToTabSource,
+  targetTabId: string,
+): Promise<boolean> {
+  const strip = generationTabs.stripTabs;
+  const targetIndex = strip.findIndex((t) => t.id === targetTabId);
+  if (targetIndex < 0) return false;
+  const targetTab = strip[targetIndex]!;
+  const info = generationTabs.label(targetTab);
+  const targetMode = targetModeForTab(info.mode);
+
+  try {
+    let rawBytes: number[];
+    let fallbackFilename = `${targetMode}_${Date.now()}.png`;
+    if (source.kind === "output") {
+      const loaded = await loadOutputImageForGenerationInput(source.image, fallbackFilename);
+      rawBytes = loaded.bytes;
+      fallbackFilename = loaded.filename;
+    } else {
+      fallbackFilename = source.filename ?? fallbackFilename;
+      rawBytes = await imageUrlToPngBytes(source.url);
+    }
+
+    const normalized = await normalizeGenerationInputBytes(
+      rawBytes,
+      fallbackFilename,
+      targetMode === "img2img" ? undefined : MAX_INPUT_PIXELS_INPAINT,
+    );
+
+    generationTabs.switchTo(targetTabId);
+    await tick();
+
+    const upload = await uploadImageBytes(
+      normalized.bytes,
+      normalized.filename,
+      generation.isNovelAi,
+    );
+
+    generation.inputImage = upload.name;
+    canvas.clearStaging();
+    canvas.clearInpaintSession();
+    canvas.setReferenceImage(normalized.previewUrl);
+
+    if (targetMode === "img2img") {
+      if (generation.mode !== "img2img") {
+        generation.mode = "img2img";
+      }
+    } else if (targetMode === "inpainting") {
+      generation.width = normalized.width;
+      generation.height = normalized.height;
+      generation.mode = "inpainting";
+      canvas.clearMask();
+      canvas.isCanvasMode = true;
+      canvas.setInpaintDrawMode("mask");
+      progress.setLastOutputForMode("inpainting", null);
+      canvas.setInpaintOriginalSource({
+        previewUrl: normalized.previewUrl,
+        width: normalized.width,
+        height: normalized.height,
+        uploadedInputName: upload.name,
+      });
+      if (
+        canvas.layers.length === 0 ||
+        canvas.canvasWidth !== normalized.width ||
+        canvas.canvasHeight !== normalized.height
+      ) {
+        canvas.initCanvas(normalized.width, normalized.height);
+      }
+    } else {
+      generation.width = normalized.width;
+      generation.height = normalized.height;
+      generation.mode = "outpainting";
+      canvas.isCanvasMode = false;
+      progress.setLastOutputForMode("outpainting", null);
+    }
+
+    void generation.saveSettings();
+    window.dispatchEvent(
+      new CustomEvent("mooshie:reveal-image-input", {
+        detail: { width: normalized.width, height: normalized.height },
+      }),
+    );
+
+    const label = formatTabTargetLabel(
+      { index: targetIndex + 1, name: info.name, prompt: info.prompt },
+      locale.t("generation.tabs.empty_prompt"),
+    );
+    gallery.showToast(locale.t("generation.tabs.sent_to_tab", { tab: label }), "success");
+    return true;
+  } catch (e) {
+    console.error("Send to tab failed:", e);
+    gallery.showToast(locale.t("gallery.toast.failed_load"), "error");
     return false;
   }
 }

@@ -12,6 +12,8 @@ import {
   buildEditNote,
   colorMatrix,
   alphaBounds,
+  selectionBounds,
+  intersectRect,
   carriesNovelAiChunks,
   copyPngTextChunks,
   dragCropRect,
@@ -320,4 +322,33 @@ test("other PNGs and broken bytes are left alone", () => {
   assert.equal(copyPngTextChunks(plain, new Uint8Array([1, 2, 3])), null);
   assert.equal(copyPngTextChunks(plain.subarray(0, plain.length - 5), bare), null);
   assert.equal(carriesNovelAiChunks(fakePng([["IHDR", [1]], textChunk("Source", "NovelAI Diffusion V4.5 4BDE2A90"), ["IDAT", [1]], ["IEND", []]])), true);
+});
+
+test("selectionBounds clamps polygons, handles degenerate inputs, and returns full canvas when inverted", () => {
+  assert.equal(selectionBounds([], false, 100, 100), null);
+  assert.equal(selectionBounds([[10, 10], [20, 20]], false, 100, 100), null);
+  assert.equal(selectionBounds([[10, 10], [20, 20], [30, 30]], false, 0, 100), null);
+  assert.deepEqual(
+    selectionBounds([[-5, 10.2], [45.8, 12], [30, 150]], false, 100, 80),
+    { x: 0, y: 10, w: 46, h: 70 },
+  );
+  assert.deepEqual(selectionBounds([[10, 10], [20, 10], [20, 20]], true, 120, 90), {
+    x: 0,
+    y: 0,
+    w: 120,
+    h: 90,
+  });
+});
+
+test("intersectRect computes overlapping area and rejects disjoint or edge-touching boxes", () => {
+  assert.deepEqual(
+    intersectRect({ x: 10, y: 20, w: 50, h: 40 }, { x: 25, y: 10, w: 100, h: 30 }),
+    { x: 25, y: 20, w: 35, h: 20 },
+  );
+  assert.deepEqual(
+    intersectRect({ x: 0, y: 0, w: 100, h: 100 }, { x: 20, y: 30, w: 10, h: 15 }),
+    { x: 20, y: 30, w: 10, h: 15 },
+  );
+  assert.equal(intersectRect({ x: 0, y: 0, w: 10, h: 10 }, { x: 20, y: 0, w: 10, h: 10 }), null);
+  assert.equal(intersectRect({ x: 0, y: 0, w: 10, h: 10 }, { x: 10, y: 0, w: 10, h: 10 }), null);
 });

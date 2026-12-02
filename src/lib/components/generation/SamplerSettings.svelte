@@ -951,7 +951,7 @@
     </div>
   </div>
 
-  <!-- Smart Guidance toggle (hidden for Flux models which use FluxGuidance instead) -->
+  <!-- Smart Guidance toggle (hidden for Flux models which use FluxGuidance, and NovelAI which has no ComfyUI guidance hook) -->
   {#if generation.isFlux}
     <div use:scrollCapture>
       <label class="flex items-center justify-between text-xs text-neutral-400 mb-1">
@@ -967,7 +967,7 @@
         class="w-full accent-indigo-500"
       />
     </div>
-  {:else}
+  {:else if !generation.isNovelAi}
     <div class="flex items-center gap-2">
       <input
         type="checkbox"
