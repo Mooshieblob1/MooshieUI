@@ -1021,7 +1021,11 @@
       {#if models.hasSelectableWorkers}
         {#each models.enabledWorkers as w (w.id)}
           <option value={String(w.id)}>
-            {w.label}{w.on_demand ? ` (${locale.t("generation.target_gpu_on_demand_tag")})` : ""}{w.status === "error" || w.status === "stopped" ? ` [${locale.t("generation.target_gpu_offline_tag")}]` : ""}
+            {w.label}{w.provider === "colab"
+              ? ` (${locale.t("settings.gpu.colab.badge")})`
+              : w.on_demand
+                ? ` (${locale.t("generation.target_gpu_on_demand_tag")})`
+                : ""}{w.status === "error" || w.status === "stopped" ? ` [${locale.t("generation.target_gpu_offline_tag")}]` : ""}
           </option>
         {/each}
       {/if}

@@ -353,10 +353,13 @@ pub async fn reorder_queue_item(
         if worker.is_on_demand() && target_wid != Some(worker.id) && !is_running {
             continue;
         }
-        let _ = state
-            .http_client
-            .post(format!("{}/queue", worker.base_url()))
-            .json(&serde_json::json!({ "delete": [real_id] }))
+        let _ = worker
+            .apply_auth(
+                state
+                    .http_client
+                    .post(format!("{}/queue", worker.base_url()))
+                    .json(&serde_json::json!({ "delete": [real_id] })),
+            )
             .send()
             .await;
     }
@@ -1383,6 +1386,7 @@ pub async fn animadex_proxy_fetch(
 
 #[cfg(feature = "desktop")]
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub async fn download_model(
     app: AppHandle,
     state: State<'_, Arc<AppState>>,
@@ -1391,7 +1395,45 @@ pub async fn download_model(
     filename: String,
     install_dir: Option<String>,
     expected_sha256: Option<String>,
+    worker_id: Option<u32>,
 ) -> Result<(), AppError> {
+    if let Some(wid) = worker_id {
+        if state.gpu_manager.is_remote_worker(wid) {
+            use tauri::Emitter;
+            let app_handle = app.clone();
+            let event_tx = state.event_tx.clone();
+            return crate::commands::colab::download_model_to_remote_worker(
+                &state,
+                wid,
+                &url,
+                &category,
+                &filename,
+                expected_sha256.as_deref(),
+                move |p| {
+                    let progress = crate::setup::DownloadProgress {
+                        filename: p.filename.clone(),
+                        downloaded: p.downloaded,
+                        total: p.total,
+                        done: p.done,
+                    };
+                    let _ = app_handle.emit("download:progress", progress);
+                    let _ = event_tx.send(crate::state::BroadcastEvent {
+                        event: "download:progress".to_string(),
+                        payload: serde_json::json!({
+                            "filename": p.filename,
+                            "downloaded": p.downloaded,
+                            "total": p.total,
+                            "done": p.done,
+                        }),
+                    });
+                },
+            )
+            .await;
+        }
+        if state.gpu_manager.worker(wid).is_none() {
+            return Err(AppError::Other(format!("GPU worker {wid} not found")));
+        }
+    }
     {
         let cfg = state.config.read().await;
         validate_model_download_target(
@@ -1435,8 +1477,14 @@ pub async fn resolve_download_filename(
 pub async fn cancel_download(
     state: State<'_, Arc<AppState>>,
     filename: String,
+    worker_id: Option<u32>,
 ) -> Result<(), AppError> {
     state.request_download_cancel(&filename);
+    if let Some(wid) = worker_id {
+        if state.gpu_manager.is_remote_worker(wid) {
+            crate::commands::colab::cancel_remote_worker_download(&state, wid, &filename).await?;
+        }
+    }
     Ok(())
 }
 
@@ -8476,6 +8524,7 @@ mod generation_lora_validation_tests {
                 vram_mode: None,
                 remote_url: None,
                 on_demand: false,
+                ..Default::default()
             },
             GpuWorkerConfig {
                 gpu_index: 0,
@@ -8485,6 +8534,7 @@ mod generation_lora_validation_tests {
                 vram_mode: None,
                 remote_url: Some("http://127.0.0.1:18188".to_string()),
                 on_demand: true,
+                ..Default::default()
             },
         ];
         let gm = GpuManager::new(&cfg, reqwest::Client::new());
@@ -9559,6 +9609,48 @@ mod redact_url_secrets_tests {
     }
 }
 
+#[cfg(any(feature = "desktop", feature = "server"))]
+fn append_log_file_section(output: &mut String, heading: &str, log_path: &std::path::Path) {
+    use std::fmt::Write;
+    let _ = writeln!(output, "{}", heading);
+    let _ = writeln!(output, "(Source: {})", log_path.display());
+    // This file is truncated only when MooshieUI spawns ComfyUI itself. When it
+    // attached to an already-running server instead, the contents can be from a
+    // much earlier launch with a different ComfyUI/PyTorch version, so stamp the
+    // age rather than let a stale log be read as the current session's.
+    if let Ok(age) = std::fs::metadata(log_path)
+        .and_then(|m| m.modified())
+        .and_then(|t| {
+            std::time::SystemTime::now()
+                .duration_since(t)
+                .map_err(|e| std::io::Error::other(e.to_string()))
+        })
+    {
+        let secs = age.as_secs();
+        let _ = writeln!(
+            output,
+            "(Last written {}h {}m ago)",
+            secs / 3600,
+            (secs % 3600) / 60
+        );
+    }
+    match std::fs::read_to_string(log_path) {
+        Ok(content) => {
+            if content.is_empty() {
+                let _ = writeln!(output, "(log file is empty)");
+            } else {
+                let _ = write!(output, "{}", content);
+                if !content.ends_with('\n') {
+                    let _ = writeln!(output);
+                }
+            }
+        }
+        Err(e) => {
+            let _ = writeln!(output, "(Could not read log: {})", e);
+        }
+    }
+}
+
 /// Build the full diagnostic log text (versions, system, disks, config, models,
 /// GPU, custom nodes, Python/ComfyUI, prompt-assistant, runtime, and the
 /// ComfyUI/llama-server/Rust/frontend logs). Shared by the desktop `export_logs`
@@ -9916,6 +10008,41 @@ pub async fn build_diagnostic_log(state: &AppState, frontend_logs: Option<Vec<St
                 );
             }
         }
+        for w in state.gpu_manager.workers_snapshot() {
+            let status = *w.status.read().await;
+            if w.is_remote() {
+                let _ = writeln!(
+                    output,
+                    "Worker {} ({}, remote, on_demand={}, status={:?}): url={}",
+                    w.id,
+                    w.label(),
+                    w.is_on_demand(),
+                    status,
+                    redact_url_secrets(&w.base_url()),
+                );
+            } else {
+                let proc_state = {
+                    let mut guard = w.process.lock().await;
+                    guard
+                        .as_mut()
+                        .and_then(|c| c.id().map(|pid| (pid, c.try_wait())))
+                };
+                let proc_desc = match proc_state {
+                    Some((pid, Ok(None))) => format!("running (pid {})", pid),
+                    Some((pid, Ok(Some(exit)))) => format!("exited (pid {}, {})", pid, exit),
+                    Some((pid, Err(e))) => format!("unknown (pid {}, {})", pid, e),
+                    None => "no managed process".to_string(),
+                };
+                let _ = writeln!(
+                    output,
+                    "Worker {} ({}, local, status={:?}): {}",
+                    w.id,
+                    w.label(),
+                    status,
+                    proc_desc,
+                );
+            }
+        }
         let _ = writeln!(
             output,
             "Web server running: {}",
@@ -10009,40 +10136,34 @@ pub async fn build_diagnostic_log(state: &AppState, frontend_logs: Option<Vec<St
         }
     }
 
-    // ComfyUI stderr log
-    let _ = writeln!(output, "=== ComfyUI Log ===");
-    let log_path = crate::comfyui::process::comfyui_stderr_log_path(None).unwrap_or_default();
-    let _ = writeln!(output, "(Source: {})", log_path.display());
-    // This file is truncated only when MooshieUI spawns ComfyUI itself. When it
-    // attached to an already-running server instead, the contents can be from a
-    // much earlier launch with a different ComfyUI/PyTorch version, so stamp the
-    // age rather than let a stale log be read as the current session's.
-    if let Ok(age) = std::fs::metadata(&log_path)
-        .and_then(|m| m.modified())
-        .and_then(|t| {
-            std::time::SystemTime::now()
-                .duration_since(t)
-                .map_err(|e| std::io::Error::other(e.to_string()))
-        })
-    {
-        let secs = age.as_secs();
-        let _ = writeln!(
-            output,
-            "(Last written {}h {}m ago)",
-            secs / 3600,
-            (secs % 3600) / 60
-        );
-    }
-    match std::fs::read_to_string(&log_path) {
-        Ok(content) => {
-            if content.is_empty() {
-                let _ = writeln!(output, "(log file is empty)");
+    // ComfyUI stderr log (prefer per-worker logs when present; fall back to legacy path)
+    let worker_logs: Vec<(u32, String, std::path::PathBuf)> = state
+        .gpu_manager
+        .workers_snapshot()
+        .into_iter()
+        .filter(|w| !w.is_remote())
+        .filter_map(|w| {
+            let path = crate::comfyui::process::comfyui_stderr_log_path(Some(w.id))?;
+            if path.is_file() {
+                Some((w.id, w.label(), path))
             } else {
-                let _ = write!(output, "{}", content);
+                None
             }
-        }
-        Err(e) => {
-            let _ = writeln!(output, "(Could not read log: {})", e);
+        })
+        .collect();
+    if worker_logs.is_empty() {
+        let log_path = crate::comfyui::process::comfyui_stderr_log_path(None).unwrap_or_default();
+        append_log_file_section(&mut output, "=== ComfyUI Log ===", &log_path);
+    } else {
+        for (idx, (wid, label, path)) in worker_logs.iter().enumerate() {
+            if idx > 0 {
+                let _ = writeln!(output);
+            }
+            append_log_file_section(
+                &mut output,
+                &format!("=== ComfyUI Log (Worker {}: {}) ===", wid, label),
+                path,
+            );
         }
     }
 
@@ -10114,6 +10235,39 @@ mod diagnostic_log_tests {
         assert!(report.contains("ink_style.safetensors"), "{report}");
         assert!(report.contains("some-node-pack"), "{report}");
         std::fs::remove_dir_all(&base).ok();
+    }
+
+    #[tokio::test]
+    async fn report_includes_worker_runtime_and_redacts_remote_url() {
+        let state = crate::state::AppState::new(crate::config::AppConfig {
+            gpu_workers: vec![
+                crate::config::GpuWorkerConfig {
+                    label: Some("Local RTX".into()),
+                    ..Default::default()
+                },
+                crate::config::GpuWorkerConfig {
+                    label: Some("Colab Remote".into()),
+                    remote_url: Some("http://user:secretpass@127.0.0.1:18188/?token=tok123".into()),
+                    on_demand: true,
+                    auth_token: Some("bearer-top-secret".into()),
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        });
+        let report = super::build_diagnostic_log(&state, None).await;
+        assert!(report.contains("Worker 0 (Local RTX, local"), "{report}");
+        assert!(
+            report.contains("Worker 1 (Colab Remote, remote, on_demand=true"),
+            "{report}"
+        );
+        assert!(
+            report.contains("url=http://***@127.0.0.1:18188/?***"),
+            "{report}"
+        );
+        assert!(!report.contains("secretpass"), "{report}");
+        assert!(!report.contains("tok123"), "{report}");
+        assert!(!report.contains("bearer-top-secret"), "{report}");
     }
 }
 
@@ -10333,6 +10487,11 @@ pub struct GpuWorkerInfo {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub remote_url: Option<String>,
     pub on_demand: bool,
+    pub has_auth_token: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub idle_shutdown_minutes: Option<u32>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -10344,6 +10503,8 @@ pub struct RemoteWorkerProbeResult {
     pub vram_free_mb: Option<u64>,
     pub comfyui_version: Option<String>,
     pub error: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub colab_status: Option<crate::commands::colab::ColabWorkerStatus>,
 }
 
 /// Query live GPU stats from nvidia-smi (a tokio process: the GPU panel polls
@@ -10431,6 +10592,9 @@ pub async fn get_gpu_stats_inner(state: &AppState) -> Result<Vec<GpuStats>, AppE
                 is_remote: false,
                 remote_url: None,
                 on_demand: ws.on_demand,
+                has_auth_token: ws.has_auth_token,
+                provider: ws.provider.clone(),
+                idle_shutdown_minutes: ws.idle_shutdown_minutes,
             });
         }
     }
@@ -10447,12 +10611,16 @@ pub async fn get_gpu_stats_inner(state: &AppState) -> Result<Vec<GpuStats>, AppE
                 .or_else(|| ws.remote_url.clone())
                 .unwrap_or_default();
             let stats_url = format!("{}/system_stats", base_url.trim_end_matches('/'));
-            let probe = state
-                .http_client
-                .get(&stats_url)
-                .timeout(std::time::Duration::from_secs(3))
-                .send()
-                .await;
+            let worker_auth = worker_opt.as_ref().and_then(|w| w.auth_token());
+            let probe = crate::comfyui::gpu_manager::apply_bearer_auth(
+                state
+                    .http_client
+                    .get(&stats_url)
+                    .timeout(std::time::Duration::from_secs(3)),
+                worker_auth.as_deref(),
+            )
+            .send()
+            .await;
 
             let parsed_stats = match probe {
                 Ok(resp) if resp.status().is_success() => {
@@ -10511,6 +10679,9 @@ pub async fn get_gpu_stats_inner(state: &AppState) -> Result<Vec<GpuStats>, AppE
                     is_remote: true,
                     remote_url: ws.remote_url,
                     on_demand: ws.on_demand,
+                    has_auth_token: ws.has_auth_token,
+                    provider: ws.provider,
+                    idle_shutdown_minutes: ws.idle_shutdown_minutes,
                 }),
             }
         });
@@ -10525,6 +10696,7 @@ pub async fn get_gpu_stats_inner(state: &AppState) -> Result<Vec<GpuStats>, AppE
 pub async fn test_remote_worker_inner(
     state: &AppState,
     url: &str,
+    auth_token: Option<&str>,
 ) -> Result<RemoteWorkerProbeResult, AppError> {
     let normalized = match crate::config::normalize_remote_worker_url(url) {
         Ok(u) => u,
@@ -10537,17 +10709,21 @@ pub async fn test_remote_worker_inner(
                 vram_free_mb: None,
                 comfyui_version: None,
                 error: Some(msg),
+                colab_status: None,
             });
         }
     };
 
     let stats_url = format!("{}/system_stats", normalized);
-    let resp = match state
-        .http_client
-        .get(&stats_url)
-        .timeout(std::time::Duration::from_secs(5))
-        .send()
-        .await
+    let resp = match crate::comfyui::gpu_manager::apply_bearer_auth(
+        state
+            .http_client
+            .get(&stats_url)
+            .timeout(std::time::Duration::from_secs(5)),
+        auth_token,
+    )
+    .send()
+    .await
     {
         Ok(r) => r,
         Err(e) => {
@@ -10559,6 +10735,7 @@ pub async fn test_remote_worker_inner(
                 vram_free_mb: None,
                 comfyui_version: None,
                 error: Some(e.to_string()),
+                colab_status: None,
             });
         }
     };
@@ -10566,6 +10743,11 @@ pub async fn test_remote_worker_inner(
     if !resp.status().is_success() {
         let status = resp.status().as_u16();
         let body = resp.text().await.unwrap_or_default();
+        let err_msg = if status == 401 || status == 403 {
+            format!("Authentication rejected (HTTP {status}). Check the worker Bearer token.")
+        } else {
+            crate::http_error::readable_body("ComfyUI", status, &body)
+        };
         return Ok(RemoteWorkerProbeResult {
             ok: false,
             normalized_url: normalized,
@@ -10573,13 +10755,20 @@ pub async fn test_remote_worker_inner(
             vram_total_mb: None,
             vram_free_mb: None,
             comfyui_version: None,
-            error: Some(crate::http_error::readable_body("ComfyUI", status, &body)),
+            error: Some(err_msg),
+            colab_status: None,
         });
     }
 
     match resp.json::<crate::comfyui::types::SystemStats>().await {
         Ok(stats) => {
             let dev = stats.devices.first();
+            let colab_status = crate::commands::colab::probe_colab_status_at(
+                &state.http_client,
+                &normalized,
+                auth_token,
+            )
+            .await;
             Ok(RemoteWorkerProbeResult {
                 ok: true,
                 normalized_url: normalized,
@@ -10588,6 +10777,7 @@ pub async fn test_remote_worker_inner(
                 vram_free_mb: dev.map(|d| d.vram_free / (1024 * 1024)),
                 comfyui_version: stats.system.comfyui_version,
                 error: None,
+                colab_status,
             })
         }
         Err(e) => Ok(RemoteWorkerProbeResult {
@@ -10598,6 +10788,7 @@ pub async fn test_remote_worker_inner(
             vram_free_mb: None,
             comfyui_version: None,
             error: Some(format!("Invalid /system_stats response: {e}")),
+            colab_status: None,
         }),
     }
 }
@@ -10607,8 +10798,9 @@ pub async fn test_remote_worker_inner(
 pub async fn test_remote_worker(
     state: State<'_, Arc<AppState>>,
     url: String,
+    auth_token: Option<String>,
 ) -> Result<RemoteWorkerProbeResult, AppError> {
-    test_remote_worker_inner(&state, &url).await
+    test_remote_worker_inner(&state, &url, auth_token.as_deref()).await
 }
 
 /// Return status info for all configured/live GPU workers.

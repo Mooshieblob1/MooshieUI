@@ -318,7 +318,11 @@ pub fn build_params(params: &GenerationParams, input_filename: &str) -> Option<G
 /// A no-op for every ordinary ComfyUI request, so both generate entry points
 /// (the Tauri command and the browser-mode route) call it unconditionally.
 pub fn rewrite_novelai_request(params: &mut GenerationParams) -> Result<(), String> {
-    if !crate::novelai::is_novelai_model(&params.checkpoint) {
+    // Video loads its own models from `video_*` and never touches `checkpoint`.
+    // Leaving a NovelAI model selected in image mode must neither reject video
+    // nor rewrite it into a local img2img refine pass if a stale `input_image`
+    // is still populated.
+    if params.mode == "video" || !crate::novelai::is_novelai_model(&params.checkpoint) {
         return Ok(());
     }
 
@@ -818,6 +822,33 @@ mod tests {
 
         let err = rewrite_novelai_request(&mut p).expect_err("nothing to refine");
         assert!(err.contains("nai-diffusion-5-full"), "unhelpful: {err}");
+    }
+
+    #[test]
+    fn video_mode_ignores_stale_novelai_checkpoint_without_input_image() {
+        let mut p = base();
+        p.mode = "video".into();
+        p.checkpoint = "nai-diffusion-5-full".into();
+        p.input_image = None;
+        p.novelai = None;
+
+        rewrite_novelai_request(&mut p).expect("video should ignore NovelAI checkpoint");
+        assert_eq!(p.mode, "video");
+        assert_eq!(p.checkpoint, "nai-diffusion-5-full");
+        assert!(!p.refine_only);
+    }
+
+    #[test]
+    fn video_mode_ignores_stale_novelai_checkpoint_with_stale_input_image() {
+        let mut p = with_nai(local_nai());
+        p.mode = "video".into();
+        p.checkpoint = "nai-diffusion-5-full".into();
+        p.input_image = Some("stale.png".into());
+
+        rewrite_novelai_request(&mut p).expect("video should ignore stale NovelAI refine state");
+        assert_eq!(p.mode, "video");
+        assert_eq!(p.checkpoint, "nai-diffusion-5-full");
+        assert!(!p.refine_only);
     }
 
     /// A NovelAI request with nothing but the face panel asking for work.

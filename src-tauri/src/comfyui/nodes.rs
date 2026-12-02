@@ -898,13 +898,14 @@ pub async fn ensure_required_architecture_nodes(
 pub async fn verify_architecture_nodes_for_generation(
     client: &reqwest::Client,
     base_url: &str,
+    auth_token: Option<&str>,
     params: &GenerationParams,
 ) -> Result<(), String> {
     let required = crate::architectures::required_node_classes(params)
         .into_iter()
         .chain(crate::templates::krea2_edit::required_node_classes(params));
     for (class, fix) in required {
-        if !object_info_has_node_class(client, base_url, class).await? {
+        if !object_info_has_node_class(client, base_url, auth_token, class).await? {
             return Err(fix);
         }
     }
@@ -1583,13 +1584,14 @@ pub async fn verify_required_style_transfer_nodes(
 pub async fn verify_required_h3_director_nodes(
     http_client: &reqwest::Client,
     base_url: &str,
+    auth_token: Option<&str>,
 ) -> Result<(), String> {
     let mut missing = Vec::new();
 
     for attempt in 0..5 {
         missing.clear();
         for node_class in REQUIRED_H3_DIRECTOR_NODE_CLASSES {
-            if !object_info_has_node_class(http_client, base_url, node_class).await? {
+            if !object_info_has_node_class(http_client, base_url, auth_token, node_class).await? {
                 missing.push((*node_class).to_string());
             }
         }
@@ -1630,12 +1632,13 @@ fn required_h3_native_node_class(video_variant: &str) -> &'static str {
 pub async fn verify_required_h3_native_nodes(
     http_client: &reqwest::Client,
     base_url: &str,
+    auth_token: Option<&str>,
     video_variant: &str,
 ) -> Result<(), String> {
     let node_class = required_h3_native_node_class(video_variant);
 
     for attempt in 0..5 {
-        if object_info_has_node_class(http_client, base_url, node_class).await? {
+        if object_info_has_node_class(http_client, base_url, auth_token, node_class).await? {
             log::info!("Verified required MiniMax H3 video node class ({node_class})");
             return Ok(());
         }
@@ -1662,6 +1665,7 @@ pub async fn verify_required_h3_native_nodes(
 pub async fn verify_required_h3_nodes_for_generation(
     http_client: &reqwest::Client,
     base_url: &str,
+    auth_token: Option<&str>,
     params: &GenerationParams,
 ) -> Result<(), String> {
     if params.mode != "video" {
@@ -1674,21 +1678,24 @@ pub async fn verify_required_h3_nodes_for_generation(
         .is_some_and(|data| !data.trim().is_empty());
 
     if timeline_drives {
-        verify_required_h3_director_nodes(http_client, base_url).await?;
+        verify_required_h3_director_nodes(http_client, base_url, auth_token).await?;
     } else {
-        verify_required_h3_native_nodes(http_client, base_url, &params.video_variant).await?;
+        verify_required_h3_native_nodes(http_client, base_url, auth_token, &params.video_variant)
+            .await?;
     }
     if params.video_save_draft || crate::templates::video::acceleration(params) != "standard" {
-        let info: serde_json::Value = http_client
-            .get(format!("{base_url}/object_info"))
-            .send()
-            .await
-            .map_err(|e| e.to_string())?
-            .error_for_status()
-            .map_err(|e| e.to_string())?
-            .json()
-            .await
-            .map_err(|e| e.to_string())?;
+        let info: serde_json::Value = super::gpu_manager::apply_bearer_auth(
+            http_client.get(format!("{base_url}/object_info")),
+            auth_token,
+        )
+        .send()
+        .await
+        .map_err(|e| e.to_string())?
+        .error_for_status()
+        .map_err(|e| e.to_string())?
+        .json()
+        .await
+        .map_err(|e| e.to_string())?;
         if params.video_save_draft
             && (info.get("MooshieH3SaveDraft").is_none()
                 || info["MooshieSaveVideo"]["input"]["optional"]
@@ -2200,7 +2207,7 @@ async fn missing_packages_nodes(
 
     for package in packages {
         for node_class in package.verify_nodes {
-            if !object_info_has_node_class(http_client, base_url, node_class).await? {
+            if !object_info_has_node_class(http_client, base_url, None, node_class).await? {
                 missing.push(format!("{} ({})", node_class, package.name));
             }
         }
@@ -2216,7 +2223,7 @@ async fn missing_mooshie_nodes(
     let mut missing = Vec::new();
 
     for node_class in REQUIRED_MOOSHIE_NODE_CLASSES {
-        if !object_info_has_node_class(http_client, base_url, node_class).await? {
+        if !object_info_has_node_class(http_client, base_url, None, node_class).await? {
             missing.push((*node_class).to_string());
         }
     }
@@ -2227,11 +2234,15 @@ async fn missing_mooshie_nodes(
 async fn object_info_has_node_class(
     http_client: &reqwest::Client,
     base_url: &str,
+    auth_token: Option<&str>,
     node_class: &str,
 ) -> Result<bool, String> {
     let base_url = base_url.trim_end_matches('/');
     let url = format!("{}/object_info/{}", base_url, node_class);
-    match http_client.get(&url).send().await {
+    match super::gpu_manager::apply_bearer_auth(http_client.get(&url), auth_token)
+        .send()
+        .await
+    {
         Ok(response) if response.status().is_success() => {
             let value = response
                 .json::<serde_json::Value>()
@@ -2252,12 +2263,16 @@ async fn object_info_has_node_class(
 pub async fn node_declares_input(
     http_client: &reqwest::Client,
     base_url: &str,
+    auth_token: Option<&str>,
     node_class: &str,
     input_name: &str,
 ) -> bool {
     let base_url = base_url.trim_end_matches('/');
     let url = format!("{}/object_info/{}", base_url, node_class);
-    let Ok(response) = http_client.get(&url).send().await else {
+    let Ok(response) = super::gpu_manager::apply_bearer_auth(http_client.get(&url), auth_token)
+        .send()
+        .await
+    else {
         return false;
     };
     if !response.status().is_success() {
@@ -2790,21 +2805,24 @@ mod install_script_tests {
 pub async fn verify_snapref_for_generation(
     client: &reqwest::Client,
     base_url: &str,
+    auth_token: Option<&str>,
     params: &GenerationParams,
 ) -> Result<(), String> {
     if !crate::templates::style_ref::snapref_active(params) {
         return Ok(());
     }
-    let info: serde_json::Value = client
-        .get(format!("{base_url}/object_info/SnapRefSimple"))
-        .send()
-        .await
-        .map_err(|e| e.to_string())?
-        .error_for_status()
-        .map_err(|e| e.to_string())?
-        .json()
-        .await
-        .map_err(|e| e.to_string())?;
+    let info: serde_json::Value = super::gpu_manager::apply_bearer_auth(
+        client.get(format!("{base_url}/object_info/SnapRefSimple")),
+        auth_token,
+    )
+    .send()
+    .await
+    .map_err(|e| e.to_string())?
+    .error_for_status()
+    .map_err(|e| e.to_string())?
+    .json()
+    .await
+    .map_err(|e| e.to_string())?;
     let inputs = [
         "reference",
         "strength",

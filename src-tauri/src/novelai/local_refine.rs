@@ -70,9 +70,11 @@ async fn run_reserved(
     let client_id = format!("{}-refine-{}", state.client_id, uuid::Uuid::new_v4());
     let ws_base = worker.base_url().replacen("http", "ws", 1);
     let url = format!("{ws_base}/ws?clientId={client_id}");
+    let ws_req = crate::comfyui::websocket::ws_client_request(&url, worker.auth_token().as_deref())
+        .map_err(AppError::WebSocketError)?;
     let (mut socket, _) = tokio::time::timeout(
         Duration::from_secs(15),
-        connect_async_with_config(url, Some(comfyui_ws_config()), false),
+        connect_async_with_config(ws_req, Some(comfyui_ws_config()), false),
     )
     .await
     .map_err(|_| AppError::Other("Local refiner websocket connection timed out".into()))?
@@ -105,11 +107,14 @@ async fn run_reserved(
             ("queue", json!({"delete": [&response.prompt_id]})),
             ("interrupt", json!({"prompt_id": &response.prompt_id})),
         ] {
-            if let Err(err) = state
-                .http_client
-                .post(format!("{}/{path}", worker.base_url()))
-                .json(&body)
-                .timeout(Duration::from_secs(10))
+            if let Err(err) = worker
+                .apply_auth(
+                    state
+                        .http_client
+                        .post(format!("{}/{path}", worker.base_url()))
+                        .json(&body)
+                        .timeout(Duration::from_secs(10)),
+                )
                 .send()
                 .await
             {

@@ -505,9 +505,11 @@ fn validate_in(registry: &[&ArchitectureSpec], params: &GenerationParams) -> Res
     let Some((arch, family)) = find_in(registry, &params.model_architecture) else {
         return Ok(());
     };
-    // Video and the standalone tools build their own graphs around no model.
-    let checked_mode = !matches!(params.mode.as_str(), "video" | "upscale" | "music");
-    if checked_mode && !arch.modes.is_empty() && arch.mode(&params.mode).is_none() {
+    // Video and the standalone tools build their own graphs without an image model.
+    if matches!(params.mode.as_str(), "video" | "upscale" | "music") {
+        return Ok(());
+    }
+    if !arch.modes.is_empty() && arch.mode(&params.mode).is_none() {
         let modes: Vec<&str> = arch.modes.iter().map(|m| m.mode).collect();
         return Err(format!(
             "{} does not support {} mode. Supported: {}.",
@@ -519,13 +521,13 @@ fn validate_in(registry: &[&ArchitectureSpec], params: &GenerationParams) -> Res
     // A family with its own loader node cannot load through the checkpoint
     // loader at all. Without one, a single-file checkpoint may still work
     // (an all-in-one repack), so it is left to ComfyUI.
-    if checked_mode && arch.split_only && arch.loader.is_some() && !params.use_split_model {
+    if arch.split_only && arch.loader.is_some() && !params.use_split_model {
         return Err(format!(
             "{} loads as separate files, not as a checkpoint: put the model in models/diffusion_models and pick it there with its text encoder. The Model Hub entry downloads all of them.",
             family.label
         ));
     }
-    if checked_mode && !arch.controlnet && params.controlnet.as_ref().is_some_and(|cn| cn.enabled) {
+    if !arch.controlnet && params.controlnet.as_ref().is_some_and(|cn| cn.enabled) {
         return Err(format!(
             "ControlNet is not available for {}. Turn ControlNet off to generate with it.",
             family.label
@@ -753,6 +755,9 @@ pub fn node_packs() -> Vec<&'static NodePack> {
 /// Node classes a request needs ComfyUI to have: its packs' verify nodes and
 /// its core nodes, paired with the fix to show when one is missing.
 pub fn required_node_classes(params: &GenerationParams) -> Vec<(&'static str, String)> {
+    if matches!(params.mode.as_str(), "video" | "upscale" | "music") {
+        return Vec::new();
+    }
     let Some((arch, family)) = find(&params.model_architecture) else {
         return Vec::new();
     };
@@ -1028,6 +1033,30 @@ mod tests {
         assert!(validate_in(&r, &p).unwrap_err().contains("up to 2"));
         p.edit_reference_images.pop();
         assert!(validate_in(&r, &p).is_ok());
+    }
+
+    #[test]
+    fn video_mode_skips_image_architecture_validation_and_nodes() {
+        let r = registry();
+        let mut p = params("fixture", "video");
+        p.clip_type = Some("wrong_clip".into());
+        p.clip_model = None;
+        p.architecture_files.clear();
+        p.int8_fast_enabled = true;
+        p.controlnet = Some(
+            serde_json::from_value(
+                json!({"enabled": true, "controlnet_model": null, "image": null, "preprocessor": null}),
+            )
+            .unwrap(),
+        );
+        assert!(validate_in(&r, &p).is_ok());
+
+        let mut real_p = params("mingimage", "txt2img");
+        assert!(!required_node_classes(&real_p).is_empty());
+        for mode in ["video", "upscale", "music"] {
+            real_p.mode = mode.into();
+            assert!(required_node_classes(&real_p).is_empty());
+        }
     }
 
     #[test]

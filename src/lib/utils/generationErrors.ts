@@ -290,6 +290,13 @@ export function classifyGenerationError(input: ErrorInput): ClassifiedGeneration
           durationMs: ACTIONABLE_MS,
         };
       }
+      if (typeof parsed?.error === "string" && parsed.error.trim()) {
+        return {
+          messageKey: "generation.toast.failed_detail",
+          params: { message: parsed.error.trim() },
+          durationMs: ACTIONABLE_MS,
+        };
+      }
     } catch {
       /* fall through to generic */
     }

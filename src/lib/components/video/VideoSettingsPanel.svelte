@@ -953,7 +953,12 @@
     try {
       const buffer = await prepared.arrayBuffer();
       const bytes = Array.from(new Uint8Array(buffer));
-      const result = await uploadImageBytes(bytes, prepared.name, generation.videoUseComfyCloud);
+      const result = await uploadImageBytes(
+        bytes,
+        prepared.name,
+        generation.videoUseComfyCloud,
+        generation.videoUseComfyCloud ? null : undefined,
+      );
       slot.assign(result.name);
       slot.assignAspect?.(aspect);
       // A frame the user just supplied is a strong statement about the framing

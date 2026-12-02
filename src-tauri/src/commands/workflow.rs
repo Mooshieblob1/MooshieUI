@@ -48,11 +48,12 @@ pub async fn generate(
         .or_else(|| params.resume_stages.last().and_then(|s| s.worker_id));
     let target_is_remote =
         preferred_worker.is_some_and(|wid| state.gpu_manager.is_remote_worker(wid));
-    let target_base_url = state.base_url_for_worker(preferred_worker).await?;
+    let (target_base_url, target_auth) = state.endpoint_for_worker(preferred_worker).await?;
 
     crate::comfyui::nodes::verify_snapref_for_generation(
         &state.http_client,
         &target_base_url,
+        target_auth.as_deref(),
         &params,
     )
     .await
@@ -60,6 +61,7 @@ pub async fn generate(
     crate::comfyui::nodes::verify_architecture_nodes_for_generation(
         &state.http_client,
         &target_base_url,
+        target_auth.as_deref(),
         &params,
     )
     .await
@@ -68,20 +70,17 @@ pub async fn generate(
     // install is only consulted when the targeted worker runs locally.
     let models_are_local = {
         let config = state.config.read().await;
+        let active_loras = if params.mode == "video" {
+            &params.video_loras
+        } else {
+            &params.loras
+        };
         crate::commands::api::validate_generation_loras_for_worker(
             &config,
             &state.gpu_manager,
             preferred_worker,
-            &params.loras,
+            active_loras,
         )?;
-        if params.mode == "video" {
-            crate::commands::api::validate_generation_loras_for_worker(
-                &config,
-                &state.gpu_manager,
-                preferred_worker,
-                &params.video_loras,
-            )?;
-        }
         crate::commands::api::generation_models_are_local_for_worker(
             &config,
             &state.gpu_manager,
@@ -101,6 +100,7 @@ pub async fn generate(
         crate::comfyui::nodes::verify_required_h3_nodes_for_generation(
             &state.http_client,
             &target_base_url,
+            target_auth.as_deref(),
             &params,
         )
         .await
@@ -119,7 +119,7 @@ pub async fn generate(
     let local_source_category = params
         .model_source_category
         .clone()
-        .filter(|_| models_are_local);
+        .filter(|_| models_are_local && params.mode != "video");
     if let Some(source_category) = local_source_category {
         let active_model = if params.use_split_model {
             params.diffusion_model.clone()
@@ -164,6 +164,7 @@ pub async fn generate(
         crate::comfyui::nodes::node_declares_input(
             &state.http_client,
             &target_base_url,
+            target_auth.as_deref(),
             "MooshieSaveVideo",
             "metadata_json",
         )

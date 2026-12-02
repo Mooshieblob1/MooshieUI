@@ -681,13 +681,27 @@ export async function downloadModel(
   filename: string,
   installDir?: string,
   expectedSha256?: string,
+  workerId?: number | null,
 ): Promise<void> {
-  return ipcInvoke("download_model", { url, category, filename, installDir, expectedSha256 });
+  return ipcInvoke("download_model", {
+    url,
+    category,
+    filename,
+    installDir,
+    expectedSha256,
+    ...(workerId != null ? { workerId } : {}),
+  });
 }
 
 /** Cancel an in-progress model download by filename. The backend deletes the partial file. */
-export async function cancelDownload(filename: string): Promise<void> {
-  return ipcInvoke("cancel_download", { filename });
+export async function cancelDownload(
+  filename: string,
+  workerId?: number | null,
+): Promise<void> {
+  return ipcInvoke("cancel_download", {
+    filename,
+    ...(workerId != null ? { workerId } : {}),
+  });
 }
 
 /**
@@ -2351,12 +2365,42 @@ export async function getGpuWorkers(): Promise<GpuWorkerStatus[]> {
   return ipcInvoke("get_gpu_workers");
 }
 
-export async function testRemoteWorker(url: string): Promise<RemoteWorkerProbeResult> {
-  return ipcInvoke("test_remote_worker", { url });
+export async function testRemoteWorker(
+  url: string,
+  authToken?: string | null,
+): Promise<RemoteWorkerProbeResult> {
+  const token = authToken?.trim();
+  return ipcInvoke("test_remote_worker", {
+    url,
+    ...(token ? { authToken: token } : {}),
+  });
 }
 
 export async function reconnectGpuWorker(workerId: number): Promise<GpuWorkerStatus> {
   return ipcInvoke("reconnect_gpu_worker", { workerId });
+}
+
+export async function parseColabPairing(
+  raw: string,
+): Promise<import("../types/index.js").ColabPairingPayload> {
+  return ipcInvoke("parse_colab_pairing", { raw });
+}
+
+export async function getColabWorkerStatus(
+  workerId: number,
+): Promise<import("../types/index.js").ColabWorkerStatus> {
+  return ipcInvoke("get_colab_worker_status", { workerId });
+}
+
+export async function setColabIdleTimeout(
+  workerId: number,
+  idleShutdownMinutes: number,
+): Promise<import("../types/index.js").ColabWorkerStatus> {
+  return ipcInvoke("set_colab_idle_timeout", { workerId, idleShutdownMinutes });
+}
+
+export async function stopColabWorker(workerId: number): Promise<void> {
+  return ipcInvoke("stop_colab_worker", { workerId });
 }
 export interface H3UpscalerStatus {
   ready: boolean;

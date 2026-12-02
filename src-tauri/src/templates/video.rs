@@ -2505,4 +2505,28 @@ mod tests {
             assert_eq!(&model_source(shift), chain[0].0);
         }
     }
+
+    #[test]
+    fn video_generation_ignores_stale_novelai_and_image_state() {
+        let mut params = video_params("fl2va");
+        params.checkpoint = "nai-diffusion-5-full".into();
+        params.input_image = Some("stale.png".into());
+        params.model_architecture = "mingimage".into();
+        params.use_split_model = true;
+        params.clip_model = None;
+        params.int8_fast_enabled = true;
+        params.refine_only = true;
+        params.upscale_enabled = true;
+        params.upscale_method = "seedvr2".into();
+
+        crate::templates::upscale_standalone::rewrite_novelai_request(&mut params)
+            .expect("video ignores stale NovelAI checkpoint");
+        assert_eq!(params.mode, "video");
+        crate::templates::validate_generation_params(&params)
+            .expect("video skips stale image architecture validation");
+        assert!(crate::architectures::required_node_classes(&params).is_empty());
+
+        let workflow = crate::templates::build_workflow(&params, 42, false);
+        assert_eq!(nodes_of_class(&workflow, "MooshieSaveVideo").len(), 1);
+    }
 }

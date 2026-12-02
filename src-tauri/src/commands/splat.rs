@@ -167,10 +167,13 @@ pub(crate) async fn worker_infos(state: &AppState) -> Result<Vec<(u32, Value)>, 
         if !matches!(status, WorkerStatus::Idle | WorkerStatus::Running) {
             return None;
         }
-        let info: Value = state
-            .http_client
-            .get(format!("{}/object_info", worker.base_url()))
-            .timeout(Duration::from_secs(10))
+        let info: Value = worker
+            .apply_auth(
+                state
+                    .http_client
+                    .get(format!("{}/object_info", worker.base_url()))
+                    .timeout(Duration::from_secs(10)),
+            )
             .send()
             .await
             .ok()?
@@ -239,11 +242,11 @@ pub(crate) async fn upload_input(
     ext: &str,
     prefix: &str,
 ) -> Result<String, AppError> {
-    let endpoint = state
+    let worker_handle = state
         .gpu_manager
         .worker(worker_id)
-        .ok_or_else(|| AppError::ConnectionFailed("The 3D worker is unavailable.".into()))?
-        .base_url();
+        .ok_or_else(|| AppError::ConnectionFailed("The 3D worker is unavailable.".into()))?;
+    let endpoint = worker_handle.base_url();
     let filename = format!("{prefix}{}.{ext}", uuid::Uuid::new_v4());
     let mime = match ext {
         "png" => "image/png",
@@ -257,11 +260,14 @@ pub(crate) async fn upload_input(
         .part("image", part)
         .text("type", "input")
         .text("overwrite", "false");
-    let uploaded: Value = state
-        .http_client
-        .post(format!("{endpoint}/upload/image"))
-        .multipart(form)
-        .timeout(Duration::from_secs(120))
+    let uploaded: Value = worker_handle
+        .apply_auth(
+            state
+                .http_client
+                .post(format!("{endpoint}/upload/image"))
+                .multipart(form)
+                .timeout(Duration::from_secs(120)),
+        )
         .send()
         .await?
         .error_for_status()?
@@ -332,11 +338,11 @@ pub(crate) async fn submit(
     }))
 }
 
-pub(crate) fn worker_url(
+pub(crate) fn worker_endpoint(
     state: &AppState,
     worker_id: u32,
     prompt_id: &str,
-) -> Result<String, AppError> {
+) -> Result<(String, Option<String>), AppError> {
     if prompt_id.is_empty()
         || prompt_id.len() > 128
         || !prompt_id
@@ -348,24 +354,33 @@ pub(crate) fn worker_url(
     state
         .gpu_manager
         .worker(worker_id)
-        .map(|worker| worker.base_url().trim_end_matches('/').to_string())
+        .map(|worker| {
+            (
+                worker.base_url().trim_end_matches('/').to_string(),
+                worker.auth_token(),
+            )
+        })
         .ok_or_else(|| AppError::Other("The 3D GPU worker is no longer configured.".into()))
 }
 
 pub(crate) async fn history(
     state: &AppState,
     base: &str,
+    auth_token: Option<&str>,
     prompt_id: &str,
 ) -> Result<Value, AppError> {
-    Ok(state
-        .http_client
-        .get(format!("{base}/history/{prompt_id}"))
-        .timeout(Duration::from_secs(30))
-        .send()
-        .await?
-        .error_for_status()?
-        .json()
-        .await?)
+    Ok(crate::comfyui::gpu_manager::apply_bearer_auth(
+        state
+            .http_client
+            .get(format!("{base}/history/{prompt_id}"))
+            .timeout(Duration::from_secs(30)),
+        auth_token,
+    )
+    .send()
+    .await?
+    .error_for_status()?
+    .json()
+    .await?)
 }
 
 /// The saved `.ply`, if this history entry has one at the expected path.
@@ -420,8 +435,8 @@ pub(crate) async fn status_with(
     worker_id: u32,
     complete: fn(&Value) -> Result<Value, AppError>,
 ) -> Result<Value, AppError> {
-    let base = worker_url(state, worker_id, prompt_id)?;
-    let history = history(state, &base, prompt_id).await?;
+    let (base, auth) = worker_endpoint(state, worker_id, prompt_id)?;
+    let history = history(state, &base, auth.as_deref(), prompt_id).await?;
     if let Some(entry) = history.get(prompt_id) {
         // History is final. Reconcile here too, so a lost websocket event
         // cannot keep the worker reserved after the job is done.
@@ -434,15 +449,18 @@ pub(crate) async fn status_with(
         }
         return complete(entry);
     }
-    let queue: Value = state
-        .http_client
-        .get(format!("{base}/queue"))
-        .timeout(Duration::from_secs(30))
-        .send()
-        .await?
-        .error_for_status()?
-        .json()
-        .await?;
+    let queue: Value = crate::comfyui::gpu_manager::apply_bearer_auth(
+        state
+            .http_client
+            .get(format!("{base}/queue"))
+            .timeout(Duration::from_secs(30)),
+        auth.as_deref(),
+    )
+    .send()
+    .await?
+    .error_for_status()?
+    .json()
+    .await?;
     for (field, status) in [("queue_running", "running"), ("queue_pending", "queued")] {
         if queue[field]
             .as_array()
@@ -460,22 +478,26 @@ pub(crate) async fn status_with(
 pub(crate) async fn fetch_output(
     state: &AppState,
     base: &str,
+    auth_token: Option<&str>,
     filename: &str,
     subfolder: &str,
     limit: usize,
 ) -> Result<Vec<u8>, AppError> {
-    let mut response = state
-        .http_client
-        .get(format!("{base}/view"))
-        .query(&[
-            ("filename", filename),
-            ("subfolder", subfolder),
-            ("type", "output"),
-        ])
-        .timeout(Duration::from_secs(300))
-        .send()
-        .await?
-        .error_for_status()?;
+    let mut response = crate::comfyui::gpu_manager::apply_bearer_auth(
+        state
+            .http_client
+            .get(format!("{base}/view"))
+            .query(&[
+                ("filename", filename),
+                ("subfolder", subfolder),
+                ("type", "output"),
+            ])
+            .timeout(Duration::from_secs(300)),
+        auth_token,
+    )
+    .send()
+    .await?
+    .error_for_status()?;
     let mut bytes = Vec::new();
     while let Some(chunk) = response.chunk().await? {
         if bytes.len() + chunk.len() > limit {
@@ -510,14 +532,15 @@ pub(crate) async fn ply(
     prompt_id: &str,
     worker_id: u32,
 ) -> Result<String, AppError> {
-    let base = worker_url(state, worker_id, prompt_id)?;
-    let history = history(state, &base, prompt_id).await?;
+    let (base, auth) = worker_endpoint(state, worker_id, prompt_id)?;
+    let history = history(state, &base, auth.as_deref(), prompt_id).await?;
     let output = ply_output(&history[prompt_id])?.ok_or_else(|| {
         AppError::Other("The 3D file is not available in ComfyUI history.".into())
     })?;
     let bytes = fetch_output(
         state,
         &base,
+        auth.as_deref(),
         output["filename"].as_str().unwrap_or(""),
         splat::OUTPUT_SUBFOLDER,
         PLY_LIMIT,

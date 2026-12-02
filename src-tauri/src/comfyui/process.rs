@@ -5,17 +5,26 @@ use crate::config::{AppConfig, ServerMode};
 use crate::error::AppError;
 use crate::state::AppState;
 
-/// True when ComfyUI's `/system_stats` endpoint responds with HTTP 2xx.
-pub async fn comfyui_health_ok(http_client: &reqwest::Client, health_url: &str) -> bool {
-    match http_client
-        .get(health_url)
-        .timeout(Duration::from_secs(5))
-        .send()
-        .await
-    {
+/// True when ComfyUI's `/system_stats` endpoint responds with HTTP 2xx,
+/// optionally attaching a Bearer token.
+pub async fn comfyui_health_ok_with_auth(
+    http_client: &reqwest::Client,
+    health_url: &str,
+    auth_token: Option<&str>,
+) -> bool {
+    let req = super::gpu_manager::apply_bearer_auth(
+        http_client.get(health_url).timeout(Duration::from_secs(5)),
+        auth_token,
+    );
+    match req.send().await {
         Ok(resp) => resp.status().is_success(),
         Err(_) => false,
     }
+}
+
+/// True when ComfyUI's `/system_stats` endpoint responds with HTTP 2xx.
+pub async fn comfyui_health_ok(http_client: &reqwest::Client, health_url: &str) -> bool {
+    comfyui_health_ok_with_auth(http_client, health_url, None).await
 }
 
 /// Parse a Windows `netstat -ano` line and return the PID when it is a TCP socket, the local port matches exactly, and it is in a listening state (foreign port is 0 or *).
@@ -1694,7 +1703,9 @@ pub async fn start_worker_process(
         }
         let base_url = worker.base_url();
         let health_url = format!("{}/system_stats", base_url);
-        if comfyui_health_ok(&state.http_client, &health_url).await {
+        let auth_token = worker.auth_token();
+        if comfyui_health_ok_with_auth(&state.http_client, &health_url, auth_token.as_deref()).await
+        {
             *worker.status.write().await = WorkerStatus::Idle;
             state.gpu_manager.worker_available.notify_one();
             log::info!(
@@ -1996,7 +2007,8 @@ pub async fn wait_for_worker_ready(
 ) -> Result<(), AppError> {
     let url = format!("{}/system_stats", worker.base_url());
     if worker.is_remote() {
-        if comfyui_health_ok(&state.http_client, &url).await {
+        let auth_token = worker.auth_token();
+        if comfyui_health_ok_with_auth(&state.http_client, &url, auth_token.as_deref()).await {
             *worker.status.write().await = WorkerStatus::Idle;
             state.gpu_manager.worker_available.notify_one();
             return Ok(());
@@ -2126,7 +2138,8 @@ pub async fn probe_and_attach_remote_worker(
         return false;
     }
     let health_url = format!("{}/system_stats", worker.base_url());
-    if comfyui_health_ok(&state.http_client, &health_url).await {
+    let auth_token = worker.auth_token();
+    if comfyui_health_ok_with_auth(&state.http_client, &health_url, auth_token.as_deref()).await {
         {
             let mut st = worker.status.write().await;
             if matches!(*st, WorkerStatus::Stopped | WorkerStatus::Error) {
@@ -2444,6 +2457,7 @@ mod tests {
                 vram_mode: None,
                 remote_url: None,
                 on_demand: false,
+                ..GpuWorkerConfig::default()
             },
             GpuWorkerConfig {
                 gpu_index: 1,
@@ -2453,6 +2467,7 @@ mod tests {
                 vram_mode: None,
                 remote_url: None,
                 on_demand: false,
+                ..GpuWorkerConfig::default()
             },
             GpuWorkerConfig {
                 gpu_index: 2,
@@ -2462,6 +2477,7 @@ mod tests {
                 vram_mode: None,
                 remote_url: None,
                 on_demand: false,
+                ..GpuWorkerConfig::default()
             },
         ];
         let manager = GpuManager::new(&config, reqwest::Client::new());
@@ -2526,6 +2542,7 @@ mod tests {
             vram_mode: None,
             remote_url: None,
             on_demand: false,
+            ..GpuWorkerConfig::default()
         });
         assert!(uses_configured_gpu_workers(&config));
     }
@@ -2541,6 +2558,7 @@ mod tests {
             vram_mode: None,
             remote_url: None,
             on_demand: false,
+            ..GpuWorkerConfig::default()
         });
 
         assert!(uses_configured_gpu_workers(&config));
@@ -2587,6 +2605,7 @@ mod tests {
                 vram_mode: None,
                 remote_url: Some(format!("http://{addr}")),
                 on_demand: true,
+                ..GpuWorkerConfig::default()
             }],
             ..AppConfig::default()
         };
@@ -2630,6 +2649,7 @@ mod tests {
                 vram_mode: None,
                 remote_url: Some(format!("http://127.0.0.1:{dead_port}")),
                 on_demand: true,
+                ..GpuWorkerConfig::default()
             }],
             ..AppConfig::default()
         };

@@ -71,6 +71,24 @@ pub struct GpuWorker {
     /// When true, automatic local distribution skips this worker; only explicit
     /// `target_worker` dispatches can use it.
     on_demand: AtomicBool,
+    /// Optional Bearer token for authenticated remote workers (e.g. Colab).
+    auth_token: std::sync::RwLock<Option<String>>,
+    /// Optional remote provider tag (e.g. "colab").
+    provider: std::sync::RwLock<Option<String>>,
+    /// Configured auto-idle shutdown timeout in minutes (0 = disabled).
+    idle_shutdown_minutes: std::sync::RwLock<Option<u32>>,
+}
+
+/// Apply `Authorization: Bearer <token>` to an outbound worker request when
+/// a non-empty token is provided.
+pub(crate) fn apply_bearer_auth(
+    req: reqwest::RequestBuilder,
+    token: Option<&str>,
+) -> reqwest::RequestBuilder {
+    match token.map(str::trim).filter(|t| !t.is_empty()) {
+        Some(t) => req.bearer_auth(t),
+        None => req,
+    }
 }
 
 impl GpuWorker {
@@ -115,6 +133,18 @@ impl GpuWorker {
             .filter(|s| !s.is_empty())
             .map(ToOwned::to_owned)
             .unwrap_or(default_label);
+        let auth_token = cfg
+            .auth_token
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned);
+        let provider = cfg
+            .provider
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| s.to_lowercase());
 
         Self {
             id,
@@ -136,7 +166,55 @@ impl GpuWorker {
             vram_mode: cfg.vram_mode.clone(),
             remote_url,
             on_demand: AtomicBool::new(cfg.on_demand),
+            auth_token: std::sync::RwLock::new(auth_token),
+            provider: std::sync::RwLock::new(provider),
+            idle_shutdown_minutes: std::sync::RwLock::new(cfg.idle_shutdown_minutes),
         }
+    }
+
+    pub fn auth_token(&self) -> Option<String> {
+        self.auth_token
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    pub fn has_auth_token(&self) -> bool {
+        self.auth_token
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_deref()
+            .is_some_and(|t| !t.trim().is_empty())
+    }
+
+    pub fn provider(&self) -> Option<String> {
+        self.provider
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    pub fn set_provider(&self, provider: Option<String>) {
+        *self.provider.write().unwrap_or_else(|e| e.into_inner()) = provider;
+    }
+
+    pub fn idle_shutdown_minutes(&self) -> Option<u32> {
+        *self
+            .idle_shutdown_minutes
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub fn set_idle_shutdown_minutes(&self, minutes: Option<u32>) {
+        *self
+            .idle_shutdown_minutes
+            .write()
+            .unwrap_or_else(|e| e.into_inner()) = minutes;
+    }
+
+    pub fn apply_auth(&self, req: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
+        let token = self.auth_token();
+        apply_bearer_auth(req, token.as_deref())
     }
 
     /// True when this worker targets an external ComfyUI URL rather than a
@@ -211,6 +289,19 @@ impl GpuWorker {
     }
 }
 
+/// Timeout for `POST /prompt` submissions. On-demand remote proxies (e.g. Colab)
+/// may allocate, bootstrap, and sync models synchronously inside `/prompt`, so
+/// give them a full cold-start window before timing out.
+pub(crate) fn prompt_submit_timeout(worker: &GpuWorker) -> Duration {
+    if worker.is_remote() && worker.is_on_demand() {
+        Duration::from_secs(900)
+    } else if worker.is_remote() {
+        Duration::from_secs(300)
+    } else {
+        Duration::from_secs(120)
+    }
+}
+
 /// Manages N GPU workers and distributes prompts across them.
 pub struct GpuManager {
     /// All workers, indexed by worker ID.
@@ -232,6 +323,7 @@ fn build_workers_from_config(config: &AppConfig) -> Vec<Arc<GpuWorker>> {
             vram_mode: None,
             remote_url: None,
             on_demand: false,
+            ..GpuWorkerConfig::default()
         };
         let worker = Arc::new(GpuWorker::new(0, &default_cfg, config.server_port));
         worker.set_endpoint(config.server_port, config.server_url.clone());
@@ -314,7 +406,7 @@ impl GpuManager {
                     return false;
                 }
                 if old.is_remote() {
-                    true
+                    old.auth_token() == candidate.auth_token()
                 } else {
                     old.gpu_index == candidate.gpu_index
                         && old.configured_port == candidate.configured_port
@@ -326,6 +418,8 @@ impl GpuManager {
                 reused_ids.insert(old.id);
                 old.set_label(candidate.label());
                 old.set_on_demand(candidate.is_on_demand());
+                old.set_provider(candidate.provider());
+                old.set_idle_shutdown_minutes(candidate.idle_shutdown_minutes());
                 if !old.is_remote() && config.gpu_workers.is_empty() {
                     old.set_endpoint(config.server_port, config.server_url.clone());
                 }
@@ -494,8 +588,12 @@ impl GpuManager {
                 }
                 WorkerStatus::Stopped | WorkerStatus::Error if worker.is_remote() => {
                     let health_url = format!("{}/system_stats", worker.base_url());
-                    if crate::comfyui::process::comfyui_health_ok(&self.http_client, &health_url)
-                        .await
+                    if crate::comfyui::process::comfyui_health_ok_with_auth(
+                        &self.http_client,
+                        &health_url,
+                        worker.auth_token().as_deref(),
+                    )
+                    .await
                     {
                         {
                             let mut st = worker.status.write().await;
@@ -630,11 +728,10 @@ impl GpuManager {
         let body = crate::comfyui::client::prompt_request_body(workflow, client_id);
 
         let url = format!("{}/prompt", worker.base_url());
-        let resp = self
-            .http_client
-            .post(&url)
+        let resp = worker
+            .apply_auth(self.http_client.post(&url))
             .json(&body)
-            .timeout(Duration::from_secs(120))
+            .timeout(prompt_submit_timeout(worker))
             .send()
             .await;
 
@@ -677,11 +774,10 @@ impl GpuManager {
         let body = crate::comfyui::client::prompt_request_body(workflow, client_id);
 
         let url = format!("{}/prompt", worker.base_url());
-        let resp = self
-            .http_client
-            .post(&url)
+        let resp = worker
+            .apply_auth(self.http_client.post(&url))
             .json(&body)
-            .timeout(Duration::from_secs(120))
+            .timeout(prompt_submit_timeout(worker))
             .send()
             .await;
 
@@ -785,6 +881,9 @@ impl GpuManager {
                 is_remote: w.is_remote(),
                 remote_url: w.remote_url.clone(),
                 on_demand: w.is_on_demand(),
+                has_auth_token: w.has_auth_token(),
+                provider: w.provider(),
+                idle_shutdown_minutes: w.idle_shutdown_minutes(),
             });
         }
         out
@@ -831,7 +930,7 @@ impl GpuManager {
                 .ok_or_else(|| AppError::ConnectionFailed("No GPU workers are ready".into()))?,
         };
         let url = format!("{}{}", worker.base_url(), path);
-        let resp = self.http_client.get(&url).send().await?;
+        let resp = worker.apply_auth(self.http_client.get(&url)).send().await?;
         if !resp.status().is_success() {
             let status = resp.status().as_u16();
             let body = resp.text().await.unwrap_or_default();
@@ -860,7 +959,11 @@ impl GpuManager {
             .await
             .ok_or_else(|| AppError::ConnectionFailed("No GPU workers are ready".into()))?;
         let url = format!("{}{}", worker.base_url(), path);
-        let resp = self.http_client.post(&url).json(body).send().await?;
+        let resp = worker
+            .apply_auth(self.http_client.post(&url))
+            .json(body)
+            .send()
+            .await?;
         if !resp.status().is_success() {
             let status = resp.status().as_u16();
             let body = resp.text().await.unwrap_or_default();
@@ -882,7 +985,7 @@ impl GpuManager {
             Some(id) => {
                 if let Some(w) = self.worker(id) {
                     let url = format!("{}/interrupt", w.base_url());
-                    self.http_client.post(&url).send().await?;
+                    w.apply_auth(self.http_client.post(&url)).send().await?;
                 }
             }
             None => {
@@ -890,7 +993,7 @@ impl GpuManager {
                     let status = *w.status.read().await;
                     if status == WorkerStatus::Running {
                         let url = format!("{}/interrupt", w.base_url());
-                        let _ = self.http_client.post(&url).send().await;
+                        let _ = w.apply_auth(self.http_client.post(&url)).send().await;
                     }
                 }
             }
@@ -900,7 +1003,8 @@ impl GpuManager {
 
     /// Get the first worker that is idle or running (for read-only model/sampler queries).
     /// Prefers non-on-demand workers; falls back to a ready on-demand worker only if
-    /// no standard worker is ready.
+    /// no automatic (non-on-demand) worker is enabled. While an automatic worker is still
+    /// starting up, return None so callers wait for it instead of querying an on-demand stub.
     pub(crate) async fn first_ready_worker(&self) -> Option<Arc<GpuWorker>> {
         let workers = self.workers_snapshot();
         for w in &workers {
@@ -911,6 +1015,9 @@ impl GpuManager {
             if status == WorkerStatus::Idle || status == WorkerStatus::Running {
                 return Some(Arc::clone(w));
             }
+        }
+        if self.has_enabled_auto_worker().await {
+            return None;
         }
         for w in &workers {
             let status = *w.status.read().await;
@@ -951,7 +1058,7 @@ impl GpuManager {
             .worker(worker_id)
             .ok_or_else(|| AppError::Other(format!("Unknown GPU worker {worker_id}")))?;
         let url = format!("{}/history/{}", worker.base_url(), prompt_id);
-        let resp = self.http_client.get(&url).send().await?;
+        let resp = worker.apply_auth(self.http_client.get(&url)).send().await?;
         if !resp.status().is_success() {
             let status = resp.status().as_u16();
             let body = resp.text().await.unwrap_or_default();
@@ -981,6 +1088,11 @@ pub struct WorkerStatusInfo {
     pub is_remote: bool,
     pub remote_url: Option<String>,
     pub on_demand: bool,
+    pub has_auth_token: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub idle_shutdown_minutes: Option<u32>,
 }
 
 /// Detect available NVIDIA GPUs via nvidia-smi.
@@ -1066,6 +1178,7 @@ pub fn auto_configure_workers(base_port: u16) -> Vec<GpuWorkerConfig> {
                 vram_mode,
                 remote_url: None,
                 on_demand: false,
+                ..GpuWorkerConfig::default()
             }
         })
         .collect()
@@ -1138,6 +1251,7 @@ mod tests {
             vram_mode: None,
             remote_url: Some("http://127.0.0.1:18188/".into()),
             on_demand: true,
+            ..GpuWorkerConfig::default()
         };
         let worker = GpuWorker::new(1, &cfg, 18288);
         assert!(worker.is_remote());
@@ -1172,6 +1286,7 @@ mod tests {
                     vram_mode: None,
                     remote_url: None,
                     on_demand: false,
+                    ..GpuWorkerConfig::default()
                 },
                 GpuWorkerConfig {
                     gpu_index: 0,
@@ -1181,6 +1296,7 @@ mod tests {
                     vram_mode: None,
                     remote_url: Some(remote_url),
                     on_demand: true,
+                    ..GpuWorkerConfig::default()
                 },
             ],
             ..AppConfig::default()
@@ -1265,6 +1381,7 @@ mod tests {
                     vram_mode: None,
                     remote_url: None,
                     on_demand: false,
+                    ..GpuWorkerConfig::default()
                 },
                 GpuWorkerConfig {
                     gpu_index: 0,
@@ -1274,6 +1391,7 @@ mod tests {
                     vram_mode: None,
                     remote_url: Some(format!("http://127.0.0.1:{dead_port}")),
                     on_demand: true,
+                    ..GpuWorkerConfig::default()
                 },
             ],
             ..AppConfig::default()
@@ -1350,5 +1468,155 @@ mod tests {
 
         local_task.abort();
         remote_task.abort();
+    }
+
+    #[tokio::test]
+    async fn authenticated_remote_worker_sends_bearer_token_and_omits_secret_from_status() {
+        use axum::{http::HeaderMap, http::StatusCode, routing::get, Json, Router};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let expected_auth = "Bearer colab-secret-123456".to_string();
+        let auth_check = expected_auth.clone();
+        let router = Router::new().route(
+            "/models/checkpoints",
+            get(move |headers: HeaderMap| {
+                let expected = auth_check.clone();
+                async move {
+                    if headers.get("authorization").and_then(|v| v.to_str().ok())
+                        == Some(expected.as_str())
+                    {
+                        (
+                            StatusCode::OK,
+                            Json(serde_json::json!(["colab_model.safetensors"])),
+                        )
+                    } else {
+                        (StatusCode::UNAUTHORIZED, Json(serde_json::json!({})))
+                    }
+                }
+            }),
+        );
+        let srv = tokio::spawn(async move {
+            axum::serve(listener, router).await.unwrap();
+        });
+
+        let config = AppConfig {
+            gpu_workers: vec![GpuWorkerConfig {
+                label: Some("Colab L4".into()),
+                remote_url: Some(format!("http://{addr}")),
+                on_demand: true,
+                auth_token: Some("colab-secret-123456".into()),
+                provider: Some("colab".into()),
+                idle_shutdown_minutes: Some(15),
+                ..GpuWorkerConfig::default()
+            }],
+            ..AppConfig::default()
+        };
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let manager = GpuManager::new(&config, client);
+        let worker = manager.worker(0).unwrap();
+        *worker.status.write().await = WorkerStatus::Idle;
+
+        let models = manager
+            .api_get_for_worker(Some(0), "/models/checkpoints")
+            .await
+            .unwrap();
+        assert_eq!(models, serde_json::json!(["colab_model.safetensors"]));
+
+        let statuses = manager.worker_statuses().await;
+        let serialized = serde_json::to_string(&statuses).unwrap();
+        assert!(!serialized.contains("colab-secret-123456"));
+        assert!(statuses[0].has_auth_token);
+        assert_eq!(statuses[0].provider.as_deref(), Some("colab"));
+        assert_eq!(statuses[0].idle_shutdown_minutes, Some(15));
+
+        srv.abort();
+    }
+
+    #[test]
+    fn prompt_submit_timeout_scales_for_remote_and_on_demand_workers() {
+        let local = GpuWorker::new(0, &GpuWorkerConfig::default(), 8188);
+        assert_eq!(prompt_submit_timeout(&local), Duration::from_secs(120));
+
+        let remote_always_on = GpuWorker::new(
+            1,
+            &GpuWorkerConfig {
+                remote_url: Some("http://127.0.0.1:8189".into()),
+                on_demand: false,
+                ..GpuWorkerConfig::default()
+            },
+            8188,
+        );
+        assert_eq!(
+            prompt_submit_timeout(&remote_always_on),
+            Duration::from_secs(300)
+        );
+
+        let remote_on_demand = GpuWorker::new(
+            2,
+            &GpuWorkerConfig {
+                remote_url: Some("http://127.0.0.1:18188".into()),
+                on_demand: true,
+                ..GpuWorkerConfig::default()
+            },
+            8188,
+        );
+        assert_eq!(
+            prompt_submit_timeout(&remote_on_demand),
+            Duration::from_secs(900)
+        );
+    }
+
+    #[tokio::test]
+    async fn first_ready_worker_waits_for_starting_local_worker_instead_of_on_demand() {
+        let config = AppConfig {
+            gpu_workers: vec![
+                GpuWorkerConfig {
+                    enabled: true,
+                    on_demand: false,
+                    ..GpuWorkerConfig::default()
+                },
+                GpuWorkerConfig {
+                    enabled: true,
+                    remote_url: Some("http://127.0.0.1:18188".into()),
+                    on_demand: true,
+                    ..GpuWorkerConfig::default()
+                },
+            ],
+            ..AppConfig::default()
+        };
+        let manager = GpuManager::new(&config, reqwest::Client::new());
+        let workers = manager.workers_snapshot();
+        *workers[0].status.write().await = WorkerStatus::Starting;
+        *workers[1].status.write().await = WorkerStatus::Idle;
+
+        assert!(manager.first_ready_worker().await.is_none());
+
+        *workers[0].status.write().await = WorkerStatus::Idle;
+        assert_eq!(manager.first_ready_worker().await.unwrap().id, 0);
+    }
+
+    #[tokio::test]
+    async fn first_ready_worker_falls_back_to_on_demand_when_no_auto_worker_enabled() {
+        let config = AppConfig {
+            gpu_workers: vec![
+                GpuWorkerConfig {
+                    enabled: false,
+                    on_demand: false,
+                    ..GpuWorkerConfig::default()
+                },
+                GpuWorkerConfig {
+                    enabled: true,
+                    remote_url: Some("http://127.0.0.1:18188".into()),
+                    on_demand: true,
+                    ..GpuWorkerConfig::default()
+                },
+            ],
+            ..AppConfig::default()
+        };
+        let manager = GpuManager::new(&config, reqwest::Client::new());
+        let workers = manager.workers_snapshot();
+        *workers[1].status.write().await = WorkerStatus::Idle;
+
+        assert_eq!(manager.first_ready_worker().await.unwrap().id, 1);
     }
 }
