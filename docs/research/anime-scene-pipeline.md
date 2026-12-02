@@ -47,7 +47,7 @@ Prototype character: a gender-swapped, tsundere take on a well-known character, 
 |---|---|---|---|
 | Voice design | ElevenLabs `POST /v1/text-to-voice/design`, `eleven_ttv_v3`, Japanese prompt | 3 previews, user picked one, saved via `POST /v1/text-to-voice` | Preview text only (a few hundred characters) |
 | Voice lines | `POST /v1/text-to-speech/{voice_id}`, `eleven_v4`, `language_code: "ja"`, stability 0.35 | 4 lines, 2 takes each. **User strongly preferred v4 over v3.** | 32 credits for 8 takes (v4); in a same-line test v4 cost 12 credits vs v3 44 |
-| Character sheet | NovelAI V4.5 + Precise Reference (`character&style`, strength 1.0, fidelity 1.0), 832x1216, 28 steps | 5 expressions, character fully consistent and matching the V5 master's style | 25 Anlas (5 per generation) |
+| Character sheet | NovelAI V4.5 Full + Precise Reference (`character&style`, strength 1.0, fidelity 1.0), 832x1216, 28 steps | 5 expressions, character fully consistent and matching the V5 master's style | 25 Anlas (5 per generation) |
 | Shot keyframes | Same, 1216x832, per-shot tag blocks; establishing shot without reference | 5 keyframes; one regenerated for setting accuracy | 20 Anlas (4 with reference; the no-reference shot was free on Opus) |
 | Mouth variants | V4.5 inpainting (`infill`) on small masks | **Failed**: grey, desaturated patches at every strength, RGB or RGBA, full or 1/8 mask | free |
 | Mouth variants (retry) | Crop around mouth, upscale to 1024x1024, img2img (strength 0.5 half, 0.65 to 0.72 open), feathered blend back | **Works**, colors match, no seam | free (inside Opus window) |
@@ -61,7 +61,7 @@ Measured Anlas: balance went from 9,780 to 9,735 over the run, exactly 5 per Pre
 
 1. **Never price from third-party tables.** The prototype quoted $3.70 for the draft from an aggregator table that silently included fal's 0.6 multiplier for video inputs; the real charge was $6.17. Price only from the provider's own published formula (section 6.6) and label every figure an estimate.
 2. **Safety filters are part of the contract.** ElevenLabs Voice Design rejected a prompt (HTTP 403 `blocked_generation`) when it described a teenage girl. When a character is flagged as a minor, a `blocked_generation` is final: MooshieUI shows it to the user with a clear message and never retries with a reworded age or a re-described character. MooshieUI must not try to get around any provider's safety filter.
-3. **Strict prompt filtering applies for young characters.** For characters flagged as minors, builders should apply age-appropriate prompt filtering automatically (`payload.rs:265-292`; keep that).
+3. **Body descriptors must be stripped for young characters.** The source image's metadata contained a body-shape tag. The prompt builder removed it before reuse. For characters flagged as minors, builders should drop body-shape tags and always add `nsfw` to Undesired Content (MooshieUI already prepends `nsfw` for Full models when absent, `payload.rs:265-292`; keep that).
 4. **V4.5 small-mask inpainting is unusable for mouth/eye edits through the API.** Use the face detailer's crop-img2img-blend method (`face_pass.rs`) instead. NovelAI's web UI has "Focused Inpainting" (upscales the region to about 1 MP first), which is probably why small edits work there; the API equivalent is doing the crop ourselves.
 5. **The audio reference is a voice and style hint, not a soundtrack.** No accessible official doc says otherwise (section 7.2). Design for both outcomes: keep Seedance's audio by default, offer the user's exact track as an alternative, and use the "mouth map" prompting technique (section 7.2, rule S10) to improve alignment.
 6. **Draft first.** Seedance 2.5 draft mode (480p, returns `draft_id`) let the user judge a full 28 s scene before paying for resolution. Make draft the default.
@@ -166,10 +166,10 @@ Muxing the exact voice track over the returned video ("use my exact voice" optio
 
 ### 5.5 NovelAI steps (reuse, small refactors)
 
-- **Keyframes and expression references**: `GenerationParams` with `novelai.director_references` (`params.rs:84-101`), V4.5 (`models.rs:52-108`). Run through `novelai::build_request` (`mod.rs:427`) and the client's `generate`/`generate_stream`. Reference images are letterboxed by `reference_canvas::letterbox_reference` (`reference_canvas.rs:53`).
+- **Keyframes and expression references**: `GenerationParams` with `novelai.director_references` (`params.rs:84-101`), V4.5 Full only (`models.rs:52-108`). Run through `novelai::build_request` (`mod.rs:427`) and the client's `generate`/`generate_stream`. Reference images are letterboxed by `reference_canvas::letterbox_reference` (`reference_canvas.rs:53`).
 - **Mouth/expression variants (optional, mainly for a free "animatic" fallback)**: reuse the face detailer pieces with a caller-supplied rectangle instead of YOLO detection: `plan_crop` (`face_pass.rs:144`), `crop_request` (`face_detail.rs:302`), `generate_with_retry` (`:365`), `composite_face` (`face_pass.rs:404`). Make the private helpers `pub(crate)`. Prototype-tested strengths: 0.5 for parted lips, 0.6 to 0.72 for open mouth, context crop about 4x the mouth box. Do not ship blink variants; they failed.
 - **Cost**: add the Precise Reference surcharge (5 Anlas per generation, plus any per-reference charge NovelAI documents) to `novelaiCost.ts`. The current estimator would show these generations as free on Opus, which is wrong (measured, section 3).
-- Prompt hygiene for reuse: drop pose and expression tags from the master prompt so each shot sets its own; apply age-appropriate prompt filtering for minors; V4.5 prompts must be ASCII (official: no Japanese in V4.5 prompts).
+- Prompt hygiene for reuse: drop pose and expression tags from the master prompt so each shot sets its own; drop body-shape tags for minors; V4.5 prompts must be ASCII (official: no Japanese in V4.5 prompts).
 
 ### 5.6 Gallery ingest of a non-ComfyUI mp4
 
@@ -335,7 +335,7 @@ Official: [Precise Reference](https://docs.novelai.net/en/image/precisereference
 
 - **Scope** (section 2): the whole feature depends on the maintainer accepting user-keyed cloud video.
 - **Audio reference semantics** are undocumented; users who need their exact voice may get a re-synthesized one. Mitigated by the exact-voice mux option and the mouth map, not solved.
-- **Content policy**: young characters trigger provider filters (ElevenLabs Voice Design did; fal did not for this everyday scene). Builders must keep prompts age-appropriate and surface provider moderation errors clearly as final. MooshieUI must not try to bypass any provider filter.
+- **Content policy**: young characters trigger provider filters (ElevenLabs Voice Design did; fal did not for this everyday scene). Builders must keep prompts innocent and strip body descriptors; surface provider moderation errors clearly and treat them as final. MooshieUI must not try to bypass any provider filter.
 - **Character IP**: users will reference existing franchises; that is the user's responsibility under each provider's terms, but the UI should not ship franchise-specific presets.
 - **Price drift**: provider prices and formulas change; `price.rs` constants carry a checked date and the UI labels figures as estimates.
 - **Provider churn**: Seedance 2.0 to 2.5 changed limits within months; keep limits in capabilities data.

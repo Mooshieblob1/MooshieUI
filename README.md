@@ -72,7 +72,7 @@ Technical references and project planning documents are indexed in [docs/README.
 > New features land in most releases. See [the release notes](docs/RELEASE_NOTES.md) for what changed in the latest version.
 
 - **Image generation and editing** - text to image, image to image, inpainting with a built-in canvas/mask editor, and Image Edit for Qwen Image Edit/Edit Plus, Flux.1 Kontext, Flux.2 Klein, FLUX 3 Klein, Krea 2 (Identity Edit, General Edit and Style Reference LoRAs), MiniMax-H3-Image (up to 16 references) and Anima ReStyler. Work in several generation tabs at once and save a tab's settings as a Profile.
-- **NovelAI backend** - V5, V4.5 and V4, with character prompts and positioning, supported reference modes, Anlas estimates, Enhance/Upscale/Variations, Director Tools and a dedicated face detailer. Hosted users and moderators can save their own encrypted API key.
+- **NovelAI backend** - V5 Full/Curated, V4.5 Full and V4 Full, with character prompts and positioning, supported reference modes, Anlas estimates, Enhance/Upscale/Variations, Director Tools and a dedicated face detailer. Hosted users and moderators can save their own encrypted API key.
 - **Video generation** - MiniMax H3 text-to-video, first/last frames and reference images; preset or custom model stacks, a shot timeline, [Standard and Larryvrh/LightX2V/PDD Turbo methods](docs/VIDEO.md), retained drafts with experimental 2× refinement, TeaCache, animated live previews, RIFE/GMFSS interpolation, a gallery player and MP4/animated-image export.
 - **Music studio** - YuE2 songs, native SheetSage2 covers and score-aware assistance through your configured Prompt Assistant. [Review and edit scores](docs/MUSIC.md), preview melodies, export MIDI, generate sequential candidates, compare saved versions and export projects with original FLAC and settings. Review recognized lyrics and approximate cover timing using xAI transcription and your assistant, with playable evidence. Includes playlists, shared playback, manual lyric timing, reference-song lookup, temporary song-link imports, style analysis from selected audio sections, reusable style profiles, volume-matched A/B listening, scoped edits with before/after previews, and an arrangement-planning prototype.
 - **Image to 3D (experimental, off by default)** - turn one picture of a character or object into a textured mesh (`.glb`) with [Pixal3D](https://github.com/TencentARC/Pixal3D), or a 3D Gaussian splat with [Idol](https://huggingface.co/speridlabs/idol) (about 7 GB of VRAM), both on ComfyUI's own nodes. Spin it in the built-in viewer, keep it in a device-local library and export `.glb`, `.ply` or `.splat`. Start from a file, a paste or any gallery image. [Details](docs/IMAGE_TO_3D.md).
@@ -160,7 +160,7 @@ MooshieUI also ships custom ComfyUI nodes (tiled diffusion, soft/smart guidance,
 | Generation transport | ComfyUI REST/WebSocket and NovelAI HTTP/streaming through Rust |
 | Prompt Assistant | Local llama.cpp, configured external LLM endpoint, or [ChatGPT / Gemini account sign-in](docs/PROMPT-ASSISTANT-SIGN-IN.md) |
 | Inference | ONNX Runtime (`ort`) for WD v3 image interrogation |
-| Autocomplete | Structured + Anima tag databases (~140k tags) |
+| Autocomplete | Danbooru + Anima tag databases (~140k tags) |
 | i18n | 12 languages, checked key/placeholder parity, runtime switching |
 | Build | Vite 6 + `@sveltejs/vite-plugin-svelte` |
 
@@ -261,7 +261,7 @@ Auto-installed into ComfyUI alongside MooshieUI's own nodes:
 - **[CLIPSeg](https://huggingface.co/CIDAS/clipseg-rd64-refined)** (CIDAS) - text-prompted region detection for `<segment:...>` refinement.
 - **Face detection models** - [Anzhc's YOLOs](https://huggingface.co/Anzhc/Anzhcs_YOLOs) (default face segmentation) and [ADetailer models](https://huggingface.co/Bingsu/adetailer) (Bingsu) for Face Fix.
 - **Upscalers** - OmniSR, SPAN, and DAT (IllustrationJaNai) model weights hosted by [Acly](https://huggingface.co/Acly/Omni-SR) and [AshtakaOOf](https://huggingface.co/AshtakaOOf/safetensored-upscalers).
-- **Prompt Assistant LLMs** - [Qwen](https://huggingface.co/Qwen) (Alibaba) instruct and vision models and [DanTagGen](https://huggingface.co/KBlueLeaf/DanTagGen-delta) (KBlueLeaf), with GGUF quantizations by [bartowski](https://huggingface.co/bartowski).
+- **Prompt Assistant LLMs** - [Qwen](https://huggingface.co/Qwen) (Alibaba) instruct and vision models and [DanTagGen](https://huggingface.co/KBlueLeaf/DanTagGen-delta) (KBlueLeaf), with GGUF quantizations by [bartowski](https://huggingface.co/bartowski); [JoyCaption](https://huggingface.co/fancyfeast/llama-joycaption-beta-one-hf-llava) (fancyfeast) for image descriptions, GGUF by [concedo](https://huggingface.co/concedo).
 - **Supported architectures & recommended models** - [Anima](https://huggingface.co/circlestone-labs/Anima) (Circlestone Labs), [Mugen](https://huggingface.co/CabalResearch/Mugen) (CabalResearch), Nanosaur (whose VAE builds on [Meta's DINOv3](https://github.com/facebookresearch/dinov3) and whose text encoder uses [Google's Gemma 3](https://huggingface.co/google/gemma-3-270m)), [SDXL and its VAE](https://huggingface.co/stabilityai) (Stability AI), and [Juice](https://huggingface.co/Enferlain/juice) (Enferlain).
 
 ### Watermarking
@@ -278,9 +278,9 @@ Auto-installed into ComfyUI alongside MooshieUI's own nodes:
 
 ### Data & services
 
-- **External model hubs** - model search, hash lookup, and metadata.
+- **[CivitAI](https://civitai.com/)** - model search, hash lookup, and metadata.
 - **[Hugging Face](https://huggingface.co/)** - hosting for nearly every model MooshieUI downloads.
-- **Tag taxonomies** - the tag databases behind autocomplete (~140k tags; Anima tag list curated by [BetaDoggo](https://huggingface.co/BetaDoggo)).
+- **[Danbooru](https://danbooru.donmai.us/)** and **[Gelbooru](https://gelbooru.com/)** - the tag taxonomies behind autocomplete (~140k tags; Gelbooru-derived Anima list curated by [BetaDoggo](https://huggingface.co/BetaDoggo)).
 - **[Animadex](https://animadex.net/)** - the character and LoRA database integration.
 - **[NovelAI](https://novelai.net/)** - the optional hosted image-generation backend, enhancement passes and Director Tools.
 - **[ElevenLabs](https://elevenlabs.io/)** and **[fal.ai](https://fal.ai/)** - the optional cloud voice and video providers behind Anime Scenes.
