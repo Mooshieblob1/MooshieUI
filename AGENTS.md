@@ -41,6 +41,7 @@ cargo clippy                 # Rust lint (run in src-tauri/)
 - **Model architectures**: new model families are declared once as an `ArchitectureSpec` in `src-tauri/src/architectures/<name>.rs`; the frontend reads `utils/architectures.ts` via `list_model_architectures`. Do not add new per-family match arms for a registered family (see [`docs/ARCHITECTURES.md`](docs/ARCHITECTURES.md)).
 - **Modals and popups (`use:portal`)**: put `use:portal` (`src/lib/utils/portal.ts`) on the outermost element of every `fixed` overlay or popup and keep it the sole top-level node of its `{#if}` branch (`node scripts/check-portals.mjs` in Guardrails CI enforces this; deliberate exceptions need `<!-- portal-exempt: reason -->`).
 - **External HTTP error bodies**: pass error bodies from external services through `src-tauri/src/http_error.rs` (`readable_body` / `detail_suffix`) and frontend `responseErrorText` (`src/lib/utils/ipc.ts`) so Cloudflare/proxy HTML never reaches the UI.
+- **CivitAI links**: route all "Open on CivitAI" model page links through `civitaiModelPageUrl()` (`src/lib/utils/civitaiUrl.ts`) so mature pages use `civitai.red` (API stays `civitai.com`).
 
 ## Release Process Gotchas
 

@@ -44,7 +44,7 @@ holds a GitHub token.
    `src-tauri/src/metadata/`, JXL decode), model files and their metadata, zip
    archives, and ComfyUI workflow JSON.
 5. **Responses from remote services**: ComfyUI's HTTP and WebSocket API (it may
-   run on another machine), external model hubs, Hugging Face, NovelAI, ElevenLabs and
+   run on another machine), CivitAI, Hugging Face, NovelAI, ElevenLabs and
    GitHub. Treat these as untrusted data, never as code.
 
 ## Components that matter most / least

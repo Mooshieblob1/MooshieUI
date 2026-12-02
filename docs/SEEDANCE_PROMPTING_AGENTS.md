@@ -82,8 +82,9 @@ and stored in the clip's metadata.
 
 - A `content_policy_violation` from fal (HTTP 422, or a failed queue status) is
   shown to the user as final. Nothing retries it, rewords it or resubmits.
-- A minor-flagged scene always appends an age-appropriate everyday scene
-  constraint, including after the user edits the prompt (`job::final_prompt`).
+- A minor-flagged scene always ends with "age-appropriate everyday scene, fully
+  clothed, nothing suggestive", including after the user edits the prompt
+  (`job::final_prompt`).
 - Reference images are re-encoded before upload, so their embedded prompts and
   settings never leave the machine.
 

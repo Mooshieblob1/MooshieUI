@@ -53,8 +53,9 @@ globs: src/**/*.svelte,src/**/*.svelte.ts,src/**/*.ts
   - `neutral-500` (#737373) → Placeholder, muted text
   - `neutral-300` (#d4d4d4) → Primary text
 - **Accent colors & palettes**: Remapped in `app.css` to `--theme-accent-*`. Default is gold; alternatives (`nord`, `solarized`, `gruvbox`, `catppuccin`, `custom`) set via `data-palette`, plus light mode via `html.light`.
-- **Show, don't tell**: trust concise labels plus tooltips (`InfoTip` / `title`). Do not add explanatory `<p>` help text under controls or descriptive subtitles on model names. Keep group headers and toasts terse.
+- **Show, don't tell**: trust concise labels plus tooltips (`InfoTip` / `title`). Do not add explanatory `<p>` help text under controls or descriptive subtitles on model names (mark Full models with an `18+` pill; Curated gets none). Keep group headers and toasts terse.
 - **Redesign parity**: restyling work must keep full feature parity with existing components (options, limits, interactions).
+- **CivitAI links**: always build model page URLs with `civitaiModelPageUrl()` (`src/lib/utils/civitaiUrl.ts`), never hardcode `civitai.com`.
 - **Hover Reveal**: Use Tailwind `group` + `group-hover:` utility class patterns.
 - **Mobile / Touch Targets**:
   - Minimum hit area of 44px (`touch-target` class).

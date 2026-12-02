@@ -15,7 +15,7 @@ See the [wiki comparison](https://github.com/Mooshieblob1/MooshieUI/wiki/Control
 |--------|-----------|-----------------------|
 | Flux.1 (flux1d, flux1s, flux1krea) | Flux Redux | None (core ComfyUI) |
 | SD1.5 (sd15) | IP-Adapter Plus | ComfyUI_IPAdapter_plus |
-| SDXL-family (sdxl) | IP-Adapter Plus | ComfyUI_IPAdapter_plus |
+| SDXL, Illustrious, Pony (sdxl, illustrious, pony) | IP-Adapter Plus | ComfyUI_IPAdapter_plus |
 | Anima (anima) | Anima Reference Adapter v2 or SnapRef (character reference), or Art style (style only) | ComfyUI-Anima-Ref-Adapter or SnapRef; Art style is bundled with MooshieUI |
 | All other families | Not supported | -- |
 
@@ -58,7 +58,7 @@ Place files in the paths shown, relative to your ComfyUI root.
   loader expects):
   https://huggingface.co/Comfy-Org/CLIP-ViT-H-14-laion2B-s32B-b79K_repackaged/resolve/main/split_files/clip_vision/CLIP-ViT-H-14-laion2B-s32B-b79K.safetensors
 
-### SDXL-family (IP-Adapter Plus)
+### SDXL / Illustrious / Pony (IP-Adapter Plus)
 
 **models/ipadapter/**
 

@@ -11,7 +11,8 @@ For setup and everyday use, see the [NovelAI wiki guide](https://github.com/Moos
 ## 1. What the user gets
 
 1. An API key field in Settings, in its own NovelAI section.
-2. Four new entries in the model dropdown: NovelAI V5, V4.5, V4.
+2. Four new entries in the model dropdown: NovelAI V5 Full, V5 Curated,
+   V4.5 Full, V4 Full.
 3. Selecting a NovelAI model adapts the UI. Controls that do not apply to
    NovelAI are hidden, NovelAI-only controls appear.
 4. NovelAI inpainting and img2img replace ComfyUI's while in NovelAI mode.
@@ -213,15 +214,15 @@ Vibe transfer does not go through this. Vibes are encoded server-side by
   base are composited into the uploaded input before mask application, and
   NovelAI upload helpers carry an in-memory local fallback (`nai_upload_*`)
   when ComfyUI is offline.
-- **V5 infill fallback alignment.** While `nai-diffusion-5`
-  routes `action: "infill"` to `nai-diffusion-4-5-inpainting`,
+- **V5 Curated infill fallback alignment.** While `nai-diffusion-5-curated`
+  routes `action: "infill"` to `nai-diffusion-4-5-curated-inpainting`,
   `models::effective_for_action` and frontend `effectiveNovelAiModelForAction`
-  automatically apply V4.5's capabilities (`params_version: 3`,
-  6-character cap, no V5 `alpha`/`auto_text`, V4.5 quality/UC presets,
+  automatically apply V4.5 Curated's capabilities (`params_version: 3`,
+  6-character cap, no V5 `alpha`/`auto_text`, V4.5 Curated quality/UC presets,
   and V4.5 Opus billing).
-- **V5 Medium effort.** NovelAI requires High effort while Precise
+- **V5 Full Medium effort.** NovelAI requires High effort while Precise
   References are active. When active Precise References apply (i.e. non-infill),
-  both the payload builder and UI force High effort (`nai-diffusion-5`,
+  both the payload builder and UI force High effort (`nai-diffusion-5-full`,
   user steps/sampler/UC/CFG rescale) without overwriting the stored `effort`
   setting, so removing or disabling references restores Medium automatically.
 - **Per-reference enable, uploader, and send-to parity.** Each
@@ -230,7 +231,7 @@ Vibe transfer does not go through this. Vibes are encoded server-side by
   provides multi-file drag-drop, clipboard paste, browse, and gallery pick
   alongside **Add to Precise Reference** actions in gallery, lightbox, session,
   live preview, Model Hub, and Characters; V5 Prompt Enhance, Image Enhance, and
-  Style Creator keep references attached (including across preset Undo) and warn
+  Style Creator keep references attached (including across Curate Undo) and warn
   when active references apply.
 - **Experimental multi-character isolation.** Enabled via Settings -> Appearance
   (**Experimental: Multi-character Precise Reference**), this lets each
@@ -254,19 +255,20 @@ Vibe transfer does not go through this. Vibes are encoded server-side by
 `precise_reference_inpainting`, `precise_reference_canvas`,
 `precise_reference_fidelity`, `precise_reference_strength_max`,
 `outfit_references`, `vibe_transfer`, `character_negatives`, `inpainting_id`,
-`alpha`, `auto_text`, `max_characters`). V5 have
+`alpha`, `auto_text`, `max_characters`). V5 Full and V5 Curated have
 `precise_reference: true` with V5's bucketing, outfit, strength, infill, and
 fidelity capabilities; `vibe_transfer` remains `false` on V5 until NovelAI
 ships it.
 
-The same table also encodes an upstream substitution: V5's own
-inpainting model is still training, and NovelAI's client quietly uses V4.5's in the meantime, so the V5 entry carries
-`inpainting_id: "nai-diffusion-4-5-inpainting"` with a comment saying
-to point it back at `nai-diffusion-5-inpainting` once it ships. The TS
+The same table also encodes an upstream substitution: V5 Curated's own
+inpainting model is still training, and NovelAI's client quietly uses V4.5
+Curated's in the meantime, so `nai-diffusion-5-curated` carries
+`inpainting_id: "nai-diffusion-4-5-curated-inpainting"` with a comment saying
+to point it back at `nai-diffusion-5-curated-inpainting` once it ships. The TS
 mirror in `src/lib/utils/novelaiModels.ts` says the same thing, but the Rust
 table is the one `resolve_id` actually reads.
 
-`max_characters` is 22 on the V5 models (the count NovelAI demonstrated with
+`max_characters` is 22 on both V5 models (the count NovelAI demonstrated with
 free positioning) and 6 before them. The frontend reads it through
 `novelAiMaxCharacters(checkpoint)` to gate the Add button, the enhance
 character merge and metadata import; `payload.rs` truncates the active
@@ -398,7 +400,7 @@ gone (the value is baked into the token at encode time) and
 That last key is a decoy. NovelAI's team confirmed it is frontend logic and
 that the backend does nothing with the flag at all, which matches the
 measurement that first raised the question: a seed-1 pair on
-`nai-diffusion-4-5` with two vibes at 1.0 each came back pixel-identical
+`nai-diffusion-4-5-full` with two vibes at 1.0 each came back pixel-identical
 with the flag true and false. So `normalize_strengths()` in `payload.rs` does
 the division here instead, dividing each strength by their sum just before the
 request goes out. A sum of zero is left alone rather than divided by, and a
@@ -499,7 +501,7 @@ Enhance's neighbours in the same modal go two different ways, and which way
 each goes is decided by NovelAI, not by us.
 
 **Upscale is the one thing here that is its own endpoint.** `POST
-{IMAGE_BASE}/ai/upscale` takes `{image, model: "nai-diffusion-5",
+{IMAGE_BASE}/ai/upscale` takes `{image, model: "nai-diffusion-5-curated",
 declared_blur_sigma: 0}`, the body NovelAI's own web client sends, and returns
 the same ZIP of PNGs every other image call returns, so
 `response::unpack_images` handles it unchanged. It enlarges by a fixed 2x and
@@ -661,8 +663,8 @@ a local pass, face detailing operates directly on the base render.
    composite, preserving the final image dimensions.
 
 **Why img2img and not infill.** Infill switches to the model's
-`inpainting_id`. V5 has no inpainting model of its own and borrows 4.5
-V4.5's, so a masked face pass on V5 would be painted by a different
+`inpainting_id`. V5 Curated has no inpainting model of its own and borrows 4.5
+Curated's, so a masked face pass on V5 Curated would be painted by a different
 model than the image it is fixing, which defeats the whole point. NovelAI masks
 are also hard-edged at latent resolution (8 px blocks), so a border-ring mask
 buys no better seam than the pixel-space feather and costs the same.
@@ -782,11 +784,11 @@ prompt-chunk reference sigil (`@[chunk name]`), not an artist marker.
 That decision lives in one place: `generation.artistTagPrefix` and
 `formatArtistTag()`, with the pure string work in `src/lib/utils/artistTag.ts`.
 Matching and removal use the same prefix, and in NovelAI mode, where a bare
-artist tag looks like any other tag, the artist index is what tells
+artist tag looks like any other danbooru tag, the artist index is what tells
 them apart. Saved styles keep a narrower rule (`animaArtistTagPrefix`), because
 only Anima-family checkpoints were trained on `@artist`.
 
-The `artist:` prefix is dropped on the way out. The tag dataset stores entries with the
+The `artist:` prefix is dropped on the way out. Danbooru tags its posts with the
 bare artist name; `artist:` is the search-box category filter, and NovelAI's
 tag suggestion box uses the same word to filter suggestions to artists, which is
 how it ends up in prompts. The model never saw it, so it only spends tokens.
@@ -822,7 +824,7 @@ stated otherwise.
 - Desktop app, localhost callers, and admin accounts use the key stored in the
   app config, carried forward by `preserve_secrets()` so a config write that
   omits it cannot blank it. Clearing is explicit, through
-  `set_novelai_api_key("")`. This is the same handling the existing model hub key
+  `set_novelai_api_key("")`. This is the same handling the existing Civitai key
   gets. Regular hosted accounts do not use this path at all; see "Per-account
   keys" below.
 - Redacted to null in the config JSON sent to browser clients, alongside a
@@ -989,10 +991,10 @@ checks. They are not evidence that every listed check was run, and some describe
 behavior that later releases changed. Use sections 1–6 and the wiki for current
 behavior. Automated tests cover local logic, not live NovelAI account requests.
 
-### 2026-11-25 - Precise Reference enabled for NovelAI V5
+### 2026-11-25 - Precise Reference enabled for NovelAI V5 Full and V5 Curated
 
-**What changed.** NovelAI shipped Precise Reference for V5 on
-2026-11-24. MooshieUI now enables `precise_reference` on the V5 models with the
+**What changed.** NovelAI shipped Precise Reference for V5 Full and V5 Curated on
+2026-11-24. MooshieUI now enables `precise_reference` on both V5 models with the
 V5 protocol differences verified against `novelai.net`:
 
 - 97-entry aspect-ratio bucket cover-crop (`reference_canvas::bucket_reference`)
@@ -1003,16 +1005,16 @@ V5 protocol differences verified against `novelai.net`:
 - Strength range expanded to `0..5.0` (with clickable numeric editing); Fidelity
   hidden on V5 and pinned to `0.0` secondary strength.
 - Precise Reference omitted on V5 inpainting/outpainting (`infill`) with an inline
-  warning, and V5 Medium effort automatically forced to High effort while
+  warning, and V5 Full Medium effort automatically forced to High effort while
   active Precise References apply (restoring Medium once cleared).
 - `face_detail::crop_request` clears `vibes` and `director_references` so per-face
   img2img crops never bill 5 Anlas/ref/face or receive full-body/outfit cues.
 
-**Manual check.** With a live NovelAI key on V5:
+**Manual check.** With a live NovelAI key on V5 Full and V5 Curated:
 1. Generate with Character + Outfit + Style references (Strength > 1.0, e.g. 2.5)
    and toggle **Prefer same outfit**; verify 5 Anlas/ref surcharge matches NovelAI.
-2. Enable Medium effort on V5 with an active Precise Reference; confirm UI
-   locks Medium to High effort and generation uses `nai-diffusion-5` (restoring
+2. Enable Medium effort on V5 Full with an active Precise Reference; confirm UI
+   locks Medium to High effort and generation uses `nai-diffusion-5-full` (restoring
    Medium when the reference is removed).
 3. Switch to Inpainting with a Precise Reference attached; confirm warning appears,
    Anlas quote drops the reference surcharge, and infill succeeds cleanly.
@@ -1029,10 +1031,10 @@ Unauthenticated probes show the API host still serving its other routes (for
 example `/ai/generate-image` answers 400 for an empty body) but `/ai/upscale`
 answers 404 "Cannot POST /ai/upscale", the generic missing-route reply. The
 image host answers the same path with 401, so the route lives there now.
-External clients such as `novelai-python` still post to the API host, so they are no
+SillyTavern and `novelai-python` still post to the API host, so they are no
 reference this time; NovelAI's own web client is. Its bundle defines
 `UpscaleImage` as `ImageBackendUrl + "/ai/upscale"` and posts
-`{image, model, declared_blur_sigma}` with `model = "nai-diffusion-5"`
+`{image, model, declared_blur_sigma}` with `model = "nai-diffusion-5-curated"`
 and `declared_blur_sigma = 0` (JSON when its legacy-request debug flag is on,
 multipart otherwise; the image is base64 either way). It records the result as
 `width * 2` by `height * 2`, so the factor dropped from 4x to 2x. The upscale
@@ -1164,7 +1166,7 @@ request and nowhere else.
 | # | Step | Expected |
 |---|------|----------|
 | 1 | NovelAI mode, prompt `artist:jtveemo, 1girl, artist name`, generate | Rust log shows the payload prompt as `jtveemo, 1girl, artist name`; the image is in jtveemo's style |
-| 2 | Same prompt, add a character with prompt `1girl, artist:artist_a` and UC `artist:wlop` | Payload character prompt is `1girl, artist_a`, its UC is `wlop` |
+| 2 | Same prompt, add a character with prompt `1girl, artist:as109` and UC `artist:wlop` | Payload character prompt is `1girl, as109`, its UC is `wlop` |
 | 3 | Prompt `artist:foo, 1girl` then a `Text:` line reading `artist:foo` | Payload is `foo, 1girl` with the `Text:` line still reading `artist:foo` |
 | 4 | Open the generated image's metadata in the lightbox | The prompt shows `artist:jtveemo` as typed; the textarea is unchanged |
 
@@ -1282,7 +1284,7 @@ after it in the same flush and overwrote the result.
 ### 2026-08-26 - V5 battery costs, 22 seats, free placement, Text: blocks
 
 **Requested by:** the user: "V5 do the costs calculated after opus allowance
-is used up, update the character cap, check for V5 inpaint, and do the
+is used up, update the character cap, check for V5 curated inpaint, and do the
 Text: block support", then mid-way: "also for positioning characters, use a
 more free place anywhere system, where you can click and drag each character
 as a numbered circle to be placed anywhere on the image, use the selected
@@ -1301,9 +1303,10 @@ it gates the Add button, the enhance character merge and metadata import.
 `payload.rs` truncates to the same cap so a stale UI state cannot send more
 than the model seats. See section 2.6.
 
-**V5 inpaint borrows V4.5's.** Confirmed upstream: V5
-V5's inpainting model is still training and NovelAI substitutes V4.5's meanwhile. Both model tables now do the same, with a revert comment
-for when `nai-diffusion-5-inpainting` ships. See section 2.6.
+**V5 Curated inpaint borrows V4.5 Curated's.** Confirmed upstream: V5
+Curated's inpainting model is still training and NovelAI substitutes V4.5
+Curated's meanwhile. Both model tables now do the same, with a revert comment
+for when `nai-diffusion-5-curated-inpainting` ships. See section 2.6.
 
 **Text: blocks.** Quoted prompt text on V5 is appended as a trailing `Text:`
 block by `payload::with_text_blocks`; a manual `Text:` line disables it,
@@ -1376,7 +1379,7 @@ Steps 1 to 5 and 8 to 12 spend nothing; 6 and 7 are paid generations.
 | 3 | Battery still empty, switch to V4.5 | Free badge returns (V4.5 keeps the unconditional discount) |
 | 4 | V5 selected, add characters | Add button works up to 22, then disables; the limit note says 22 |
 | 5 | Switch to V4.5 with more than 6 characters in the list | Add disables at 6; a generation sends only the first 6 |
-| 6 | V5, inpaint an image | The request succeeds and respects the mask (V4.5 inpainting under the hood) |
+| 6 | V5 Curated, inpaint an image | The request succeeds and respects the mask (V4.5 Curated inpainting under the hood) |
 | 7 | V5 prompt containing `a sign saying "hello"` | The image renders the word; the quoted text became a trailing Text: block server-side |
 | 8 | Prompt already carrying a manual `Text:` line plus quotes | No second block is appended |
 | 9 | Set Position to Custom with characters present, press Edit positions | Modal opens with a black canvas at the selected aspect ratio, one numbered circle per enabled character |
@@ -1617,7 +1620,7 @@ malformed and nothing in the routing was broken.
 `image.novelai.net` returns **401** for `/ai/upscale` and **404** for a made-up
 path, so the endpoint appears to exist there and a failure reads as an auth or
 payload problem rather than as a host problem. The only way to tell them apart
-was to check what working clients do: `novelai-python` and
+was to check what working clients do: SillyTavern, `novelai-python` and
 NekoAI-JS all send generation to the image host and upscale to the API host,
 with the same four fields we send and no `model` among them.
 
@@ -1935,7 +1938,7 @@ Anlas, one image each.
 | # | Step | Expected |
 |---|------|----------|
 | 1 | Select NovelAI V4.5 or V4, open the NovelAI advanced section | No Transparent BG checkbox |
-| 2 | Switch to NovelAI V5 | Transparent BG appears under Variety+ |
+| 2 | Switch to NovelAI V5 Full | Transparent BG appears under Variety+ |
 | 3 | Hover its info tip | Explains that V5's VAE is the first with a real alpha channel |
 | 4 | Tick it, generate a simple subject (`1girl, standing`) | Result is a cut-out, and the prompt box still shows exactly what you typed |
 | 5 | Open the result in something that shows transparency | Genuinely transparent, not white or black |
@@ -2086,14 +2089,14 @@ fails to clear it.
 14. A chatty preamble before the first label ("Sure, here you go"). Dropped by
     the parser, no problem line.
 15. No labels at all, just a bare prompt. Treated as BASE, no problem line.
-16. `1.2::rain, artist_a::` in BASE. The normalizer reorders to
-    `1.2::artist_a, rain::`. No problem line.
+16. `1.2::rain, as109::` in BASE. The normalizer reorders to
+    `1.2::as109, rain::`. No problem line.
 17. Preset UC junk (`worst quality`, `lowres`) in UC. The normalizer drops
     those tags; custom motif UC is kept. No problem line.
 
 **Digit suffix artist names.** Prompt:
 
-`artist:artist_a, artist:artist92, artist:k7, 1.4::artist:hito_(nito3), artist:2b_(pixiv)::`
+`artist:as109, artist:92m, artist:k7, 1.4::artist:hito_(nito3), artist:2b_(pixiv)::`
 
 Every token in the weighted span ends in a digit or a digit-bearing
 disambiguator. The check: the span survives the rewrite with the names intact
@@ -2122,7 +2125,7 @@ select is the fix. English on a tie is the intended default.
 
 1. Pick a ComfyUI checkpoint. The enhance button reads the normal label, it is
    disabled on an empty prompt box, and it rewrites in place with no modal.
-2. Pick a V5 checkpoint. The button reads "Enhance for V5" and stays
+2. Pick a V5 Curated checkpoint. The button reads "Enhance for V5" and stays
    enabled with the prompt box empty. Pressing it opens a modal that spans most
    of the window rather than the bottom panel, on the input stage.
 3. On the input stage, the language select lists the four tester languages with
@@ -2130,7 +2133,8 @@ select is the fix. English on a tie is the intended default.
    Ctrl+Enter in the box runs it.
 4. Press "copy existing prompt" with a prompt in the box. The text lands in the
    input. With the prompt box empty, the button is disabled.
-5. Pick a V5 checkpoint. Same controls, and the review subtitle says V5. The per-row token bars use the higher budget.
+5. Pick a V5 Full checkpoint. Same controls, and the review subtitle says V5
+   Full rather than V5 Curated. The per-row token bars use the higher budget.
 6. With no LLM backend configured, press Enhance for V5. The setup modal opens,
    and finishing setup opens the input stage rather than dropping the action.
 7. Run a rewrite. Every row on the review stage arrives ticked, including the
@@ -3130,7 +3134,7 @@ by hand (it compares whole tag strings, so `(artist:1)` and `artist` used to
 both survive).
 
 Rust regression tests were added to `prompt_syntax.rs` pinning the shapes the
-style store can emit, including a tag with escaped tag parentheses.
+style store can emit, including a tag with escaped Danbooru parentheses.
 
 **Testing required: yes,** small.
 
@@ -3204,7 +3208,7 @@ on `@artist`.
 **Fixed:** In NovelAI mode artist insert could only ever add. Duplicate
 detection, toggle-off and replace all tested `startsWith("@")`, which is never
 true when there is no sigil. Without a sigil an artist tag is indistinguishable
-from any other tag, so the artist index is what identifies one now. If
+from any other danbooru tag, so the artist index is what identifies one now. If
 the index has not loaded the code adds rather than guessing, so nothing gets
 silently eaten.
 
@@ -3286,8 +3290,8 @@ Remaining steps not run and not needed.
 | 4 | Generate after that restart | Works, and **no** 2 Anlas is charged this time |
 | 5 | Move that vibe's Information extracted slider | The badge disappears immediately |
 | 6 | Generate | 2 Anlas is charged and the badge comes back |
-| 7 | Switch the model from V4.5 to V4 | The badge disappears without touching the sliders |
-| 8 | Switch back to V4.5 | The badge returns, because that token was never thrown away |
+| 7 | Switch the model from V4.5 Full to V4 Full | The badge disappears without touching the sliders |
+| 8 | Switch back to V4.5 Full | The badge returns, because that token was never thrown away |
 | 9 | Move only the Strength slider | The badge stays on, and the next generation charges no encode |
 | 10 | Fix the seed, add two vibes at 1.0 and 1.0, generate, then tick Normalize strengths and generate again | Superseded: see the entry above. As shipped here the two images matched, because the flag was inert |
 | 11 | Restart with the checkbox ticked | It is still ticked |
@@ -3323,19 +3327,20 @@ traced to NovelAI ignoring the flag and fixed in the entry above.
 shape. Every V4 and V4.5 generation with a vibe attached failed with an opaque
 500. Reference images now go through `/ai/encode-vibe` first.
 
-**Testing required: yes. Done 2026-08-23: all nine steps pass on both V4.5 and V4.** This also unblocked the Phase E checklist below, which
+**Testing required: yes. Done 2026-08-23: all nine steps pass on both V4.5
+Full and V4 Full.** This also unblocked the Phase E checklist below, which
 could not be run past step 7.
 
 | # | Step | Expected |
 |---|------|----------|
-| 1 | Note the Anlas balance, then generate on V4.5 with one Vibe Transfer image | An image comes back instead of an error |
+| 1 | Note the Anlas balance, then generate on V4.5 Full with one Vibe Transfer image | An image comes back instead of an error |
 | 2 | Check the balance again | Down by the generation cost plus 2 Anlas for the encode |
 | 3 | Generate again without touching the vibe | Works, and this time no extra 2 Anlas is spent |
 | 4 | Move the vibe's Information extracted slider, generate | Another 2 Anlas is spent, and the result visibly changes |
 | 5 | Move only the Strength slider, generate | No extra 2 Anlas |
 | 6 | Add a second vibe image, generate | Both influence the result; 2 Anlas charged for the new one only |
 | 7 | Restart the app, generate with the same vibe | Works; 2 Anlas is charged again (superseded: tokens now persist, see the entry above) |
-| 8 | Generate on V4 with a vibe | Works the same way |
+| 8 | Generate on V4 Full with a vibe | Works the same way |
 | 9 | Remove all vibes, generate | Normal generation, no encode charge |
 
 **Do not skip:** 1, 3. Those are the fix itself and the cache that keeps it
@@ -3472,10 +3477,10 @@ and 8 of the second.
 | 7 | ComfyUI backend, 1024x1024. Load a 1216x832 image | Reads 3 : 2, resolution recomputed to 3:2 at side 1024 on the 8 grid |
 | 8 | ComfyUI backend at 21:9, switch to a NovelAI model | Ratio still reads 21 : 9, dimensions only snap to the 64 grid |
 
-### 2026-09-07 - Enhance for V5 follows V5 prompting
+### 2026-09-07 - Enhance for V5 follows V5 Full / Curated prompting
 
 **Requested by:** the user: make the existing Enhance for V5 path work like
-the V5 prompting specs (hybrid tags + NL, custom UC only,
+the V5 Full and V5 Curated prompting specs (hybrid tags + NL, custom UC only,
 no quality stacks, digit-suffix artist spans).
 
 **What was wrong.** The rewrite asked for a quota of emphasised tags and a
@@ -3491,7 +3496,8 @@ V5 pack.
   camera, layout and mood. Default complexity is `high complexity`. Emphasis
   is for locking or killing a motif, not a quota. UC is custom motif only
   and may be empty when the preset is on. Quality / aesthetic filler is
-  forbidden in every field.
+  forbidden in every field. Explicit ideas keep real Danbooru tags; the
+  rewrite does not sanitize them and does not invent them.
 - The normalizer now does the work the spec already promised: digit-suffix
   names go first inside `n::...::` spans (trailing comma when every token
   still ends in a digit), quality filler and preset quality-UC junk are
@@ -3509,9 +3515,10 @@ on the panel; the rewrite still returns labelled fields only.
 
 | # | Step | Expected |
 |---|------|----------|
-| 1 | V5, Enhance for V5, `a girl standing in the rain at night, neon signs` | Review BASE is a tag line plus 1-3 NL sentences, includes `high complexity`, no `masterpiece` / `best quality` / `very aesthetic`. UC is short or empty, no `lowres` / `worst quality` |
-| 2 | Same idea on V5 | Review subtitle says V5. NL body may be longer. Still no quality stack |
-| 4 | `1.2::rain, artist_a::` in a rewrite that keeps that artist span | Applied BASE has `1.2::artist_a, rain::` |
+| 1 | V5 Curated, Enhance for V5, `a girl standing in the rain at night, neon signs` | Review BASE is a tag line plus 1-3 NL sentences, includes `high complexity`, no `masterpiece` / `best quality` / `very aesthetic`. UC is short or empty, no `lowres` / `worst quality` |
+| 2 | Same idea on V5 Full | Review subtitle says V5 Full. NL body may be longer. Still no quality stack |
+| 3 | Instruction that is explicit | Real Danbooru tags in BASE/CHAR, not euphemisms |
+| 4 | `1.2::rain, as109::` in a rewrite that keeps that artist span | Applied BASE has `1.2::as109, rain::` |
 | 5 | First enhance after this change, same backend as before | Skill authoring runs once (notes cache miss), then later rewrites skip it |
 
 ### 2026-09-07 - The comma before Text: was still there
@@ -3702,7 +3709,7 @@ reports its four pre-existing errors, none in these files).
 ### 2026-09-08 - Character Reference always 400'd (issue #665)
 
 **Reported by:** neopawlitans, on v2.2.7: any generation with a Character
-Reference image on `nai-diffusion-4-5` failed with
+Reference image on `nai-diffusion-4-5-full` failed with
 `API error (400): Error encoding v4 director references: non-200 response:
 400`. The feature had never worked; it shipped broken in PR #618 and survived
 to v2.2.7, because the Phase E checklist only tested the vibe-vs-reference
@@ -3749,7 +3756,7 @@ these files).
 
 | # | Step | Expected |
 |---|------|----------|
-| 1 | Pick `nai-diffusion-4-5`, add a Precise Reference image with an odd aspect ratio (a wide crop, a tall crop), generate | The image generates. No 400 |
+| 1 | Pick `nai-diffusion-4-5-full`, add a Precise Reference image with an odd aspect ratio (a wide crop, a tall crop), generate | The image generates. No 400 |
 | 2 | Repeat with a square image and with an already 1024x1536 image | Both generate |
 | 3 | Move the Fidelity slider to 0.00 and generate, then to 1.00 and generate | Low fidelity strays from the reference, high fidelity tracks it closely |
 | 4 | Move Strength across its range | The reference's influence changes independently of Fidelity |
@@ -3861,7 +3868,7 @@ and closing it keeps the conversation and any answer still on its way.
 - Everything the modal had is in the composer or under Options: reference
   images (upload, paste, gallery, or paste an image into the box) with labels,
   Edit current prompt, Copy existing prompt, Isolate outfits on the current
-  prompt, the V5 language, recommended preset, Keep artists and safety rules, the general
+  prompt, the V5 language, Curate it, Keep artists and minors rule, the general
   Enhance's length and artist tags, and Use memory notes. V5 notes, validator
   problems, canon differences (Keep saved / Use canon redo the answer), the H3
   format warning and idle note show on the answer. The newest answer has Retry.
