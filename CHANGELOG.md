@@ -1,5 +1,17 @@
 # Changelog
 
+## What's New in v2.4.20
+
+### Google Colab Cloud GPU Workers
+- **Connect Google Colab GPU**: added **Connect Colab GPU** under **Settings > GPU** with a guided **Connect Google Colab GPU** modal (**Open in Google Colab**, **Copy notebook URL**, paid Compute Units confirmation, one-paste **Pairing code**, **Manual URL & Bearer token** fallback, and **Test & Connect**) backed by the included `colab/mooshieui_colab_worker.ipynb` notebook and authenticated `colab/worker_proxy.py` reverse proxy.
+- **Bearer auth, idle shutdown, and remote Model Hub downloads**: added **Bearer token** authentication across remote worker HTTP and WebSocket calls (stored securely and redacted in logs), **Idle shutdown** timers and **Stop Runtime** / **Confirm Stop** controls in **Settings > GPU** and GPU Status (with remaining idle countdown and **Drive** badge), and a **Target GPU** selector in **Model Hub** (`Local (this PC)` or any connected remote/Colab worker) to download checkpoints, LoRAs, and other models directly onto the remote runtime.
+
+### Fixes
+- **Video mode with NovelAI selected in Image mode**: fixed video generation failing with an invalid NovelAI model error when a NovelAI checkpoint, image model architecture, input image, or image LoRA was left over from Image mode.
+- **On-demand remote worker reliability and diagnostics**: scaled prompt submission timeouts for cold-starting **On-demand** remote workers (up to 15 minutes for on-demand remotes, 5 minutes for always-on remotes, 2 minutes locally), made automatic local dispatch wait for starting local workers instead of falling back to an **On-demand** remote worker, surfaced plain JSON proxy error messages clearly, handled `localStorage` quota errors cleanly when saving characters, and added per-worker status (with redacted URLs) and worker stderr logs to exported diagnostics.
+
+---
+
 ## What's New in v2.4.19
 
 ### Remote & On-Demand GPU Workers
