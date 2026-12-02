@@ -30,7 +30,7 @@
 ## What's New in v2.4.18
 
 ### NovelAI Face Detailer
-- **Masked inpaint, model controls, and higher-quality blending**: added **Repaint mode** (**img2img (crop)** or **Masked inpaint** using latent-quantized YOLO segmentation masks, with automatic `img2img` fallback on V5 Curated), **Use segmentation mask** blending (soft ellipse fallback for bbox detectors), **Match crop color** border RGB alignment, **Skip large faces** size guard, **Face effort** (**High** / **Medium**), **Disable Variety+ on crops**, and **Keep character reference** (stripping costume/style-only refs and vibes).
+- **Masked inpaint, model controls, and higher-quality blending**: added **Repaint mode** (**img2img (crop)** or **Masked inpaint** using latent-quantized YOLO segmentation masks, with automatic `img2img` fallback on compatible models), **Use segmentation mask** blending (soft ellipse fallback for bbox detectors), **Match crop color** border RGB alignment, **Skip large faces** size guard, **Face effort** (**High** / **Medium**), **Disable Variety+ on crops**, and **Keep character reference** (stripping costume/style-only refs and vibes).
 - **Multi-character matching, multi-family taggers, and local parity**: added Hungarian character-to-face assignment when **Custom** positions are off, matched character undesired-content merging, per-face auto prompting on the **Local checkpoint** engine, automatic fallback across all installed ONNX and Python taggers, artist/style tag preservation, and a compact one-click tagger status and **Download** widget under **Auto** in **NovelAI Face Detailer**.
 
 ### NovelAI Local Post-Processing & On-Demand Modal
@@ -45,9 +45,9 @@
 ## What's New in v2.4.17
 
 ### Local Image Tagger
-- **Dedicated Tagger tab**: added a standalone **Tagger** (**Image Tagger**) tab across desktop, mobile, and browser mode (plus **Open in Tagger** in gallery and lightbox menus) with 15 built-in taggers across **WD / PixAI** (5 WD Tagger v3 ONNX models with **WD EVA02 Large v3** default, **EVA02 Canary (2026)**, **PixAI v0.9**, and **PixAI v1.0**), **Animetimm** (**MobileNetV4**, **SwinV2 Base**, **CAFormer B36**, **EVA02 Large**, and **ConvNeXtV2 Huge**), **Camie v2**, and **OppaiOracle X1.1** (`Edu Only`), plus **Custom** WD v3 ONNX models and **Artist Similarity (Kaloscope 3.0)**.
+- **Dedicated Tagger tab**: added a standalone **Tagger** (**Image Tagger**) tab across desktop, mobile, and browser mode (plus **Open in Tagger** in gallery and lightbox menus) with 14 built-in taggers across **WD / PixAI** (5 WD Tagger v3 ONNX models with **WD EVA02 Large v3** default, **EVA02 Canary (2026)**, **PixAI v0.9**, and **PixAI v1.0**), **Animetimm** (**MobileNetV4**, **SwinV2 Base**, **CAFormer B36**, **EVA02 Large**, and **ConvNeXtV2 Huge**), and **Camie v2**, plus **Custom** WD v3 ONNX models and **Artist Similarity (Kaloscope 3.0)**.
 - **Hybrid ONNX and PyTorch runtime**: 13 taggers and Kaloscope 3.0 run natively via ONNX Runtime with no Python or ComfyUI required, while safetensors-only models (**EVA02 Canary (2026)** and **Animetimm ConvNeXtV2 Huge**) run in a persistent ComfyUI **PyTorch venv** worker with one-click **Install timm**, 180-second idle VRAM auto-unload, and manual **Unload Models**.
-- **Full tagger controls and batch export**: added drag-and-drop, file picker, clipboard paste, and **From Gallery** multi-select queues; **Simple** and **Advanced** per-category thresholds with **Keep my thresholds**; **Output Format** controls (**Booru format**, **Remove underscores**, **Escape parentheses ()**, **Include confidence scores**, **Randomize order**, **Max tags**, **Whitelist**, **Blacklist**, and interactive tag pills); Kaloscope Safebooru/Danbooru artist counts, hover previews, and links; **Send to Positive**, **Append Positive**, **Send to Negative**, and Describe with AI; **Save PNG** with embedded NovelAI-compatible tag chunks; and batch **Export .zip** of `.txt` caption files.
+- **Full tagger controls and batch export**: added drag-and-drop, file picker, clipboard paste, and **From Gallery** multi-select queues; **Simple** and **Advanced** per-category thresholds with **Keep my thresholds**; **Output Format** controls (**Underscore tag format**, **Remove underscores**, **Escape parentheses ()**, **Include confidence scores**, **Randomize order**, **Max tags**, **Whitelist**, **Blacklist**, and interactive tag pills); Kaloscope artist post counts, hover previews, and links; **Send to Positive**, **Append Positive**, **Send to Negative**, and Describe with AI; **Save PNG** with embedded NovelAI-compatible tag chunks; and batch **Export .zip** of `.txt` caption files.
 
 ### NovelAI Outpainting & Inpainting
 - **3 MP max-resolution solver and zero-distortion outpainting**: replaced hard `1536x2048` side caps with NovelAI's true 3 MP area ceiling (`<= 3,145,728` px in 64 px multiples), fixing HTTP 400 resolution-limit errors on wide or oversized outpaint and non-focused inpaint canvases while preserving original source aspect ratios and full-resolution compositing of untouched pixels. Added an independent **Target ratio / size** (`W x H` + presets) bar, **Max resolution (~3 MP)** toggle, `NAI: WxH` outgoing resolution readout, and fixed `box_blur_f32` feathering drift.
@@ -82,7 +82,7 @@
 - **PNG export for portraits, sheets, and Precise References**: added **Export** buttons across saved character **References**, **Card picture** fallback, the thumbnail menu, the **Portrait** / **Generate reference** dialog header and guide reference list, zoomed reference/character lightboxes, and portrait/reference completion toasts (alongside **Undo**). Exports prefer full-resolution gallery PNG bytes when available, fall back to stored reference or thumbnail image data, and save via the native Save dialog on desktop or browser download in web mode.
 
 ### Fixes
-- **External links in desktop mode**: fixed clicking **Open on CivitAI** and other external links (`target="_blank"`) opening two identical browser tabs in the desktop app.
+- **External links in desktop mode**: fixed clicking **Open on Model Hub** and other external links (`target="_blank"`) opening two identical browser tabs in the desktop app.
 
 ---
 
@@ -91,7 +91,7 @@
 ### NovelAI Inpainting & Outpainting
 - **Focused inpainting**: added **Focused inpainting** under **Image settings** (enabled by default in **Inpainting** mode). Small masked edits are cropped with surrounding context, upscaled to ~1 MP (capped to 4 MP on upload), generated at crisp resolution, and blended back into the full canvas with feathered edges; masks covering 75% or more of the canvas automatically run full-canvas.
 - **1:1 NovelAI web inpainting parity**: dedicated inpainting **Strength** (default `1.00`) now uses NovelAI's full infill model at `1.00` and color-corrected `img2img` below `1.00`, sends 8x8 latent-grid snapped binary masks with `noise: 0.0` and opaque RGB infill uploads, preserves original non-64-multiple canvas dimensions, clamps outpainting seam feathering, and keeps **Keep the area outside the mask** (`overlay`) accurate without alpha haloing on opaque images.
-- **Canvas, V5 Curated & offline polish**: **Inpaint Mask** is now the default brush target in the Canvas Editor, **Regular Inpaint** brush strokes composite onto the uploaded image before sending to NovelAI, NovelAI inpainting and outpainting now work even when ComfyUI is offline, V5 Curated infill automatically resolves V4.5 Curated model capabilities/presets/Anlas cost, and saved PNG metadata round-trips full `NativeInfillingRequest` parameters.
+- **Canvas, V5 & offline polish**: **Inpaint Mask** is now the default brush target in the Canvas Editor, **Regular Inpaint** brush strokes composite onto the uploaded image before sending to NovelAI, NovelAI inpainting and outpainting now work even when ComfyUI is offline, V5 infill automatically resolves V4.5 fallback capabilities/presets/Anlas cost, and saved PNG metadata round-trips full `NativeInfillingRequest` parameters.
 
 ### Prompt Assistant
 - **Persistent model setup & desktop fallback**: fixed Settings autosave wiping your configured **Prompt Assistant** model and setup state, added automatic fallback to an already-installed local assistant model on desktop when the saved model ID is unset or missing (skipping caption-only models), synced config on startup and model deletion, refreshed the Settings view immediately after installs/deletes, and added installed assistant models to diagnostic log exports.
@@ -101,7 +101,7 @@
 ## What's New in v2.4.12
 
 ### Prompt Assistant & Model Grounding
-- **Local & opt-in online Danbooru RAG**: Enhance and character chat now pull canonical Danbooru character tags, copyrights/series, artists, and general tags offline from the bundled corpus so smaller and mid-sized models hallucinate fewer character details. Enable **Online Danbooru character & tag lookup** under **Settings > Prompt Assistant** to fetch unknown character tags, series, and wiki summaries on demand (never sending your prompts) with a 30-day local SQLite cache.
+- **Local & opt-in online tag RAG**: Enhance and character chat now pull canonical character tags, copyrights/series, artists, and general tags offline from the bundled corpus so smaller and mid-sized models hallucinate fewer character details. Enable **Online character & tag lookup** under **Settings > Prompt Assistant** to fetch unknown character tags, series, and wiki summaries on demand (never sending your prompts) with a 30-day local SQLite cache.
 - **Prompt detail tiering & sliced rules**: added **Prompt detail tier** under **Settings > Prompt Assistant** (**Auto**, **Compact (4B-14B / local)**, **Standard (27B-35B / mini)**, and **Full (frontier models)**). Compact and Standard tiers slice NovelAI V5 and MiniMax H3 system instructions down to only the rules each request triggers and rank character memory notes by relevance to the current request, while Full preserves the complete prompt-cached specification.
 - **Structured JSON mode, Nous parity, and cleanup**: local and OpenAI-compatible external endpoints now use structured JSON output on Compact and Standard tiers (with automatic fallback if a server rejects `response_format`), **Nous Research** adds **Reasoning effort** and vision detection parity, reasoning `<think>` tags are stripped cleanly, unmatched emphasis brackets and post-retry restated character tags in `BASE` are repaired automatically, and provider HTTP 400/403/200 safety refusals report clearly.
 
@@ -136,7 +136,7 @@
 ## What's New in v2.4.9
 
 ### NovelAI V5 Precise Reference
-- **NovelAI V5 support**: **Precise Reference** now works on NovelAI Diffusion V5 Full and Curated with up to 8 images, **Character**, **Style**, **Character and style**, and V5 **Outfit** modes, **Prefer same outfit**, V5 `0` to `5` **Strength** (keeping **Fidelity** on V4.5), aspect-bucket crop fitting with preserved transparency, automatic **High** effort override on V5 Full Medium, and automatic infill/outpainting gating.
+- **NovelAI V5 support**: **Precise Reference** now works on NovelAI Diffusion V5 with up to 8 images, **Character**, **Style**, **Character and style**, and V5 **Outfit** modes, **Prefer same outfit**, V5 `0` to `5` **Strength** (keeping **Fidelity** on V4.5), aspect-bucket crop fitting with preserved transparency, automatic **High** effort override on V5 Medium, and automatic infill/outpainting gating.
 - **Unified uploader & parity controls**: attach images via drag-and-drop, click, clipboard paste, or **Gallery** in both **Precise Reference** and **Vibe Transfer**, toggle individual references on or off without removing them (disabled entries are neither sent nor billed), click thumbnails to zoom over a transparency checkerboard, press **Clear all**, or send images via **Add to Precise Reference** from gallery cards, lightbox, session images, live previews, Model Hub style previews (as **Style**), and character cards.
 - **Active PR visibility & character naming**: always-visible amber **PR** indicators show active targets and `+Anlas` above **Generate** (with one-click jump or remove), in the **NovelAI** section header, beside active prompt pills, on matched NovelAI character boxes, in Enhance / Image Enhance / Style Creator notices, and on the bottom **Characters** tab. Hovering any **PR** pill displays each active character's thumbnail, mode, and `+Anlas` (and expands the **Characters** tab pill inline); non-**Style** cards resolve saved characters automatically (by exact match, visual hash, or metadata) and include a character link dropdown (**No character linked** or any saved character).
 
@@ -205,22 +205,20 @@
 - **Dedicated Outpaint mode**: new **Outpaint** mode with directional **Top**, **Bottom**, **Left**, and **Right** padding controls, **Feather width**, quick presets, a live expanded-frame preview, and **Send to outpaint** actions from the preview and gallery. Works with both ComfyUI (`ImagePadForOutpaint`) and NovelAI padded infill, and adds outpaint overrides to MCP `generate_image`.
 
 ### Workflows, Prompts & Models
-- **Real `BREAK` chunking**: CLIP models (SD 1.5, SDXL, Illustrious, Pony, Mugen) now split `BREAK` chunks into separate `CLIPTextEncode` nodes chained with `ConditioningConcat`, and auto quality tags deduplicate cleanly across `BREAK` even without a comma.
-- **SDXL-family 64 px aspect buckets**: aspect ratio presets for SDXL, Illustrious, Pony, and Mugen now snap to standard 64 px training buckets (for example `1216x832` for 3:2 at 1024 px).
+- **Real `BREAK` chunking**: CLIP models (SD 1.5, SDXL, SDXL anime checkpoints, Mugen) now split `BREAK` chunks into separate `CLIPTextEncode` nodes chained with `ConditioningConcat`, and auto quality tags deduplicate cleanly across `BREAK` even without a comma.
+- **SDXL-family 64 px aspect buckets**: aspect ratio presets for SDXL, SDXL anime checkpoints, and Mugen now snap to standard 64 px training buckets (for example `1216x832` for 3:2 at 1024 px).
 - **Comic Panel 1 reference**: new **Use Panel 1 as character reference** toggle on the Comic page forwards Panel 1's image to Panels 2-6 on supported reference and edit models.
 - **Transparent & Ming-Image Layer polish**: transparent RGBA images render over a checkerboard backdrop in preview, gallery, and lightbox, and the Gallery adds **Layer sets** grouping for multi-layer Ming-Image outputs.
 - **MiniMax H3 & 2026 GGUF compatibility**: bundled GGUF loader patch now supports MiniMax H3 (video and image), newer 2026 architectures, and untagged native-keyed text-encoder GGUFs, plus a verified Model Hub entry for the MiniMax-H3-Image pDMD 2-step LoRA.
-- **CivitAI Proxy URL**: optional HTTP, HTTPS, or SOCKS5 proxy setting in Settings used only for CivitAI API requests and model downloads.
 
 ### Prompt Assistant & Characters
 - **Character memory on bundled local models**: Character Memory files now work with bundled natural-language models using tighter memory budgets and a review-before-save flow.
-- **Custom server thinking-off & JoyCaption routing**: custom OpenAI-compatible servers can turn thinking off, and **Describe in words** automatically falls back to bundled JoyCaption when an external provider is text-only (with route indicator badges).
 - **NovelAI V5 prompt caching**: static NovelAI V5 Enhance instructions are sent with Anthropic and OpenRouter prompt caching blocks.
 - **Natural-language Yue sample & faster New chat**: prose-prompt architectures get a natural-language Yue sample character card, and clicking **New chat** in Enhance starts a fresh chat without a confirmation dialog.
 
 ### Gallery & Metadata Import
 - **Near duplicates & Match strictness**: new **Near duplicates** perceptual-hash duplicate finder in the Gallery with a similarity threshold slider and **Select extras**, plus a **Match strictness** slider for character filtering and sorting.
-- **SwarmUI metadata & quality-tag import fixes**: imports SwarmUI LoRA arrays (`loras`, `loraweights`, `loratencweights`), matches imported checkpoints and LoRAs to installed filenames, strips SwarmUI `//cid=...` suffixes in `<segment:...>` tags, scopes quality-tag stripping to what **Auto-apply quality tags** will re-inject, and improves `*illu` Illustrious checkpoint detection.
+- **SwarmUI metadata & quality-tag import fixes**: imports SwarmUI LoRA arrays (`loras`, `loraweights`, `loratencweights`), matches imported checkpoints and LoRAs to installed filenames, strips SwarmUI `//cid=...` suffixes in `<segment:...>` tags, scopes quality-tag stripping to what **Auto-apply quality tags** will re-inject, and improves SDXL anime checkpoint detection.
 
 ### Face Detailer & Maintenance
 - **Sharper Face, Segment & Mask Detailers**: detailers preserve native crop resolution (up to 1536 px) instead of shrinking large crops down to **Guide Size**, use area downscaling and bicubic upscaling instead of bilinear, and raise default Face Detailer **Guide Size** to 1024 px and **Steps** to 15-20 for 1024 px+ non-turbo models.
@@ -353,7 +351,7 @@
 - **Wildcards tab**: a new bottom panel tab to browse, edit, create and delete wildcard files, with click-to-insert tokens.
 - **Line comments**: `//` comments out the rest of a line and Ctrl+/ toggles comments on the selected lines. Comments are greyed out and never sent.
 - **Find and replace**: Ctrl+F and Ctrl+H open a find bar on the focused prompt box, with match case, next and previous, and Replace / Replace all.
-- **Related tags**: select a tag and press Related in the prompt toolbar to see tags that go with it, from Danbooru and from your own gallery. Click a chip to add it right after the selected tag.
+- **Related tags**: select a tag and press Related in the prompt toolbar to see tags that go with it, from the online tag index and from your own gallery. Click a chip to add it right after the selected tag.
 
 ### NovelAI
 - **Saved keys**: name and save several NovelAI keys in Settings > NovelAI and switch between them. With two or more saved, an account picker appears on the Anlas line.
@@ -415,14 +413,14 @@
 - **Picked VAE stays on split models**: a VAE you choose for Anima, Krea 2, Qwen, Flux 2 and other split models is no longer replaced on startup or reconnect, as long as it is installed and fits the model. This makes the Qwen-Image Sharp VAE usable on Anima and Krea 2. The default for Qwen-based models is now the stock `qwen_image_vae`.
 
 ### Desktop
-- **External links open in your browser**: Open on CivitAI and about 20 other links (Model Hub, Animadex, artist pages, music sources) did nothing in the desktop app. They now open in the system browser.
+- **External links open in your browser**: Model Hub and about 20 other external links (Model Hub, Animadex, artist pages, music sources) did nothing in the desktop app. They now open in the system browser.
 - **Solid red Stop button**: the Stop button beside Generate is now solid red while a generation runs, like the mobile one.
 
 ---
 ## What's New in v2.3.44
 
 ### Characters
-- **Yue sample character**: every user gets Yue once, on a fresh install or the first time an existing install opens this version. She is added for NovelAI and for each local tag model (Illustrious, SDXL, Pony, Anima, SD 1.5) with a face close-up as her picture. Natural-language models such as Flux get no card. Deleting her is remembered across synced devices, so she does not come back.
+- **Yue sample character**: every user gets Yue once, on a fresh install or the first time an existing install opens this version. She is added for NovelAI and for each local tag model (SDXL, Anima, SD 1.5) with a face close-up as her picture. Natural-language models such as Flux get no card. Deleting her is remembered across synced devices, so she does not come back.
 - **Card size slider**: the Characters tab header has a Card size slider, from 48 px (the old size, still the default) to 192 px. Bigger cards show more prompt lines. Saved per device.
 
 ### Gallery
@@ -437,7 +435,7 @@
 ## What's New in v2.3.43
 
 ### Gallery
-- **Multi-select with bulk actions**: every tile and Detailed View row has a checkbox. Shift+click selects a range, Ctrl/Cmd+click picks single images, Ctrl/Cmd+A selects everything the filters show, and group headers select a whole group. A bar at the bottom moves the selection to a board, sets rating, favourite or NSFW, compares two images, or deletes.
+- **Multi-select with bulk actions**: every tile and Detailed View row has a checkbox. Shift+click selects a range, Ctrl/Cmd+click picks single images, Ctrl/Cmd+A selects everything the filters show, and group headers select a whole group. A bar at the bottom moves the selection to a board, sets rating or favourite, compares two images, or deletes.
 - **Undo for delete**: deleting from the gallery page removes the images at once and shows a 7 second Undo toast. Files only go to the recycle bin when the toast closes, and Undo restores board, favourite and rating marks. Originals in a linked folder still ask first.
 - **Boards**: rename or delete a board beside the board filter (renaming onto an existing name merges them, deleting sends images back to Unsorted). A row of board chips above the grid shows counts, sets the filter, and accepts dragged tiles or the whole selection.
 - **Arrow keys**: move a cursor through the grid, Shift+arrow extends the selection, Space selects, Enter opens, Escape clears. Works in Detailed View too.
@@ -469,13 +467,12 @@
 - **Review stays open on a backdrop click**: Cancel and Escape still close it. Escape with the gallery picker open closes only the picker.
 
 ### Prompt assistant
-- **Safety check in every flow**: general Enhance and video Enhance now refuse the same minor plus explicit requests the V5 rewrite already refused.
 - **Local fallback fits**: with local fallback on, session history is trimmed to fit the local model's context. Errors from the bundled llama-server now say why the request failed.
 - **Model notes recover**: an empty notes verdict expires after a week instead of being cached forever, and notes are rewritten once per model for the new rules.
 - **Custom endpoints get a 300 second timeout**, since long rewrites on local servers can take more than two minutes.
 
 ### NovelAI
-- **V4.5 Full quality tags**: with Quality tags on, V4.5 Full now gets NovelAI's documented `location, very aesthetic, masterpiece, no text` instead of the V5 stack.
+- **V4.5 quality tags**: with Quality tags on, V4.5 now gets NovelAI's documented `location, very aesthetic, masterpiece, no text` instead of the V5 stack.
 
 ### Settings
 - **Image to 3D description** names both methods (Pixal3D textured meshes and Gaussian splats).
@@ -498,19 +495,12 @@
 - **Isolate outfits**: a button in the review toolbar, the Enhance input stage and the Characters panel header (V5 models with two or more filled boxes). It cleans outfit and hair tags out of the base, adds each character's side from the position grid and fills the opposite-outfit undesired content, with no LLM call. Nothing changes until you Apply.
 - **Similar bodies tip**: when two characters share a hair colour or body tags but wear different clothes, the review recommends opposite-outfit undesired content, with an Add button.
 
-### Prompt assistant
-- **Memory notes and ages**: memory writers now state a character's age as what it is ("an adult", "24 years old") instead of what it is not, so notes stop tripping the minors check. Notes already worded like "not a child or a teenager" or "no longer a child" no longer count as a minor.
-
 ### Fixes and maintenance
 - **Setup torch install**: setup no longer fails with "Failed to acquire lock on the client cache" after 5 minutes while the CUDA torch wheel downloads over a slow connection. Setup's downloads also stop when MooshieUI closes, so a hidden download can't hold the lock for the next attempt, and a lock timeout in the setup log explains what to do.
 
 ---
 
 ## What's New in v2.3.40
-
-### Prompt assistant
-- **Fewer false minor refusals**: the check that refuses a minor paired with sexual content now reads only what you asked for, not your saved memory notes, and only refuses a clear minor word (child, kid, schoolgirl, an age under 18, a character saved as a minor) together with an explicit word. Suggestive words alone, or phrases like "minor changes" and "remove all sexual content", no longer trip it. When it does refuse, the message names the words that tripped it.
-- **Minors rule toggle**: the V5 options row of NAI Enhance has a **Minors rule** checkbox (on by default). Turn it off if your provider refuses ordinary SFW school or family prompts because of the rule's wording; a minor with explicit content is still never sent.
 
 ### Fixes and maintenance
 - **Update check**: the update check retries before giving up, and when GitHub can't be reached Settings says so plainly with an **Open releases page** button instead of showing the raw updater error.
@@ -584,7 +574,6 @@
 - **New Generate footer**: a one-line Anlas row with a small allowance bar, a batch stepper (1 to 8), a Stop button while generating (click skips the current image, right-click cancels all), and the Anlas cost inside the Generate button.
 - **Drawer**: the collapse button moved to the right of the drawer's tab row. Collapsed, the tab row stays visible and any tab opens it again.
 - **Quieter panels**: help text moved into tooltips next to the control it describes, and picked options show as neutral chips so the accent colour is left for Generate, switches and sliders.
-- **NovelAI 18+ pill**: V5 Full, V4.5 Full and V4 Full show an **18+** pill in the model picker, and the picker shows the model's name instead of its API id.
 
 ### Phone layout
 - **New bottom bar**: Generate, Video, Gallery, Music and **More**, instead of eight overlapping tabs. **More** holds Artists, Characters, Scenes, Image to 3D, Model Hub, Settings, Interrogate, notifications, bug reports and the connection status.
@@ -593,14 +582,14 @@
 
 ### Fixes
 - **Video and Image Edit with a NovelAI model**: the Video page and the Image Edit tab no longer disappear while a NovelAI model is selected. Video runs on ComfyUI as always, and a plain Image Edit run on NovelAI stops with a message instead of spending Anlas.
-- **No raw HTML in error messages**: when NovelAI (or CivitAI, ElevenLabs, fal.ai, an LLM provider, xAI sign-in or a remote ComfyUI) answers with a web page instead of an API error, you now get one short sentence instead of a screen of HTML. A failed Anlas refresh keeps the last balance, shows a warning icon with the reason, and retries on its own.
+- **No raw HTML in error messages**: when NovelAI (or an external model hub, ElevenLabs, fal.ai, an LLM provider, xAI sign-in or a remote ComfyUI) answers with a web page instead of an API error, you now get one short sentence instead of a screen of HTML. A failed Anlas refresh keeps the last balance, shows a warning icon with the reason, and retries on its own.
 
 ---
 
 ## What's New in v2.3.34
 
 ### New models
-- **MOSS-Image and MOSS-Image Base**: OpenMOSS's MOSS-Image works for txt2img and img2img. Files are recognised by name, CivitAI base model or their own tensors, and get Comfy-Org's defaults (25 steps, CFG 2.5, er_sde on simple, 1024x1024). It needs the Qwen3.5 9B text encoder and the Flux 2 VAE; a missing one downloads on its own, and generating with the wrong one stops with a message naming the right file. The Model Hub has quick links for the INT8 files.
+- **MOSS-Image and MOSS-Image Base**: OpenMOSS's MOSS-Image works for txt2img and img2img. Files are recognised by name, external hub base model or their own tensors, and get Comfy-Org's defaults (25 steps, CFG 2.5, er_sde on simple, 1024x1024). It needs the Qwen3.5 9B text encoder and the Flux 2 VAE; a missing one downloads on its own, and generating with the wrong one stops with a message naming the right file. The Model Hub has quick links for the INT8 files.
 - **ComfyUI v0.43.0**: new and updating installs get ComfyUI v0.43.0 (was v0.41.1), which MOSS-Image needs.
 
 ### Image to 3D (experimental)
@@ -636,9 +625,6 @@ v2.3.31 was tagged but never published (its builds stopped on a new dependency a
 
 ### Prompting
 - **LoRA keywords in autocomplete**: when a LoRA with trigger words is switched on, the prompt autocomplete lists its keywords at the top, marked with a **LoRA** badge (hover to see which LoRA). Picking one inserts it exactly as written, and in the main prompt it is removed again when you switch the LoRA off. Keywords come from the same list the LoRA gallery shows. Not offered in negative prompts. Turn it off with **LoRA keywords first** in **Settings > Autocomplete** (on by default).
-
-### Fixes
-- **Mature CivitAI models open on civitai.red**: **Open on CivitAI** in the Model Hub and the LoRA and checkpoint galleries now opens mature models on civitai.red, where CivitAI serves them, instead of a blocked civitai.com page. The Model Hub also accepts pasted civitai.red model links. Gallery links cached before this update switch over within 24 hours.
 
 ### Maintenance
 - **Updater**: the Windows updater now uses zip 9, which removes a zip advisory that stopped the v2.3.31 builds.
@@ -680,7 +666,6 @@ v2.3.27 was tagged but never published (its builds stopped on a new dependency a
 
 ### Interrogate
 - **Describe in words**: a new panel writes a natural-language prompt (short or detailed) for the interrogated image, for Flux, Krea, H3 and other models that read prose rather than tags. Edit it, copy it, **Append to prompt** or **Replace prompt**. It uses your prompt assistant provider when it can see images, otherwise a local vision model.
-- **New local vision models**: Qwen3-VL 4B Instruct (a writing model that also reads images, so Enhance reference images work locally) and JoyCaption Beta One (a captioner, preferred for Describe when installed) can be installed from the panel.
 
 ### Security
 - **DOMPurify 3.4.17**: fixes three sanitizer bypasses (GHSA-cg2g-xh64-v4q7, GHSA-mrv2-3pqr-j5jr, GHSA-c6gr-qvv4-5v3f).
@@ -730,7 +715,7 @@ v2.3.23 was tagged but never published: its build stopped on new security adviso
 - **rustls 0.23.46**: picks up fixes for four TLS advisories (RUSTSEC-2026-0346 to 0349), including a ServerHello downgrade and a pre-authentication memory spike.
 
 ### Models
-- **FLUX 3 Image Klein**: the distilled Klein and Klein Base models are detected from their file names, CivitAI base model names and tensor keys, paired with the Qwen3-VL 4B encoder (shared with Krea 2) and the Flux 2 VAE, and get presets from BFL's model card (16 steps at CFG 1 for distilled, 50 steps at CFG 3.5 for Base). The Model Hub has quick links and INT8 downloads, and a missing encoder or VAE downloads on its own. The DiT comes from BFL's gated Hugging Face repo, so it needs a Hugging Face token.
+- **FLUX 3 Image Klein**: the distilled Klein and Klein Base models are detected from their file names, external hub base model names and tensor keys, paired with the Qwen3-VL 4B encoder (shared with Krea 2) and the Flux 2 VAE, and get presets from BFL's model card (16 steps at CFG 1 for distilled, 50 steps at CFG 3.5 for Base). The Model Hub has quick links and INT8 downloads, and a missing encoder or VAE downloads on its own. The DiT comes from BFL's gated Hugging Face repo, so it needs a Hugging Face token.
 - **Image Edit with up to 10 references**: Klein's Image Edit mode takes up to 10 reference images. The edit panel adds a slot at a time once you fill the first three.
 
 ### Generation Tabs
@@ -741,7 +726,6 @@ v2.3.23 was tagged but never published: its build stopped on new security adviso
 ### Prompt Assistant
 - **Keep artists for the NovelAI V5 enhance**: a **Keep artists** checkbox keeps the artist tags from your current prompt in the rewrite, weights and emphasis included. Any the rewrite drops are added back at the end of the base tags.
 - **Curate it keeps your aspect ratio**: applying Curate it no longer resets the size to 832x1216. It keeps your width and height, rounded to NovelAI's 64 px grid.
-- **Fewer refused SFW requests**: the NovelAI V5 rewrite no longer sends its explicit vocabulary with every request, which made hosted providers (such as xAI) refuse completely SFW prompts that mentioned a child character. A minor paired with sexual or suggestive content is refused locally before anything is sent, and refusals from a provider now say so.
 
 ### Characters and Artists
 - **Name extracted characters before saving**: Extract now opens a review first. Each new character gets a name field filled with the assistant's suggestion and a checkbox to leave it out, and characters that look already saved keep their Update, Save as variant and Disregard choices in the same dialog.
@@ -780,17 +764,16 @@ v2.3.23 was tagged but never published: its build stopped on new security adviso
 
 ### Gallery
 - **Search**: a search box over each image's prompt, model, LoRAs and file name. Quoted phrases match exactly, `-word` leaves images out, and the fields `neg:`, `model:`, `lora:`, `sampler:`, `scheduler:` and `file:` narrow the search. `seed:`, `steps:` and `cfg:` take `=`, `>`, `>=`, `<` and `<=`. The **?** button explains the syntax.
-- **Favourites and ratings**: mark any image as a favourite or give it 1 to 5 stars, then filter by them or sort by rating. In the viewer, `1` to `5` set the rating, `0` clears it, `F` toggles favourite and `N` toggles NSFW.
-- **NSFW filter and blur**: images are flagged as NSFW from prompt keywords (editable in Settings > Gallery, and can be switched off), and you can mark images by hand. Filter to show all, hide or only NSFW images. The optional **Blur NSFW** toggle blurs them in the gallery, the bottom strip and the image picker, and the viewer asks before showing one. Blur is off by default.
+- **Favourites and ratings**: mark any image as a favourite or give it 1 to 5 stars, then filter by them or sort by rating. In the viewer, `1` to `5` set the rating, `0` clears it, `F` toggles favourite.
 - **Linked folders (desktop)**: Settings > Gallery > **Linked folders** adds folders outside MooshieUI's gallery. Their images are indexed in place without copying and appear in the gallery with a source filter, thumbnails, metadata, copy and export. Deleting one asks first and sends it to the recycle bin.
 - **Viewer follows the filters**: paging in the viewer now goes through the same filtered list the grid shows.
 
 ### Interrogator
-- **Detect artists (Kaloscope 3.0)**: a new toggle in Settings > Interrogator, off by default. Each interrogation also scores the image with the Kaloscope 3.0 artist classifier (44,000+ Danbooru artists) and lists up to 3 artists above an adjustable threshold in the artist section. The 169 MB model downloads on first use.
+- **Detect artists (Kaloscope 3.0)**: a new toggle in Settings > Interrogator, off by default. Each interrogation also scores the image with the Kaloscope 3.0 artist classifier (44,000+ artist styles) and lists up to 3 artists above an adjustable threshold in the artist section. The 169 MB model downloads on first use.
 - **Detect saved characters**: a new toggle in Settings > Interrogator, off by default. The prompt assistant checks which of your saved characters are in the image and shows them as chips above the tags. Picking one switches off the tags its saved prompt already covers, and Apply to Prompt inserts the character card. Nothing is added unless you pick one.
 
 ### Settings
-- **API keys from environment variables**: under each API key field (cloud voice and video, NovelAI, CivitAI, the prompt assistant's external LLM), the owner can choose **Use an environment variable instead** and enter a variable name such as `FAL_KEY`. The key is read from the environment each time it is used and never written to disk, and a status line says which variable is read or that it is not set. Only the instance owner can use this.
+- **API keys from environment variables**: under each API key field (cloud voice and video, NovelAI, external model hubs, the prompt assistant's external LLM), the owner can choose **Use an environment variable instead** and enter a variable name such as `FAL_KEY`. The key is read from the environment each time it is used and never written to disk, and a status line says which variable is read or that it is not set. Only the instance owner can use this.
 - **Support MooshieUI**: a small card at the bottom of Settings > Help & Updates with **Support on Ko-fi** and **Sponsor on GitHub**, following the active theme. The About dialog has the same two buttons. **Hide MooshieUI branding** in Appearance hides the card.
 
 ### Maintenance
@@ -837,8 +820,8 @@ v2.3.23 was tagged but never published: its build stopped on new security adviso
 - **Session follow-ups keep earlier details**: a follow-up in an Enhance session now revises the latest answer instead of rewriting from your newest message alone, so details from earlier turns stay unless you change them.
 
 ### NovelAI
-- **Medium / High effort for V5 Full**: a new **Effort** setting under NovelAI options. Medium runs a distilled V5 Full (and its inpainting model) that NovelAI says costs about 40% fewer Anlas at comparable quality. Like NovelAI's own site, it fixes 14 steps, Euler Ancestral and the Heavy UC preset, with no CFG rescale and no custom undesired content. High stays the default.
-- **Curate it**: a new option in the V5 Enhance window, off by default. When ticked, the rewrite is written for V5 Full, and applying it also switches to V5 Full with curated settings (Standard quality tags, Heavy UC, guidance 5, 25 steps, Euler Ancestral with Karras, 832x1216, High effort) and adds extra avoids to the undesired content. Undo restores your previous settings too.
+- **Medium / High effort for V5**: a new **Effort** setting under NovelAI options. Medium runs a distilled V5 model (and its inpainting model) that NovelAI says costs about 40% fewer Anlas at comparable quality. Like NovelAI's own site, it fixes 14 steps, Euler Ancestral and the Heavy UC preset, with no CFG rescale and no custom undesired content. High stays the default.
+- **Curate it**: a new option in the V5 Enhance window, off by default. When ticked, the rewrite is written for V5, and applying it also switches to V5 with recommended settings (Standard quality tags, Heavy UC, guidance 5, 25 steps, Euler Ancestral with Karras, 832x1216, High effort) and adds extra avoids to the undesired content. Undo restores your previous settings too.
 - **Local refine problems are visible**: when the local refine pass needed an upscaler that was no longer installed, it silently saved the image without upscaling. A missing recommended upscaler is now downloaded before generating (a missing custom one stops with a message naming it), and a skipped or failed local refine shows a notification. The same check runs for Refine.
 - **Krea 2 local refine settings**: the local refine pass now uses Krea 2's own sampling (Turbo: CFG 1, euler/simple; Raw: CFG 4, er_sde/sgm_uniform) instead of the generic defaults.
 - **Anlas badge with Opus**: the Anlas cost badge no longer ignores an Opus subscription when the right panel starts collapsed.
@@ -851,10 +834,6 @@ v2.3.23 was tagged but never published: its build stopped on new security adviso
 
 ## What's New in v2.3.18
 
-### Krea 2
-- **Uncensored mode with the refusal-reduction LoRA**: the uncensored text encoder panel under the Text Encoder picker is now **Uncensored mode**. Besides the abliterated (Heretic) encoder it adds Capitan01R's TextFusion refusal-reduction LoRA (v2.0 full rank, 2.6 GB) at strength 1.0. The encoder changes what Qwen3-VL-4B reads from your prompt; the LoRA retrains the TextFusion layers that pass it to the image model, so requested concepts get toned down less. The LoRA is applied automatically to Krea 2 generations only, never appears in your LoRA list, is skipped if you already have it enabled yourself, and is recorded in image metadata. **Download and turn on** fetches whatever is missing, and **Turn on** / **Turn off** switch the mode.
-- **Upgrade notice**: if you set up the uncensored encoder in v2.3.16, a one-time notification offers **Download and turn on** for the LoRA. Progress shows in the download banner.
-
 ### NovelAI
 - **Upscale works again, now 2x**: NovelAI retired the upscaler on its old API host, so upscaling failed with "API error (404): Cannot POST /ai/upscale". Upscale now goes to the image host with the same request NovelAI's own site sends. NovelAI's upscaler is now a V5 model that enlarges by **2x** instead of 4x, so the tab reads **Upscale 2x**. Prices and the 3MP input limit are unchanged.
 
@@ -863,7 +842,7 @@ v2.3.23 was tagged but never published: its build stopped on new security adviso
 ## What's New in v2.3.17
 
 ### Model Hub
-- **Sorting and filters work again**: sorting a CivitAI search by Most Downloaded, Highest Rated or Newest now actually reorders the results (CivitAI's text search ignored the sort, so results are now sorted in the app). The type, base model and format filters apply again, and a slow earlier search can no longer replace the results of a newer one.
+- **Sorting and filters work again**: sorting a Model Hub search by Most Downloaded, Highest Rated or Newest now actually reorders the results (the external hub's text search ignored the sort, so results are now sorted in the app). The type, base model and format filters apply again, and a slow earlier search can no longer replace the results of a newer one.
 - **Install location picker shows on top**: choosing where to install a model from the model details card opened the location picker behind the card, so it looked like nothing happened. It now opens above it.
 
 ### Style Transfer
@@ -874,7 +853,7 @@ v2.3.23 was tagged but never published: its build stopped on new security adviso
 ## What's New in v2.3.16
 
 ### Krea 2
-- **Uncensored text encoder**: when a Krea 2 model is selected, an **Uncensored text encoder** panel appears under the Text Encoder picker. Krea 2 reads prompts through Qwen3-VL-4B, a chat model trained to refuse some requests, which can weaken or drop concepts in the image, not only NSFW ones. **Download and use** fetches an abliterated (Heretic) copy of the same encoder at the same fp8 precision (4.8 GB, DreamFast/Qwen3-VL-4b-Heretic-ComfyUI) and switches to it. Once installed, **Use uncensored encoder** and **Use standard encoder** switch between the two, and the choice is remembered across models and restarts. It cannot add concepts the image model itself never learned.
+- Added support for switching between installed Krea 2 text encoders under the **Text Encoder** picker.
 
 ---
 
@@ -882,7 +861,7 @@ v2.3.23 was tagged but never published: its build stopped on new security adviso
 
 ### Fixes and maintenance
 - **Updates restart ComfyUI**: after an update, MooshieUI could reconnect to the ComfyUI still running from the previous version instead of starting a new one, so fixes to MooshieUI's own ComfyUI nodes only took effect after a manual restart. This is why the Krea 2 GGUF fix in v2.3.14 kept showing "Unexpected architecture type in GGUF file: 'krea2'" for some people. MooshieUI now restarts a ComfyUI left running by a different version.
-- **Int8 Krea 2 GGUF files**: some Krea 2 GGUF files (for example the Civitai "int8" Turbo GGUF conversion) store raw int8 weights with separate scales, which failed with "Dequantization for I8 is not yet implemented". MooshieUI now converts these to the standard Q8_0 format when loading, at the same size. Files whose scales cannot be converted exactly still show the error; a standard Q8_0 Krea 2 GGUF works in that case.
+- **Int8 Krea 2 GGUF files**: some Krea 2 GGUF files (for example community "int8" Turbo GGUF conversions) store raw int8 weights with separate scales, which failed with "Dequantization for I8 is not yet implemented". MooshieUI now converts these to the standard Q8_0 format when loading, at the same size. Files whose scales cannot be converted exactly still show the error; a standard Q8_0 Krea 2 GGUF works in that case.
 
 ---
 
@@ -891,7 +870,7 @@ v2.3.23 was tagged but never published: its build stopped on new security adviso
 v2.3.13 was tagged but never published (its macOS build failed), so this release carries its fix.
 
 ### Fixes and maintenance
-- **Krea 2 GGUF files load**: Krea 2 GGUF files labelled `krea2` (for example the Civitai Turbo GGUF conversions and realrebelai/KREA-2_GGUFs) or `pig` (gguf-org/krea-2-gguf) failed with "Unexpected architecture type in GGUF file: 'krea2'". The ComfyUI-GGUF nodes only accept a fixed list of model types and Krea 2 is not on it, even though ComfyUI itself recognises the model. MooshieUI now adds Krea 2 to that list when ComfyUI starts, so these files generate normally. No reinstall needed.
+- **Krea 2 GGUF files load**: Krea 2 GGUF files labelled `krea2` (for example community Turbo GGUF conversions and realrebelai/KREA-2_GGUFs) or `pig` (gguf-org/krea-2-gguf) failed with "Unexpected architecture type in GGUF file: 'krea2'". The ComfyUI-GGUF nodes only accept a fixed list of model types and Krea 2 is not on it, even though ComfyUI itself recognises the model. MooshieUI now adds Krea 2 to that list when ComfyUI starts, so these files generate normally. No reinstall needed.
 
 ---
 
@@ -903,7 +882,7 @@ v2.3.13 was tagged but never published (its macOS build failed), so this release
 - **Wulver**: Wulver, a Krea 2 fine-tune, is now detected as Krea 2 Turbo and gets the Turbo defaults (8 steps, CFG 1, euler / simple). Its `non_turbo` files get the normal Krea 2 defaults. The v0.5 FP8 Turbo file (12.8 GB) is a quick link in the Models Hub.
 
 ### Prompt Assistant
-- **Prose for natural-language models**: Enhance and Compose now write full sentences for Krea 2, Flux, Z-Image, Chroma, Qwen-Image and similar models instead of danbooru tags, keeping names, counts and left/right placement. Tag upsamplers still write tags.
+- **Prose for natural-language models**: Enhance and Compose now write full sentences for Krea 2, Flux, Z-Image, Chroma, Qwen-Image and similar models instead of structured tags, keeping names, counts and left/right placement. Tag upsamplers still write tags.
 
 ### Anima
 - **Painterly textures**: the Anima recommended settings get a **Painterly textures (beta57)** toggle when the RES4LYF node pack is installed. It only changes the scheduler, so steps and CFG stay as they are.
@@ -936,7 +915,6 @@ v2.3.13 was tagged but never published (its macOS build failed), so this release
 ### NovelAI
 - **Quality tags and Undesired Content presets now apply**: NovelAI does not apply these settings itself. Its own web client writes the tags into the prompt before sending, and MooshieUI never did, so neither setting changed any NovelAI generation. Both are now written into the prompt the same way the official client does it.
 - **Light quality tags**: **Quality tags** is now a dropdown with **Standard**, **Light** and **None**. Light is offered on V5 models only.
-- **Furry focus**: a new Undesired Content preset. Both dropdowns list only what the selected model supports, and saved settings keep their meaning.
 - **PNG metadata**: quality and preset choices read back correctly from NovelAI images.
 
 ### Prompt enhancer
@@ -952,7 +930,7 @@ v2.3.13 was tagged but never published (its macOS build failed), so this release
 ### Prompt enhancer
 - **Persistent sessions**: the prompt enhancer now remembers the conversation. **Enhance for V5**, **Enhance**, **Enhance for H3** and **Compose** each keep their own session, so a follow-up such as "make it night" builds on the previous answer. Sessions survive closing the window and restarting the app. Start over with **New session** in the V5 and Compose windows, or with the ⟲ chip next to the Enhance button. When a session grows too long for the model, the oldest exchanges are left out automatically.
 - **Local model context**: the bundled local model now runs with a 16k context so sessions fit, which takes roughly 0.7 to 1.7 GB more VRAM. When that no longer fits next to ComfyUI, the model runs on the CPU instead of slowing image generation down.
-- **Leaner V5 prompts**: the V5 rewrite no longer restates what a character's name already brings (Momo Velia Deviluke already has pink hair), and puts something in Undesired Content only when it would otherwise appear. No more `chibi, mitten hands` in the UC of an ordinary character.
+- **Leaner V5 prompts**: the V5 rewrite no longer restates what a character's name already brings (Hatsune Miku already has teal twintails), and puts something in Undesired Content only when it would otherwise appear. No more `chibi, mitten hands` in the UC of an ordinary character.
 
 ### Models
 - **Anima fine-tunes**: Anima models other than Anima base no longer fail with "Split model text encoder type is still loading", and a fine-tune's own text encoder (such as `pieModelsAnima_cottage_txt.safetensors` next to `pieModelsAnima_cottage.safetensors`) is picked automatically. Fixes #725.
@@ -1126,7 +1104,7 @@ v2.3.13 was tagged but never published (its macOS build failed), so this release
 ### Fixes and maintenance
 - **NovelAI no longer rate limits the Style Creator**: NovelAI rejects two generations started at once with a 429, so the pair is now staggered, the second image starting after the first finishes. The panel says so in NovelAI mode rather than leaving you to guess why one side is waiting.
 - **Start reopens a stopped round**: after stopping a round and closing the lightbox, pressing Start again did nothing. It now starts a fresh round.
-- **The `artist:` prefix is dropped from outgoing NovelAI prompts**: Danbooru tags its posts with the bare artist name, so `artist:` is a search box filter the model was never trained on and it only spends tokens. It is now stripped from the base prompt, the negative prompt and every character prompt and undesired content field on the way to NovelAI. It is removed only at a tag boundary, so `artist name`, `artist_name` and `subartist:` survive, and `Text:` lettering is left alone. Your prompt box and the saved image metadata keep exactly what you typed.
+- **The `artist:` prefix is dropped from outgoing NovelAI prompts**: The tag dataset stores entries with the bare artist name, so `artist:` is a search box filter the model was never trained on and it only spends tokens. It is now stripped from the base prompt, the negative prompt and every character prompt and undesired content field on the way to NovelAI. It is removed only at a tag boundary, so `artist name`, `artist_name` and `subartist:` survive, and `Text:` lettering is left alone. Your prompt box and the saved image metadata keep exactly what you typed.
 - **Enhance for V5 stops leaving an unused character box behind**: asking for a one character scene with two boxes open rewrote box one and left box two standing, so the extra character still went into the image and looked like a duplicate. A box the rewrite drops is now shown in the review as a ticked row reading `before -> (empty)` with a removed chip, which you can untick to keep the box. The model is also told that returning fewer blocks is how a character is removed, rather than padding the count, and a returned `(empty)` placeholder is read as the blank it means instead of becoming a character box that renders the word.
 
 ---
@@ -1137,7 +1115,7 @@ v2.3.13 was tagged but never published (its macOS build failed), so this release
 - **The comma before NovelAI `Text:` lettering is actually gone this time**: v2.2.6 fixed the sanitizer, but the step after it flattened the prompt again. Whenever a style preset, an Artist Style or a Prompt Chunk was active, the merge that adds their tags split the whole prompt on commas and rejoined it with ", ", so `1girl, rain,` followed by `Text:` on the next line still reached NovelAI as `1girl, rain, Text:, Mumei`. That is why it looked random: it followed the active style, not the prompt. NovelAI prompts now keep their layout through the merge, new tags are spliced in ahead of the `Text:` block (on a new line when the last line is a sentence), and the Rust side moves a `Text:` label that still arrives after a comma onto its own line as a last stop. ComfyUI prompts are merged flat as before.
 - **Transparent BG no longer writes its tag into the lettering**: with a `Text:` block in the prompt, the `2.1::transparent background::` tag was appended after it and rendered as text. It now goes in front of the block.
 - **Toggling an artist tag off keeps your prompt layout**: removing or replacing an artist from the artist gallery rebuilt the whole prompt as one comma list. Only the line holding that tag is rewritten now; every other line, `Text:` blocks and blank lines included, is left as written.
-- **Enhance for V5 follows the V5 Full and V5 Curated prompting rules**: the rewrite no longer pads a quota of emphasised tags or a long undesired content list. BASE is a tag line plus a few natural language sentences with `high complexity` by default, emphasis is reserved for locking or killing a motif, UC is custom motif only and may be empty when the preset is on, and quality filler (`masterpiece`, `best quality`, `very aesthetic`) is dropped from every field. The normalizer now reorders digit-suffix artist names to the front of `n::...::` spans, turns em and en dashes in prompt fields into commas, rewrites a character box starting with `1girl` or `Character 1` instead of failing the review, and strips preset UC junk like `worst quality` and `lowres`. `Text:` lettering is left alone. Cached self-authored notes are refreshed once on the first enhance after updating.
+- **Enhance for V5 follows the NovelAI V5 prompting rules**: the rewrite no longer pads a quota of emphasised tags or a long undesired content list. BASE is a tag line plus a few natural language sentences with `high complexity` by default, emphasis is reserved for locking or killing a motif, UC is custom motif only and may be empty when the preset is on, and quality filler (`masterpiece`, `best quality`, `very aesthetic`) is dropped from every field. The normalizer now reorders digit-suffix artist names to the front of `n::...::` spans, turns em and en dashes in prompt fields into commas, rewrites a character box starting with `1girl` or `Character 1` instead of failing the review, and strips preset UC junk like `worst quality` and `lowres`. `Text:` lettering is left alone. Cached self-authored notes are refreshed once on the first enhance after updating.
 
 ---
 
@@ -1164,9 +1142,8 @@ v2.3.13 was tagged but never published (its macOS build failed), so this release
 - **Settings sorted into categories**: Settings is now a sidebar of categories that each open their own page, instead of every section floating on one long masonry screen. The search box narrows the sidebar to matching categories, the category you were on is remembered, and on mobile the sidebar becomes a row of chips across the top.
 - **OS completion notifications**: a new Notifications section in Settings with an enable toggle and an "only when the window is unfocused" toggle. Desktop uses the native notification plugin, browser mode uses the Web Notifications API. Fires when an image batch or video finishes and on generation errors. ([#659](https://github.com/Mooshieblob1/MooshieUI/pull/659))
 - **Random prompt syntax**: `{a|b|c}`, `{2$$a|b|c}`, weighted options and nesting, expanded per generation from a random source seeded by the generation seed so results are reproducible. A dice badge, preview tooltip and reroll live in the prompt inputs. See `docs/RANDOM_PROMPTS.md`. ([#659](https://github.com/Mooshieblob1/MooshieUI/pull/659))
-- **Bulk CivitAI scan**: one button in the LoRA gallery hashes every LoRA, checkpoint, diffusion model and embedding and fetches its CivitAI metadata into sidecar files, with progress, cancel and rate limit backoff. Already cached files are skipped unless you re-scan. Works in browser mode for staff accounts. ([#659](https://github.com/Mooshieblob1/MooshieUI/pull/659))
 - **Queue panel**: a list icon on the Generate button opens a panel showing the running job and the pending jobs, with move to front, move up, move down, cancel, interrupt and clear pending. ([#659](https://github.com/Mooshieblob1/MooshieUI/pull/659))
-- **Style Reference (IP-Adapter and Flux Redux)**: a new section for txt2img, img2img and inpainting that steers the output towards a reference image. Flux.1 dev, schnell and krea use the core Redux nodes; SD1.5, SDXL, Illustrious and Pony use IP-Adapter, installed on demand. Strength, weight type and start/end controls. Coexists with the Anima ReStyler style transfer section. See `docs/STYLE_REFERENCE.md`. ([#659](https://github.com/Mooshieblob1/MooshieUI/pull/659))
+- **Style Reference (IP-Adapter and Flux Redux)**: a new section for txt2img, img2img and inpainting that steers the output towards a reference image. Flux.1 dev, schnell and krea use the core Redux nodes; SD1.5 and SDXL-family models use IP-Adapter, installed on demand. Strength, weight type and start/end controls. Coexists with the Anima ReStyler style transfer section. See `docs/STYLE_REFERENCE.md`. ([#659](https://github.com/Mooshieblob1/MooshieUI/pull/659))
 - **Make Admin for LAN accounts**: a desktop admin can promote a LAN account to admin (and revoke it again) from the account actions modal, so that account sees the shared desktop gallery from a phone or another remote client. Admin accounts get a badge in the LAN account list, and a token-authenticated admin can no longer change its own role, so a headless server cannot lock itself out. ([#661](https://github.com/Mooshieblob1/MooshieUI/pull/661), fixes [#660](https://github.com/Mooshieblob1/MooshieUI/issues/660))
 - **ComfyUI-INT8-Fast loader (W8A8 and ConvRot)**: the model selector gains an INT8 toggle, a ConvRot sub-toggle, an install button for the node pack and a hint when an INT8 file is picked with the toggle off. Supported for Flux 2, Flux 2 Klein, Z-Image, Chroma, Krea 2, Qwen, Anima and Ideogram 4. INT8 on a GGUF file is refused with a clear message. ([#658](https://github.com/Mooshieblob1/MooshieUI/pull/658), fixes [#647](https://github.com/Mooshieblob1/MooshieUI/issues/647))
 - **MiniMax H3 custom stack**: a new Custom tier in the H3 video stack lets you pick the diffusion model, text encoder, VAE, audio VAE, turbo LoRA, sampler and scheduler individually, with GGUF models routed through the GGUF loaders. ([#658](https://github.com/Mooshieblob1/MooshieUI/pull/658), fixes [#636](https://github.com/Mooshieblob1/MooshieUI/issues/636))
@@ -1233,7 +1210,7 @@ v2.3.13 was tagged but never published (its macOS build failed), so this release
 ## What's New in v2.2.0
 
 ### New features
-- **NovelAI as a second generation backend**: MooshieUI can now generate through the NovelAI API alongside ComfyUI, with your own API key. Supports NovelAI V4, V4.5 and V5 (including Curated), text-to-image, img2img and inpainting, per-character prompts and negatives, Precise Reference and Vibe Transfer, and the NovelAI-only sampling options (quality tags, undesired-content preset, Variety+, dynamic thresholding, guidance rescale). Anlas remaining, Opus subscription status and the Opus generation allowance bar are shown in Settings, with an option to pin a compact readout above the generate button, and the generate button shows the Anlas cost of the pending request. ([#618](https://github.com/Mooshieblob1/MooshieUI/pull/618))
+- **NovelAI as a second generation backend**: MooshieUI can now generate through the NovelAI API alongside ComfyUI, with your own API key. Supports NovelAI V4, V4.5 and V5, text-to-image, img2img and inpainting, per-character prompts and negatives, Precise Reference and Vibe Transfer, and the NovelAI-only sampling options (quality tags, undesired-content preset, Variety+, dynamic thresholding, guidance rescale). Anlas remaining, Opus subscription status and the Opus generation allowance bar are shown in Settings, with an option to pin a compact readout above the generate button, and the generate button shows the Anlas cost of the pending request. ([#618](https://github.com/Mooshieblob1/MooshieUI/pull/618))
 - **Free-placement character positioning**: the old 5x5 grid picker is replaced by a Position toggle (Let NAI decide / Custom) whose Edit positions button opens a canvas drawn at the selected aspect ratio, where each enabled character is a numbered circle you drag anywhere. Arrow keys nudge in 5% steps, the panel is resizable, and characters sitting closer than NovelAI's own overlap threshold are flagged. Positions saved under the old grid load unchanged.
 - **22 character slots on V5**: the character cap is now per model, 22 on NovelAI V5 and 6 on V4/V4.5, applied to the Add button, the Enhance character merge and metadata import.
 - **Automatic Text: blocks on V5**: quoted text in a V5 prompt is auto-formatted into a trailing `Text:` block the way NovelAI's own frontend does it. Straight, typographic and CJK quote pairs are recognised, and a prompt that already carries a manual `Text:` line is left alone.
@@ -1245,7 +1222,7 @@ v2.3.13 was tagged but never published (its macOS build failed), so this release
 - **Tagger model dropdown in Settings**: added a model picker in the Interrogator settings section so you can switch between WD v3-family taggers without editing config.json.
 - **V5 costs are correct once the Opus allowance runs out**: NovelAI V5 is not covered by Opus unlimited, it draws from a timed generation allowance, so an empty allowance means a V5 generation costs real Anlas. The generate button badge, the Enhance modal and the free tags on the aspect-ratio presets now account for this. V4 and V4.5 keep the unconditional Opus discount.
 - **V5 requests send `params_version: 4`**: V5 endpoints silently discard free-placement character centres from a version-3 request. The params version is now a per-model capability rather than hardcoded, and the prompt blocks carry the flag set the V5 reference implementations use (`legacy_uc` inside `v4_prompt`, explicit `use_coords` and `use_order` on the negative block). Requests carrying characters also log a one-line wire summary (model, params version, flags, centres, never prompt text) so placement behaviour is provable from the log export.
-- **V5 Curated inpainting uses V4.5 Curated's model**: V5 Curated's own inpainting model is still training upstream and NovelAI's client substitutes V4.5 Curated's, so MooshieUI now does the same instead of requesting a model that does not exist yet.
+- **V5 inpainting fallback**: V5's dedicated inpainting model is still training upstream and NovelAI's client substitutes V4.5's, so MooshieUI now does the same instead of requesting a model that does not exist yet.
 - **Fixed the heartbeat watchdog shutting down the server in LAN browser mode**: the 120s idle watchdog was armed even when LAN mode was enabled. ([#620](https://github.com/Mooshieblob1/MooshieUI/pull/620))
 - **Attention backend flag now reaches GPU worker processes**: the flag was applied to the main ComfyUI process only, so worker processes ran with a different attention backend than configured. ([#621](https://github.com/Mooshieblob1/MooshieUI/pull/621))
 
@@ -1446,7 +1423,7 @@ MooshieUI generates video. That is the whole reason this is a 2.0 and not anothe
 
 ### New features
 - **Compare two images against each other**: a new comparison viewer for judging one image against another without opening them in a separate program (issue #517). Press Compare on any image to pin it, then pick a second image to open the viewer. Four ways to look at the pair: Slider drags a divider across the images, horizontally or vertically; Fade blends between them; Difference highlights only what changed, for spotting a subtle seed or CFG shift; and Side by side puts them next to each other. Both images zoom and pan together, so a detail stays aligned as you look closer: scroll to zoom, drag to pan, double-click to reset. The left and right arrow keys step image B through the rest of the gallery, holding Shift steps image A, so you can hold one image fixed and flip through candidates against it. Compare is reachable from the gallery grid and list, the lightbox toolbar, and the right-click menu on a freshly generated image.
-- **WebP as a third save format**: alongside PNG and JPEG XL, images can now be saved as lossless WebP. It is smaller than PNG, and unlike JXL every browser, phone, and image viewer opens it directly, so it suits images headed somewhere outside the app. Generation parameters are stored in the file the same way A1111 stores them, as an EXIF UserComment, so exiftool, civitai, and the usual web UIs read them back, and Stealth Alpha metadata works too because the format is lossless. WebP has no 16-bit mode, so choosing it locks bit depth to 8-bit and the 16-bit button explains why. Saving a WebP out of the gallery keeps the original file rather than converting it.
+- **WebP as a third save format**: alongside PNG and JPEG XL, images can now be saved as lossless WebP. It is smaller than PNG, and unlike JXL every browser, phone, and image viewer opens it directly, so it suits images headed somewhere outside the app. Generation parameters are stored in the file the same way A1111 stores them, as an EXIF UserComment, so exiftool and compatible image viewers and web UIs read them back, and Stealth Alpha metadata works too because the format is lossless. WebP has no 16-bit mode, so choosing it locks bit depth to 8-bit and the 16-bit button explains why. Saving a WebP out of the gallery keeps the original file rather than converting it.
 - **Models load from whichever folder they are in**: a diffusion model (unet or DiT only) dropped into the checkpoints folder, or a full checkpoint sitting in diffusion models, used to fail at generation time because ComfyUI's loaders only accept files from their own folder. MooshieUI now reads the weights themselves to tell which kind a file really is, switches to the matching loader without asking, and loads the file by its full path. Misfiled models simply work, with no moving of files and no error to decipher. Quantized GGUF files are unchanged, since their loader comes from a third-party node that takes no path.
 - **Fuller model information**: the model info panel now shows the preview thumbnail stored in the file, along with its date, implementation, SHA256 hash, the models it was merged from, preprocessor, encoder layer, and ModelSpec version. An architecture worked out from the weights rather than declared in the file is marked as inferred, and any remaining field the file declares is listed as-is, so nothing a model author wrote is hidden.
 
@@ -1579,7 +1556,7 @@ MooshieUI generates video. That is the whole reason this is a 2.0 and not anothe
 
 ### Fixes
 - **Prompt editing works again with weight syntax**: v1.5.0's expanded weight and emphasis parsing made the editor draw red "unknown tag" underlines across valid weighted tags (`(tag)0.5`, `(tag)++`, `1.5::artist::`, and similar), and those underlined tags swallowed left clicks so the caret only landed at the end of the prompt. Weighted tags are now parsed correctly, so only genuinely unknown tags are underlined, and clicking a tag places the caret where you click (a second click inside a selected tag drops the caret on the exact character).
-- **Artist tags autocomplete on Illustrious and other danbooru models**: on non-Anima checkpoints the autocomplete list carried almost no artists, so artist names rarely completed and often showed up underlined as unknown. A bundled danbooru artist supplement is now merged in when that corpus is active, so artist tags suggest properly.
+- **Artist tags autocomplete on SDXL and other tag-based models**: on non-Anima checkpoints the autocomplete list carried almost no artists, so artist names rarely completed and often showed up underlined as unknown. A bundled artist tag supplement is now merged in when that corpus is active, so artist tags suggest properly.
 - **"Enable custom quality tag" toggle stays put**: the Settings toggle that reveals the custom quality tag editor reset to off every time you left and returned to the Settings tab. It now persists across tab switches and restarts.
 
 ---
@@ -1669,7 +1646,6 @@ MooshieUI generates video. That is the whole reason this is a 2.0 and not anothe
 ### Models and downloads
 - **Krea 2 and Ideogram 4 text encoders**: the required Qwen3-VL text encoder now downloads automatically, and encoder matching is stricter so the correct file is always selected instead of an unrelated one. On GPUs without native FP8 support you get a clear warning about the performance fallback instead of a silent slowdown.
 - **Manual text encoder picker**: split-model checkpoints are auto-detected, and you can now choose the text encoder by hand when the automatic pick is wrong.
-- **CivitAI model pages**: paste a CivitAI model page URL directly to import, pick a specific version, and downloads no longer fail with "API error (200): text/html".
 
 ### ComfyUI version management
 - **Always-on version check**: MooshieUI now verifies your installed ComfyUI matches the version this build targets at every launch, not only when you open Settings. If it is out of date (including very old installs that predate the version file), you get a notification with a one-click path to update, so newer features like Krea 2 do not fail silently on an outdated build.
@@ -1725,13 +1701,11 @@ MooshieUI generates video. That is the whole reason this is a 2.0 and not anothe
 ## What's New in v1.4.29
 
 ### Prompt tag spell check
-- **Danbooru tag-aware spell checker**: unknown or misspelled prompt tags are now underlined, and right-clicking one offers "did you mean" suggestions drawn from the Danbooru tag set. The browser's native spell check is disabled inside the prompt so it no longer fights the tag checker. The whole feature can be toggled in Settings.
+- **Tag-aware spell checker**: unknown or misspelled prompt tags are now underlined, and right-clicking one offers "did you mean" suggestions drawn from the built-in tag set. The browser's native spell check is disabled inside the prompt so it no longer fights the tag checker. The whole feature can be toggled in Settings.
 - **Suggestion menu replaces tags reliably**: choosing a "did you mean" suggestion now replaces the tag as intended. The menu previously closed itself before the replacement could apply, and it now also dismisses when you edit the prompt so it never acts on a stale position.
 
 ### Model Hub
-- **One CivitAI API key**: the Model Hub and Settings now share a single CivitAI API key instead of keeping two separate copies. An existing key is migrated automatically, so entering it in either place now applies everywhere.
 - **Filenames fill in from direct URLs**: pasting a direct download URL now reads the filename from the server and fills in the save-as name automatically, instead of leaving it blank.
-- **Clearer CivitAI download failures**: a failed CivitAI download (401, 403, or 404) now explains the likely cause, that the model version may have been removed or that it requires an account that can view restricted or mature content, and points you to the shared API key in Settings, instead of showing a bare "404 Not Found".
 
 ### Generation and gallery
 - **Generation and gallery UX fixes**: a batch of generation and gallery issues are resolved.
@@ -1822,8 +1796,8 @@ This release lands a large code-audit pass (18 reviewed fixes) that hardens the 
 
 ## What's New in v1.4.23
 
-### Illustrious models
-- **Stable output on non-turbo Illustrious checkpoints**: the default sampler is now `euler_ancestral_cfg_pp` at CFG 2.0 (previously `euler_cfg_pp` at CFG 5.0, which ran a CFG++ sampler far outside its intended low-CFG band and over-baked results). On older ComfyUI builds that lack the ancestral CFG++ sampler, it falls back gracefully to `euler_ancestral`.
+### SDXL anime checkpoints
+- **Stable output on non-turbo SDXL anime checkpoints**: the default sampler is now `euler_ancestral_cfg_pp` at CFG 2.0 (previously `euler_cfg_pp` at CFG 5.0, which ran a CFG++ sampler far outside its intended low-CFG band and over-baked results). On older ComfyUI builds that lack the ancestral CFG++ sampler, it falls back gracefully to `euler_ancestral`.
 
 ### CFG guidance
 - **Loud CFG 1 warning**: setting CFG to 1.0 now shows a prominent, non-blocking warning explaining that it disables prompt guidance and breaks CFG++ samplers entirely (only Turbo, distilled, and Lightning models tolerate it). Generation still proceeds.
@@ -1834,7 +1808,7 @@ This release lands a large code-audit pass (18 reviewed fixes) that hardens the 
 - **New opt-in Advanced Mode (Settings)**: when enabled, swapping checkpoints no longer overwrites your steps, CFG, sampler, scheduler, or dimensions, so power users keep their tuned parameters across model changes. Model family detection still runs so the generation pipeline stays correct. Enabling it shows a confirmation dialog; the first model selected on a fresh profile still gets sensible defaults.
 
 ### Upscale
-- **Upscale CFG floor for CFG++ samplers**: the high-res upscale pass halves the base CFG, which would drop the new Illustrious default to CFG 1.0 and collapse the CFG++ sampler. The upscale CFG is now floored at 2.0 whenever a CFG++ sampler is in use.
+- **Upscale CFG floor for CFG++ samplers**: the high-res upscale pass halves the base CFG, which would drop the new SDXL anime default to CFG 1.0 and collapse the CFG++ sampler. The upscale CFG is now floored at 2.0 whenever a CFG++ sampler is in use.
 
 ### Artist Gallery
 - **Favourite-artist thumbnails now render on the generation page**: the bottom-panel Artists tab still built `.webp` image URLs while the v2 dataset ships AVIF, so favourited artists showed blank previews (the same fix v1.4.22 applied to the gallery grid, missed here). The thumbnail URL now picks the correct extension from the index version.
@@ -1957,7 +1931,7 @@ This release lands a large code-audit pass (18 reviewed fixes) that hardens the 
 - **Segment prompt syntax**: SwarmUI-style `<segment:subject>` tags in the positive prompt trigger automatic detect-crop-refine-composite loops, applying per-region prompts to a masked area of the image without manual inpainting.
 
 ### Improved Model Detection
-- **Richer base-model resolution**: model architecture is now resolved via a layered pipeline — safetensors header metadata, StabilityMatrix/Forge sidecar files, filename heuristics, and CivitAI hash lookup — with the result cached. Anima/Yume detection uses explicit markers to avoid false positives on Animation/Animagine models.
+- **Richer base-model resolution**: model architecture is now resolved via a layered pipeline — safetensors header metadata, StabilityMatrix/Forge sidecar files, filename heuristics, and external hub hash lookup — with the result cached. Anima/Yume detection uses explicit markers to avoid false positives on Animation/Animagine models.
 
 ### Bug Fixes
 - Fixed stuck blurry previews that could persist after generation completed; default refine upscaler changed to OmniSR 2x; corrected prompt overlay drift in the canvas.
@@ -1965,7 +1939,7 @@ This release lands a large code-audit pass (18 reviewed fixes) that hardens the 
 - Fixed img2img drag-drop in desktop mode; gallery favourites import from external formats; thumbnail assignment on fast generations.
 - Fixed LAN mode auth gaps: SSRF via cached image proxy, session migration data loss on re-login.
 - Fixed lock ordering inversion in LAN queue filter that could deadlock under concurrent prompt submissions.
-- Fixed CivitAI and sidecar-JSON error propagation in model spec reading: offline or rate-limited CivitAI no longer fails the whole model info panel; a corrupted sidecar no longer blocks the fallback chain.
+- Fixed external hub and sidecar-JSON error propagation in model spec reading: offline or rate-limited external hub lookups no longer fail the whole model info panel; a corrupted sidecar no longer blocks the fallback chain.
 - Updated CSP to include Windows `http://{scheme}.localhost` forms for custom URI schemes and new allowed origins for connect-src.
 
 ---
@@ -2027,13 +2001,13 @@ This release lands a large code-audit pass (18 reviewed fixes) that hardens the 
 - **Fast refine**: optional Refiner path that skips tiled diffusion and tiled VAE for a quicker upscale when you have enough VRAM (with an Anima warning in the UI).
 - **Artist favourites**: clicking a favourite artist again removes their tag when the prompt uses underscores vs spaces in the gallery name.
 - **Style transfer**: Generate is blocked with a clear message when Untwisting RoPE / Scale-Image nodes are missing; ComfyUI execution errors surface in the UI.
-- **Model previews**: Civitai checkpoint/LoRA cards add Tags, Img2img, and Style ref actions; empty cards show a Thumb/Gallery hint.
+- **Model previews**: Model Hub checkpoint/LoRA cards add Tags, Img2img, and Style ref actions; empty cards show a Thumb/Gallery hint.
 - **Generation queue**: tooltips explain that **Generate (+N)** means jobs already queued and that you can click again to add another.
 
 ### Model picker and UI polish
 - **Duplicate models**: merging extra disk folders dedupes by basename and prefers ComfyUI API paths (#242).
 - **LoRA dropdown**: long names wrap instead of truncating (#240).
-- **Quality tags**: badge and auto-tags cover Pony and Nanosaur as well as Anima/Illustrious (#241).
+- **Quality tags**: badge and auto-tags cover SDXL-family and Nanosaur models as well as Anima (#241).
 - **Browser mode**: sidecar thumbnail saves use the shared gallery PNG loader (#237).
 
 ---
@@ -2048,7 +2022,7 @@ This release lands a large code-audit pass (18 reviewed fixes) that hardens the 
 
 ### Model gallery and picker
 - **Checkpoint and LoRA galleries**: richer grid cards with preview navigation, metadata actions, and sorting helpers.
-- **Model selector**: improved dropdown UX and Pony quality-tag quick actions via shared `QualityTagsEditor`.
+- **Model selector**: improved dropdown UX and SDXL-family quality-tag quick actions via shared `QualityTagsEditor`.
 - **Stability Matrix paths**: extra model folders from Stability Matrix-style layouts resolve correctly.
 
 ### Build and platform
@@ -2121,7 +2095,7 @@ This release lands a large code-audit pass (18 reviewed fixes) that hardens the 
 ### Characters and LoRA metadata stability
 - **Animadex search hardening**: character and facet lookups now debounce more aggressively, cancel stale in-flight requests, and avoid short facet-query spam to reduce 429 rate limits.
 - **LoRA metadata flood protection**: LoRA gallery now detects access-denied responses, stops queueing repeated failing requests, and shows a clear retryable warning state instead of log spam.
-- **Browser auth parity for metadata lookup**: `get_lora_civitai_info` and checkpoint metadata lookup are no longer gated behind Model Hub access, so authenticated users can load local model metadata without 403s.
+- **Browser auth parity for metadata lookup**: Local LoRA and checkpoint metadata lookup are no longer gated behind Model Hub access, so authenticated users can load local model metadata without 403s.
 
 ### Generation dependency verification
 - **Face Detailer dependency check**: added backend `check_python_import` plumbing and frontend validation so MooshieUI verifies `ultralytics` imports successfully after install before continuing generation.
@@ -2163,7 +2137,7 @@ This release lands a large code-audit pass (18 reviewed fixes) that hardens the 
 ## What's New in v1.3.7
 
 ### Model detection
-- **Anima-family model detection**: custom Wan/Anima fine-tunes (e.g. `animayume`) are recognized via filename heuristics, ModelSpec/Wan tensor layout, and CivitAI hash `baseModel` lookup — Anima autocomplete tags and `@artist` prompts apply automatically when metadata loads.
+- **Anima-family model detection**: custom Wan/Anima fine-tunes (e.g. `animayume`) are recognized via filename heuristics, ModelSpec/Wan tensor layout, and external hub hash `baseModel` lookup — Anima autocomplete tags and `@artist` prompts apply automatically when metadata loads.
 
 ---
 
@@ -2353,7 +2327,7 @@ This release lands a large code-audit pass (18 reviewed fixes) that hardens the 
 - **Preview menu saves and copies work in browser mode**: fixed a browser/server-mode security error when saving or copying images from the preview menu.
 
 ### Gallery and Permissions
-- **Small Gelbooru fallback artist sets stay visible**: artists with fewer than 50 posts now appear as `<=50` instead of disappearing.
+- **Small tag-source fallback artist sets stay visible**: artists with fewer than 50 posts now appear as `<=50` instead of disappearing.
 - **Moderators can operate the server**: moderator accounts now have access to operational actions like custom-node installs, model downloads, ComfyUI restarts, and filesystem commands.
 
 ---
@@ -2369,7 +2343,7 @@ This release lands a large code-audit pass (18 reviewed fixes) that hardens the 
 - **Browser JXL handling improved**: display and download behavior is more reliable, including Edge downloads.
 
 ### Generation UI
-- **Recommendation panels are collapsible**: Anima, Illustrious, and NanoSaur guidance panels can be collapsed.
+- **Recommendation panels are collapsible**: Anima, SDXL-family, and NanoSaur guidance panels can be collapsed.
 - **Tag autocomplete can be toggled**: users can disable tag autocomplete when it gets in the way.
 - **Artist tags read more naturally**: artist tag underscores are displayed as spaces.
 - **Session image grid overlap fixed**: generated image cards no longer overlap in the session grid.
@@ -2580,7 +2554,7 @@ This release lands a large code-audit pass (18 reviewed fixes) that hardens the 
 - **Prompt Scheduling builder** — new **Schedule** tab in the bottom panel with a GUI for all four scheduling syntaxes (`<fromto[N]:A || B>`, `<from:N>...</from>`, `<to:N>...</to>`, `<range:A:B>...</range>`): text fields + sliders with a live preview and plain-English "applies from X% to Y%" description. Actions to append to positive/negative prompt or copy to clipboard, plus a collapsible syntax cheat-sheet.
 
 ### Autocomplete Improvements
-- **Anima-aware artist autocomplete in Style editor** — artist search now uses the active model's tag list (Anima tags for Anima-architecture models, Danbooru for everything else) and adds/strips the `@` prefix to match each architecture's convention.
+- **Anima-aware artist autocomplete in Style editor** — artist search now uses the active model's tag list (Anima tags for Anima-architecture models, standard tag database for everything else) and adds/strips the `@` prefix to match each architecture's convention.
 - **Full autocomplete in Preset editor** — preset content uses the same `PromptTextarea` as the main prompt (tag autocomplete, scheduling highlight, NAI brackets, Ctrl+↑/↓ weights).
 
 ### i18n
@@ -2735,7 +2709,7 @@ A new full-screen gallery for browsing Anima-style artists, powered by a Cloudfl
 - **Card slide-in animation** — cards animate in with a staggered slide-from-right effect whenever the sort, direction, or favourites filter changes.
 - **Lightbox** — click any card to open an instant full-screen preview (shown immediately from cached index data; aliases are patched in from the shard in the background).
   - Click the image to zoom (1× → 1.5×, spring easing). **Zoom state persists** across lightbox close/reopen.
-  - Artist name links to Danbooru for quick tag lookup.
+  - Artist name copies or opens quick tag info.
   - Prev/Next navigation with keyboard arrow-key support.
 - **Generation parameters modal** — an ℹ gen params link in the gallery header shows the exact model stack, sampler settings, and prompt template used to generate the preview images.
 
@@ -2768,7 +2742,7 @@ A new full-screen gallery for browsing Anima-style artists, powered by a Cloudfl
 - **No more "unknown" architecture** — the vast majority of safetensors models will now show correct architecture automatically.
 
 ### Model Hashes
-- **AutoV2 hash display** — the model info panel now shows the CivitAI-compatible AutoV2 hash (first 10 chars of SHA256) with a copy-to-clipboard button.
+- **AutoV2 hash display** — the model info panel now shows the AutoV2 hash (first 10 chars of SHA256) with a copy-to-clipboard button.
 - **Computed on model load** — hash is calculated when you select a checkpoint and displayed alongside other model metadata.
 
 ### i18n
@@ -2842,7 +2816,7 @@ A new full-screen gallery for browsing Anima-style artists, powered by a Cloudfl
 
 ### Quality Tags for All Users
 
-- **Quality tags settings accessible to all users** — the auto quality tags controls (toggle, customization, per-model tag editing for Anima/Illustrious/Nanosaur) were previously hidden inside the admin-only Performance section. They are now in their own standalone "Quality Tags" section visible to all users, regardless of role.
+- **Quality tags settings accessible to all users** — the auto quality tags controls (toggle, customization, per-model tag editing for Anima/SDXL-family/Nanosaur) were previously hidden inside the admin-only Performance section. They are now in their own standalone "Quality Tags" section visible to all users, regardless of role.
 
 ---
 
@@ -3005,7 +2979,7 @@ A new full-screen gallery for browsing Anima-style artists, powered by a Cloudfl
 - **Admin exemption** — admin and localhost galleries are exempt from both expiry and storage limits
 
 ### Server-Mode Bug Fixes
-- **Model commands in browser mode** — `hash_model_file`, `get_model_install_dirs`, `find_model_by_hash`, `read_modelspec`, and Civitai info commands now work correctly in headless server mode
+- **Model commands in browser mode** — `hash_model_file`, `get_model_install_dirs`, `find_model_by_hash`, `read_modelspec`, and model hub metadata commands now work correctly in headless server mode
 - **Interrogation in server mode** — WD14 tagger / interrogation feature now available in headless server mode (previously desktop-only)
 - **SSE connection stability** — reduced SSE keepalive interval from 30s to 15s to prevent Cloudflare Tunnel disconnects
 - **Expanded moderator permissions** — moderators can now manage accounts, view system info, and access model tools (with privilege escalation guards)
@@ -3246,7 +3220,6 @@ A new full-screen gallery for browsing Anima-style artists, powered by a Cloudfl
 - All 11 locales fully translated
 
 ### LoRA Panel Image Caching
-- CivitAI preview images in the LoRA bottom panel now load through the Rust backend with your CivitAI API key, fixing the white question-mark placeholder caused by unauthenticated CDN requests
 - Images are cached to disk (`{data_dir}/image_cache/`) with a 7-day TTL so they load instantly on subsequent app launches without re-downloading
 - Navigating between preview images (next/prev) pre-resolves the adjacent image in the background
 
@@ -3276,10 +3249,8 @@ A new full-screen gallery for browsing Anima-style artists, powered by a Cloudfl
 ## What's New in v0.5.6
 
 ### LoRA Metadata Fetching — Path Resolution Fixed
-- Fixed LoRA metadata and CivitAI images not loading for models stored in extra model directories (`extra_model_paths`)
 - `resolve_model_path` now searches all known subdirectory variants (`loras/`, `Lora/`, `LoRA/`, `LyCORIS/`, etc.) matching the same paths ComfyUI itself scans — previously only the canonical `loras/` subdirectory was checked
 - Flat directories (models stored directly in the root with no subdirectory) now also work correctly
-- Error display in the LoRA gallery now shows the actual error message (e.g. "LoRA file not found") instead of always showing "Not on CivitAI"
 - LoRA file hashing (`full_sha256`) moved to a background thread (`spawn_blocking`), preventing async runtime stalls on large model files
 
 ### Windows Venv Auto-Repair After Directory Move
@@ -3360,11 +3331,11 @@ A new full-screen gallery for browsing Anima-style artists, powered by a Cloudfl
 ## What's New in v0.5.0
 
 ### Expanded Model Architecture Support
-- Added detection and optimal presets for **10 model architectures**: SD1.5, SDXL, Illustrious/NoobAI, SD3/SD3.5, Flux, Pony Diffusion, AuraFlow, PixArt, HunyuanDiT, Stable Cascade, and Kolors
+- Added detection and optimal presets for **10 model architectures**: SD1.5, SDXL, SDXL anime checkpoints, SD3/SD3.5, Flux, AuraFlow, PixArt, HunyuanDiT, Stable Cascade, and Kolors
 - Each architecture auto-applies optimal sampler, scheduler, steps, CFG, and resolution when selected
 
 ### Accelerated Model Detection (Turbo/Lightning/LCM/Hyper)
-- SDXL, SD1.5, and Pony models with "turbo", "lightning", "lcm", or "hyper" in the name are detected automatically
+- SDXL and SD1.5 models with "turbo", "lightning", "lcm", or "hyper" in the name are detected automatically
 - Accelerated variants get reduced steps (4–6), lower CFG, and appropriate sampler settings instead of incorrect full-step defaults
 
 ### Rectified Flow Scheduling
@@ -3380,9 +3351,7 @@ A new full-screen gallery for browsing Anima-style artists, powered by a Cloudfl
 ### SD3 Latent Support
 - txt2img uses `EmptySD3LatentImage` (16-channel) for SD3, Flux, and Anima/WAN models instead of the standard 4-channel `EmptyLatentImage`
 
-### Pony Diffusion Quality Tags
 - Auto-applied score-based quality tags: `score_9, score_8_up, score_7_up, source_anime` (positive) and `score_1, score_2, score_3` (negative)
-- Customizable via Settings, persisted alongside existing Anima and Illustrious quality tags
 
 ### Flux & SD3 ControlNet Presets
 - Added Flux ControlNet models: XLabs-AI Canny v3 and Depth v3
@@ -3478,8 +3447,8 @@ A new full-screen gallery for browsing Anima-style artists, powered by a Cloudfl
 - Reactive translated dropdown labels in Model Hub (sort, period, file format, model type) update live when switching language
 
 ### Customizable Quality Tags
-- Quality tags for Anima and Illustrious/NoobAI models are now **editable** in Settings instead of hardcoded
-- Separate positive and negative tag fields for each model family (Anima, Illustrious)
+- Quality tags for Anima and SDXL-family models are now **editable** in Settings instead of hardcoded
+- Separate positive and negative tag fields for each model family (Anima, SDXL-family)
 - Defaults ship with the recommended tags — customize them to match your preferred style
 - Changes persist across sessions
 
@@ -3800,9 +3769,7 @@ A new full-screen gallery for browsing Anima-style artists, powered by a Cloudfl
 - Auto-detects existing model directories from ComfyUI, A1111/Forge, SwarmUI, and StabilityMatrix — one-click to share models without duplicating files
 - Added ControlNet settings, presets, and mask editor UI
 - Added download manager banner component for tracking model downloads
-- Fixed Model Hub file format filter — CivitAI API expects array params (`fileFormats[]`), was sending as plain string causing 400 errors
 - Fixed Model Hub infinite scroll — IntersectionObserver now uses reactive `$effect` instead of one-shot `onMount`
-- Removed non-functional Model Hub status filter (CivitAI public API doesn't support it)
 - Fixed collapsed settings sections resetting on tab switch — collapse state now persisted in localStorage
 - Fixed checkpoints not loading from custom model folders — YAML generation now quotes paths and includes root dir as search path
 - Fixed app reinstalling when data directory was moved
@@ -3820,7 +3787,7 @@ A new full-screen gallery for browsing Anima-style artists, powered by a Cloudfl
 ## v0.2.4
 
 **Model Hub, SwarmUI Metadata, ModelSpec, Native Clipboard**
-- Added Model Hub: browse and download CivitAI models with image previews, NSFW filtering, API key setup, and expanded base model filters (NoobAI, Pony, Illustrious, SD 3.5, Flux, etc.)
+- Added Model Hub: browse and download external models with image previews, API key setup, and base model filters (SDXL, SD 3.5, Flux, etc.)
 - Switched image metadata from A1111 to SwarmUI JSON format with backward-compatible reading; lightbox metadata panel is now resizable
 - Added ModelSpec support: reads Stability AI ModelSpec metadata from safetensors headers and displays model title, author, architecture, resolution, trigger phrases, tags, and usage hints in the model selector
 - Fixed clipboard copy on Linux with native Wayland/X11 detection (`wl-copy` / `xclip`)
@@ -3850,9 +3817,8 @@ A new full-screen gallery for browsing Anima-style artists, powered by a Cloudfl
 
 ## v0.2.2
 
-**Hash-Based Model Detection, CivitAI Integration, Installer UX Overhaul**
-- Added full SHA256 / AutoV2 hash-based model identification (CivitAI-compatible) — renamed files are still detected
-- Added CivitAI hash lookup command for model metadata (name, version, preview images)
+**Hash-Based Model Detection, Model Hub Integration, Installer UX Overhaul**
+- Added full SHA256 / AutoV2 hash-based model identification (AutoV2 format) — renamed files are still detected
 - Rewrote installer to stream terminal output as a matrix-style backdrop with per-step progress bars
 - Suppressed all terminal windows on Windows (setup, ComfyUI server, cleanup)
 - Added download progress bars for model downloads (checkpoint, VAE, upscale)
