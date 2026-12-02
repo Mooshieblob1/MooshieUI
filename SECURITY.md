@@ -32,5 +32,5 @@ ComfyUI nodes in `comfyui-nodes/`, and the error report proxy
 (`report-proxy/`).
 
 Out of scope: ComfyUI itself, third-party custom nodes, model files, and the
-external services MooshieUI can talk to (NovelAI, ElevenLabs, CivitAI, Hugging
+external services MooshieUI can talk to (NovelAI, ElevenLabs, external model hubs, Hugging
 Face and others). Report those to their own maintainers.

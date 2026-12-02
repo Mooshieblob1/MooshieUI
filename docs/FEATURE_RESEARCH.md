@@ -2,7 +2,7 @@
 
 > Historical research snapshot, not a current feature/support matrix. Several
 > gaps below have since shipped, including Compare Grid, scheduling, regional
-> prompts, prompt assistance and bulk CivitAI scans. See the
+> prompts, prompt assistance and bulk model metadata scans. See the
 > [current roadmap status](ROADMAP-2026-gaps.md), [README](../README.md) and
 > [wiki](https://github.com/Mooshieblob1/MooshieUI/wiki) for available features.
 
@@ -29,7 +29,7 @@ Features surveyed across A1111, ComfyUI, SwarmUI, Fooocus, InvokeAI:
 | User workspace profiles | — | — | ✅ | — | ✅ | — |
 | Dynamic VRAM allocator | — | ✅ (aimdo) | — | — | — | — |
 | Model starring/favorites | — | — | ✅ | — | — | — |
-| CivitAI bulk metadata scan | — | — | ✅ | — | — | — |
+| Bulk model metadata scan | — | — | ✅ | — | — | — |
 | ONNX tagger (interrogator) | — | nodes | ext | ✅ (Describe) | — | ✅ |
 | ControlNet presets | ext | nodes | auto-detect | — | — | ✅ |
 | Per-model param memory | — | — | — | — | — | — |
