@@ -225,6 +225,18 @@ test("openrouterUi classifies 402/429 errors, resolves active preset, and format
     classifyOpenRouterError("External LLM returned 429 Too Many Requests", "openai"),
     null,
   );
+  assert.equal(
+    classifyOpenRouterError("comfy_insufficient_credits: HTTP 402"),
+    "comfy_insufficient_credits",
+  );
+  assert.equal(
+    classifyOpenRouterError("External LLM returned 401 Unauthorized", "comfy"),
+    "comfy_invalid_key",
+  );
+  assert.equal(
+    classifyOpenRouterError("External LLM returned 429 Too Many Requests", "comfy"),
+    "comfy_rate_limited",
+  );
   assert.equal(formatUsd(4.8), "$4.80");
   assert.equal(formatUsd(-1), "$0.00");
 

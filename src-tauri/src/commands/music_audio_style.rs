@@ -58,9 +58,12 @@ fn backend(config: &AppConfig) -> Result<Backend, AppError> {
         });
     }
     if !config.llm_external_enabled
-        || !matches!(config.llm_provider.as_str(), "openrouter" | "custom")
+        || !matches!(
+            config.llm_provider.as_str(),
+            "openrouter" | "comfy" | "custom"
+        )
     {
-        return Err(error("Choose Gemini Google sign-in, an audio-input OpenRouter model, or a compatible Custom endpoint in Prompt Assistant. ChatGPT subscription sign-in does not support music audio analysis."));
+        return Err(error("Choose Gemini Google sign-in, an audio-input OpenRouter or Comfy Credits model, or a compatible Custom endpoint in Prompt Assistant. ChatGPT subscription sign-in does not support music audio analysis."));
     }
     let provider = config.llm_provider.clone();
     let base = crate::prompt_assistant::providers::effective_base_url(
@@ -68,20 +71,27 @@ fn backend(config: &AppConfig) -> Result<Backend, AppError> {
         &config.llm_external_base_url,
     );
     let url = url::Url::parse(&base).map_err(|_| error("Invalid audio provider URL."))?;
+    let invalid_openrouter = provider == "openrouter"
+        && (url.scheme() != "https"
+            || url.host_str() != Some("openrouter.ai")
+            || url.port().is_some()
+            || url.path().trim_end_matches('/') != "/api/v1");
+    let invalid_comfy = provider == "comfy"
+        && (url.scheme() != "https"
+            || url.host_str() != Some("api.comfy.org")
+            || url.port().is_some()
+            || url.path().trim_end_matches('/') != "/proxy/openrouter/api/v1");
     if !matches!(url.scheme(), "http" | "https")
         || url.host_str().is_none()
         || !url.username().is_empty()
         || url.password().is_some()
         || url.query().is_some()
         || url.fragment().is_some()
-        || (provider == "openrouter"
-            && (url.scheme() != "https"
-                || url.host_str() != Some("openrouter.ai")
-                || url.port().is_some()
-                || url.path().trim_end_matches('/') != "/api/v1"))
+        || invalid_openrouter
+        || invalid_comfy
     {
         return Err(error(
-            "Invalid audio provider URL. OpenRouter must use its official HTTPS endpoint.",
+            "Invalid audio provider URL. Hosted providers must use their official HTTPS endpoint.",
         ));
     }
     let model = config.llm_external_model.trim().to_string();
@@ -91,10 +101,15 @@ fn backend(config: &AppConfig) -> Result<Backend, AppError> {
         ));
     }
     let key = config.llm_api_key();
-    if provider == "openrouter" && key.trim().is_empty() {
-        return Err(error(
-            "Add your OpenRouter API key in Prompt Assistant settings.",
-        ));
+    if matches!(provider.as_str(), "openrouter" | "comfy") && key.trim().is_empty() {
+        let name = if provider == "comfy" {
+            "Comfy Credits"
+        } else {
+            "OpenRouter"
+        };
+        return Err(error(&format!(
+            "Add your {name} API key in Prompt Assistant settings."
+        )));
     }
     let endpoint = format!("{}/chat/completions", base.trim_end_matches('/'));
     let id = format!(
@@ -143,7 +158,7 @@ async fn check_model(state: &AppState, backend: &Backend) -> Result<(), AppError
     if backend.provider == "gemini-cli" {
         return crate::prompt_assistant::companion::check_audio().await;
     }
-    if backend.provider == "openrouter" {
+    if matches!(backend.provider.as_str(), "openrouter" | "comfy") {
         let response = state
             .http_client_no_redirect
             .get("https://openrouter.ai/api/v1/models")
@@ -153,7 +168,7 @@ async fn check_model(state: &AppState, backend: &Backend) -> Result<(), AppError
             .map_err(|_| error("Could not check OpenRouter audio models. Retry shortly."))?;
         let catalog = bounded_json(response, 8 * 1024 * 1024).await?;
         if !accepts_audio(&catalog, &backend.model) {
-            return Err(error("This OpenRouter model does not list audio input. Select an audio-capable model in Prompt Assistant settings."));
+            return Err(error("This model does not list audio input. Select an audio-capable model in Prompt Assistant settings."));
         }
     }
     Ok(())
@@ -463,7 +478,13 @@ async fn analyze(
             } else {
             let mut request = state.http_client_no_redirect.post(&selected.endpoint)
                 .timeout(Duration::from_secs(180)).json(&request_body(selected, &audio.bytes, target));
-            if !selected.key.is_empty() { request = request.bearer_auth(&selected.key); }
+            if !selected.key.is_empty() {
+                if selected.provider == "comfy" {
+                    request = crate::prompt_assistant::comfy::attach_comfy_headers(request, &selected.key);
+                } else {
+                    request = request.bearer_auth(&selected.key);
+                }
+            }
             let response = request.send().await.map_err(|_| error("Could not reach the audio provider. Check the endpoint and retry."))?;
             bounded_json(response, 128 * 1024).await?
             };
@@ -780,6 +801,10 @@ mod tests {
         }
         c.llm_external_base_url = "https://openrouter.ai/api/v1".into();
         assert!(backend(&c).is_ok());
+        c.llm_provider = "comfy".into();
+        c.llm_external_api_key = "ck-test".into();
+        c.llm_external_base_url = "https://api.comfy.org.evil.test/v1".into();
+        assert_eq!(backend(&c).unwrap().destination, "https://api.comfy.org");
         c.llm_external_enabled = false;
         assert!(backend(&c).is_err());
     }

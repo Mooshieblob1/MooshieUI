@@ -144,6 +144,7 @@ pub fn snapshot(params: &GenerationParams) -> Option<GenerationParams> {
     p.video_first_frame = None;
     p.video_last_frame = None;
     p.video_ref_images.clear();
+    p.video_comfy_cloud_enabled = false;
     p.refine_only = false;
     p.outpaint_top = 0;
     p.outpaint_bottom = 0;

@@ -5,6 +5,13 @@
   import { progress } from "../../stores/progress.svelte.js";
   import { locale } from "../../stores/locale.svelte.js";
   import { models } from "../../stores/models.svelte.js";
+  import { comfyCredits } from "../../stores/comfyCredits.svelte.js";
+  import {
+    COMFY_VIDEO_MODELS,
+    comfyVideoModelSpec,
+    estimateComfyH3CostUsd,
+  } from "../../utils/comfyVideo.js";
+  import { COMFY_CREDITS_URL, formatUsd } from "../../utils/openrouterUi.js";
   import {
     checkNodeAvailable,
     detectLlmHardware,
@@ -172,6 +179,23 @@
 
   const dimensions = $derived(generation.videoDimensions);
   let randomSeed = $derived(generation.seed === "-1");
+
+  const isComfyCloud = $derived(generation.videoUseComfyCloud);
+  const comfySpec = $derived(comfyVideoModelSpec(generation.videoComfyModel));
+  const comfyCostUsd = $derived(
+    isComfyCloud
+      ? estimateComfyH3CostUsd(
+          generation.videoComfyModel,
+          generation.videoComfyResolution,
+          generation.videoDurationSeconds,
+          generation.videoVariant,
+          generation.videoRefImageFilenames.length,
+        )
+      : null,
+  );
+  const durationMin = $derived(isComfyCloud ? comfySpec.minDuration : H3_MIN_DURATION_SECONDS);
+  const durationMax = $derived(isComfyCloud ? comfySpec.maxDuration : H3_MAX_DURATION_SECONDS);
+  const durationStep = $derived(isComfyCloud ? 1 : 0.5);
 
   /** Highest filled reference slot, so the list grows one empty slot at a time. */
   const visibleRefSlots = $derived(
@@ -929,7 +953,12 @@
     try {
       const buffer = await prepared.arrayBuffer();
       const bytes = Array.from(new Uint8Array(buffer));
-      const result = await uploadImageBytes(bytes, prepared.name);
+      const result = await uploadImageBytes(
+        bytes,
+        prepared.name,
+        generation.videoUseComfyCloud,
+        generation.videoUseComfyCloud ? null : undefined,
+      );
       slot.assign(result.name);
       slot.assignAspect?.(aspect);
       // A frame the user just supplied is a strong statement about the framing
@@ -1016,6 +1045,7 @@
     // ref2va sends no first/last frame, so there is nothing left to match.
     if (variant !== "fl2va" && generation.videoAspectRatio === "auto")
       generation.videoAspectRatio = "16:9";
+    generation.coerceComfyVideoSettings();
     generation.saveSettings();
   }
 </script>
@@ -1046,6 +1076,82 @@
     </div>
   </div>
 
+  {#if isComfyCloud}
+    <div class="rounded-lg border border-indigo-500/30 bg-indigo-500/5 p-3 space-y-2.5">
+      <div class="flex flex-wrap items-center justify-between gap-2 text-xs">
+        <span class="font-medium text-indigo-200">{locale.t("generation.video.comfy_cloud_gpu_option")}</span>
+        <div class="flex items-center gap-2 text-[11px]">
+          <span class="text-neutral-300">
+            {locale.t("generation.video.comfy_balance", {
+              amount: formatUsd(comfyCredits.status?.effective_balance_usd ?? 0),
+            })}
+          </span>
+          <a
+            href={COMFY_CREDITS_URL}
+            target="_blank"
+            rel="noopener noreferrer"
+            class="text-indigo-300 underline hover:text-indigo-200"
+          >
+            {locale.t("prompt_assistant.comfy_buy_credits")}
+          </a>
+        </div>
+      </div>
+
+      <div class="grid grid-cols-2 gap-2">
+        <div>
+          <label class="block text-[11px] text-neutral-400 mb-1" for="comfy-video-model">
+            {locale.t("generation.video.comfy_model")}
+          </label>
+          <select
+            id="comfy-video-model"
+            value={generation.videoComfyModel}
+            onchange={(e) => {
+              const next = (e.currentTarget as HTMLSelectElement).value;
+              const match = COMFY_VIDEO_MODELS.find((m) => m.id === next);
+              if (match) generation.setVideoComfyModel(match.id);
+            }}
+            class="w-full bg-neutral-800 border border-neutral-700 rounded-lg px-2 py-1.5 text-xs text-neutral-100 focus:outline-none focus:border-indigo-500 transition-colors"
+          >
+            {#each COMFY_VIDEO_MODELS as model (model.id)}
+              <option value={model.id}>{model.label}</option>
+            {/each}
+          </select>
+        </div>
+
+        <div>
+          <label class="block text-[11px] text-neutral-400 mb-1" for="comfy-video-resolution">
+            {locale.t("generation.video.comfy_resolution")}
+          </label>
+          <select
+            id="comfy-video-resolution"
+            value={generation.videoComfyResolution}
+            onchange={(e) => {
+              generation.videoComfyResolution = (e.currentTarget as HTMLSelectElement).value;
+              generation.coerceComfyVideoSettings();
+              generation.saveSettings();
+            }}
+            class="w-full bg-neutral-800 border border-neutral-700 rounded-lg px-2 py-1.5 text-xs text-neutral-100 focus:outline-none focus:border-indigo-500 transition-colors"
+          >
+            {#each comfySpec.resolutions as res (res)}
+              <option value={res}>{res}</option>
+            {/each}
+          </select>
+        </div>
+      </div>
+
+      <div class="flex flex-wrap items-center justify-between gap-2 text-[11px] text-neutral-400">
+        <span>
+          {comfyCostUsd !== null
+            ? locale.t("generation.video.comfy_cost_estimate", { amount: formatUsd(comfyCostUsd) })
+            : locale.t("generation.video.comfy_cost_gpu_sec")}
+        </span>
+        {#if generation.videoVariant === "ref2va"}
+          <span class="text-neutral-500">{locale.t("generation.video.comfy_ref_hint")}</span>
+        {/if}
+      </div>
+    </div>
+  {/if}
+
   <!-- Duration -->
   <div use:scrollCapture>
     <label class="flex items-center justify-between text-xs text-neutral-400 mb-1">
@@ -1055,13 +1161,13 @@
       </span>
       <EditableValue
         value={generation.videoDurationSeconds}
-        min={H3_MIN_DURATION_SECONDS}
-        max={H3_MAX_DURATION_SECONDS}
-        step={0.5}
-        decimals={1}
+        min={durationMin}
+        max={durationMax}
+        step={durationStep}
+        decimals={isComfyCloud ? 0 : 1}
         suffix="s"
         onchange={(v) => {
-          generation.videoDurationSeconds = v;
+          generation.videoDurationSeconds = isComfyCloud ? Math.round(v) : v;
           generation.saveSettings();
         }}
       />
@@ -1070,17 +1176,19 @@
       type="range"
       bind:value={generation.videoDurationSeconds}
       onchange={() => generation.saveSettings()}
-      min={H3_MIN_DURATION_SECONDS}
-      max={H3_MAX_DURATION_SECONDS}
-      step="0.5"
+      min={durationMin}
+      max={durationMax}
+      step={durationStep}
       class="w-full accent-indigo-500"
     />
-    <p class="text-[11px] text-neutral-500 mt-1">
-      {locale.t("generation.video.frame_count", {
-        frames: generation.videoFrameLength,
-        fps: H3_FPS,
-      })}
-    </p>
+    {#if !isComfyCloud}
+      <p class="text-[11px] text-neutral-500 mt-1">
+        {locale.t("generation.video.frame_count", {
+          frames: generation.videoFrameLength,
+          fps: H3_FPS,
+        })}
+      </p>
+    {/if}
   </div>
 
   <!-- Geometry -->
@@ -1107,44 +1215,46 @@
     </select>
   </div>
 
-  <!-- Pixel budget. A slider rather than a preset list: every 0.1 MP step is a
-       different resolution once snapped to 32, and the budget a given card can
-       carry sits wherever the VRAM assessment below puts it. -->
-  <div use:scrollCapture>
-    <label class="flex items-center justify-between text-xs text-neutral-400 mb-1">
-      <span>
-        {locale.t("generation.video.megapixels")}
-        <InfoTip text={locale.t("generation.video.megapixels_tip")} />
-      </span>
-      <EditableValue
-        value={generation.videoMegapixels}
+  {#if !isComfyCloud}
+    <!-- Pixel budget. A slider rather than a preset list: every 0.1 MP step is a
+         different resolution once snapped to 32, and the budget a given card can
+         carry sits wherever the VRAM assessment below puts it. -->
+    <div use:scrollCapture>
+      <label class="flex items-center justify-between text-xs text-neutral-400 mb-1">
+        <span>
+          {locale.t("generation.video.megapixels")}
+          <InfoTip text={locale.t("generation.video.megapixels_tip")} />
+        </span>
+        <EditableValue
+          value={generation.videoMegapixels}
+          min={H3_MIN_MEGAPIXELS}
+          max={H3_MAX_MEGAPIXELS}
+          step={H3_MEGAPIXEL_STEP}
+          decimals={1}
+          suffix=" MP"
+          onchange={(v) => {
+            generation.videoMegapixels = clampH3Megapixels(v);
+            generation.saveSettings();
+          }}
+        />
+      </label>
+      <input
+        type="range"
+        bind:value={generation.videoMegapixels}
+        onchange={() => generation.saveSettings()}
         min={H3_MIN_MEGAPIXELS}
         max={H3_MAX_MEGAPIXELS}
         step={H3_MEGAPIXEL_STEP}
-        decimals={1}
-        suffix=" MP"
-        onchange={(v) => {
-          generation.videoMegapixels = clampH3Megapixels(v);
-          generation.saveSettings();
-        }}
+        class="w-full accent-indigo-500"
       />
-    </label>
-    <input
-      type="range"
-      bind:value={generation.videoMegapixels}
-      onchange={() => generation.saveSettings()}
-      min={H3_MIN_MEGAPIXELS}
-      max={H3_MAX_MEGAPIXELS}
-      step={H3_MEGAPIXEL_STEP}
-      class="w-full accent-indigo-500"
-    />
-  </div>
-  <p class="text-[11px] text-neutral-500 -mt-1">
-    {locale.t("generation.video.resolution", {
-      width: dimensions.width,
-      height: dimensions.height,
-    })}
-  </p>
+    </div>
+    <p class="text-[11px] text-neutral-500 -mt-1">
+      {locale.t("generation.video.resolution", {
+        width: dimensions.width,
+        height: dimensions.height,
+      })}
+    </p>
+  {/if}
   {#if generation.videoAspectRatio === "auto"}
     <p class="text-[11px] text-neutral-500 -mt-1">
       {generation.videoFrameAspect
@@ -1207,7 +1317,7 @@
   <!-- This estimates the model and frame budget without CPU offloading, not a
        minimum card size or measured free memory. Custom stacks can run below
        this estimate. Both tiers are advisory and never block generation. -->
-  {#if vramVerdict === "tight" || vramVerdict === "over"}
+  {#if !isComfyCloud && (vramVerdict === "tight" || vramVerdict === "over")}
     <div class="flex items-start gap-2 rounded-lg border px-3 py-2 text-xs {vramBannerClass}">
       <svg
         xmlns="http://www.w3.org/2000/svg"
@@ -1258,7 +1368,7 @@
 
   <!-- VRAM Mode "high" note - amber rather than red: the slowdown is measured,
        but it is a setting the user can undo in one click, not a failure -->
-  {#if highVramWarning}
+  {#if !isComfyCloud && highVramWarning}
     <div
       class="flex items-start gap-2 rounded-lg border border-amber-600/50 bg-amber-900/20 px-3 py-2 text-xs text-amber-200"
     >
@@ -1429,6 +1539,7 @@
     {/if}
   </div>
 
+  {#if !isComfyCloud}
   <!-- Frame interpolation (RIFE) -->
   <div class="space-y-2">
     <div class="flex items-center gap-2">
@@ -2141,6 +2252,7 @@
       {/if}
     {/if}
   </div>
+  {/if}
 </div>
 
 <GalleryPickerModal

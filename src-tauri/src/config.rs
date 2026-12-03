@@ -204,6 +204,8 @@ pub struct AppConfig {
     pub fal_api_key: Option<String>,
     #[serde(default)]
     pub segmind_api_key: Option<String>,
+    #[serde(default)]
+    pub comfy_api_key: Option<String>,
     /// Custom gallery directory. When `None`, defaults to `{app_data_dir}/gallery`.
     pub gallery_path: Option<String>,
     /// Run the UI in the default web browser instead of the Tauri window.
@@ -422,7 +424,15 @@ impl AppConfig {
     /// Empty when no key is stored or the named variable is unset, matching
     /// the raw field's "empty means keyless" convention.
     pub fn llm_api_key(&self) -> String {
-        crate::key_source::resolve(Some(&self.llm_external_api_key)).unwrap_or_default()
+        let primary =
+            crate::key_source::resolve(Some(&self.llm_external_api_key)).unwrap_or_default();
+        if !primary.is_empty() {
+            return primary;
+        }
+        if self.llm_provider == "comfy" {
+            return crate::key_source::resolve(self.comfy_api_key.as_deref()).unwrap_or_default();
+        }
+        primary
     }
 }
 
@@ -469,6 +479,7 @@ impl Default for AppConfig {
             elevenlabs_api_key: None,
             fal_api_key: None,
             segmind_api_key: None,
+            comfy_api_key: None,
             gallery_path: None,
             browser_mode: false,
             ui_server_port: 3200,
@@ -548,11 +559,12 @@ fn operator_secrets(config: &AppConfig) -> [&Option<String>; 5] {
 /// operator secrets above, these never leave Rust for any role: the client
 /// only learns `{name}_configured`, and a full-config save always keeps the
 /// stored values.
-fn cloud_secrets_mut(config: &mut AppConfig) -> [(&'static str, &mut Option<String>); 3] {
+fn cloud_secrets_mut(config: &mut AppConfig) -> [(&'static str, &mut Option<String>); 4] {
     [
         ("elevenlabs_api_key", &mut config.elevenlabs_api_key),
         ("fal_api_key", &mut config.fal_api_key),
         ("segmind_api_key", &mut config.segmind_api_key),
+        ("comfy_api_key", &mut config.comfy_api_key),
     ]
 }
 
@@ -1060,6 +1072,7 @@ pub(crate) fn preserve_secrets(incoming: &mut AppConfig, current: &AppConfig) {
     incoming
         .segmind_api_key
         .clone_from(&current.segmind_api_key);
+    incoming.comfy_api_key.clone_from(&current.comfy_api_key);
     // Blanked for non-admin clients, so an absent or empty NovelAI key is a
     // stale echo rather than an intent to clear. Clearing goes through
     // `set_novelai_api_key("")`.
@@ -1368,6 +1381,7 @@ mod secret_handling_tests {
     const ELEVENLABS: &str = "xi-owner-key";
     const FAL: &str = "fal-owner-key";
     const SEGMIND: &str = "sg-owner-key";
+    const COMFY: &str = "ck-owner-key";
     const LLM_KEY: &str = "sk-owner-llm";
     const REFRESH: &str = "refresh-owner-token";
     const CLIENT_ID: &str = "client-owner-registration";
@@ -1382,6 +1396,7 @@ mod secret_handling_tests {
             elevenlabs_api_key: Some(ELEVENLABS.into()),
             fal_api_key: Some(FAL.into()),
             segmind_api_key: Some(SEGMIND.into()),
+            comfy_api_key: Some(COMFY.into()),
             llm_provider: "nous".into(),
             llm_external_base_url: "https://inference-api.nousresearch.com/v1".into(),
             llm_external_model: "nousresearch/hermes-4-405b".into(),
@@ -1458,16 +1473,22 @@ mod secret_handling_tests {
         for include_secrets in [false, true] {
             let view = config_to_client_json(&owner_config(), include_secrets).unwrap();
             let text = view.to_string();
-            for secret in [ELEVENLABS, FAL, SEGMIND] {
+            for secret in [ELEVENLABS, FAL, SEGMIND, COMFY] {
                 assert!(!text.contains(secret), "{secret} left Rust");
             }
-            for name in ["elevenlabs_api_key", "fal_api_key", "segmind_api_key"] {
+            for name in [
+                "elevenlabs_api_key",
+                "fal_api_key",
+                "segmind_api_key",
+                "comfy_api_key",
+            ] {
                 assert_eq!(view[name], serde_json::Value::Null, "{name}");
                 assert_eq!(view[format!("{name}_configured")], serde_json::json!(true));
             }
         }
         let view = config_to_client_json(&AppConfig::default(), true).unwrap();
         assert_eq!(view["fal_api_key_configured"], serde_json::json!(false));
+        assert_eq!(view["comfy_api_key_configured"], serde_json::json!(false));
     }
 
     #[test]
@@ -1478,12 +1499,27 @@ mod secret_handling_tests {
         assert_eq!(incoming.elevenlabs_api_key.as_deref(), Some(ELEVENLABS));
         assert_eq!(incoming.fal_api_key.as_deref(), Some(FAL));
         assert_eq!(incoming.segmind_api_key.as_deref(), Some(SEGMIND));
+        assert_eq!(incoming.comfy_api_key.as_deref(), Some(COMFY));
 
         // A crafted payload cannot replace one either.
         let mut crafted = current.clone();
         crafted.fal_api_key = Some("attacker".into());
         preserve_secrets(&mut crafted, &current);
         assert_eq!(crafted.fal_api_key.as_deref(), Some(FAL));
+    }
+
+    #[test]
+    fn llm_api_key_falls_back_to_comfy_key_only_for_comfy_provider() {
+        let mut cfg = AppConfig::default();
+        cfg.comfy_api_key = Some(COMFY.into());
+        cfg.llm_provider = "openrouter".into();
+        assert_eq!(cfg.llm_api_key(), "");
+
+        cfg.llm_provider = "comfy".into();
+        assert_eq!(cfg.llm_api_key(), COMFY);
+
+        cfg.llm_external_api_key = "ck-explicit".into();
+        assert_eq!(cfg.llm_api_key(), "ck-explicit");
     }
 
     #[test]

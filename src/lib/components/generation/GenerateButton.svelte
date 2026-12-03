@@ -19,6 +19,9 @@
   import ActivePreciseRefsStrip from "./ActivePreciseRefsStrip.svelte";
   import NovelAiUsage from "./NovelAiUsage.svelte";
   import { novelai } from "../../stores/novelai.svelte.js";
+  import { comfyCredits } from "../../stores/comfyCredits.svelte.js";
+  import { estimateComfyH3CostUsd } from "../../utils/comfyVideo.js";
+  import { formatUsd } from "../../utils/openrouterUi.js";
   import { connection } from "../../stores/connection.svelte.js";
   import { savedCharacters } from "../../stores/savedCharacters.svelte.js";
   import { summarizeMultiCharPrPlan } from "../../utils/characterPreciseRefLogic.js";
@@ -219,7 +222,7 @@
   async function handleGenerate() {
     // Keyboard shortcuts reach this handler even when the button is disabled.
     if (enhanceRecipes.isApplyingAtGenerate) return;
-    if (generation.mode === "video" && !generation.canGenerate) return;
+    if (generation.mode === "video" && !canGenerate) return;
 
     const sequential = isSequentialGenerateRun();
     if (sequential && isSubmitting) return;
@@ -874,7 +877,13 @@
     generation.saveSettings();
   }
 
-  const canGenerate = $derived(generation.canGenerate);
+  const showComfyCloudVideoOption = $derived(
+    generation.mode === "video" && (comfyCredits.eligible || generation.videoUseComfyCloud),
+  );
+  const canGenerate = $derived(
+    generation.canGenerate &&
+      (!(generation.mode === "video" && generation.videoUseComfyCloud) || comfyCredits.eligible),
+  );
 
   /**
    * Anlas the pending request is expected to cost, or null outside NovelAI mode.
@@ -892,6 +901,14 @@
   });
 
   $effect(() => {
+    if (generation.mode !== "video") return;
+    void comfyCredits.ensureLoaded();
+    if (comfyCredits.checked && !comfyCredits.eligible && generation.videoUseComfyCloud) {
+      generation.setVideoUseComfyCloud(false);
+    }
+  });
+
+  $effect(() => {
     const wid = generation.targetWorker;
     if (wid == null || models.workers.length === 0) return;
     const match = models.workers.find((w) => w.id === wid && w.status !== "disabled");
@@ -903,6 +920,32 @@
   });
 
   const anlasEstimate = $derived(estimateCurrentNovelAiCost());
+  const comfyVideoCostBadge = $derived.by(() => {
+    if (
+      generation.mode !== "video" ||
+      !generation.videoUseComfyCloud ||
+      !comfyCredits.eligible
+    ) {
+      return null;
+    }
+    const usd = estimateComfyH3CostUsd(
+      generation.videoComfyModel,
+      generation.videoComfyResolution,
+      generation.videoDurationSeconds,
+      generation.videoVariant,
+      generation.videoRefImageFilenames.length,
+    );
+    return usd !== null
+      ? locale.t("generation.video.comfy_cost_estimate", { amount: formatUsd(usd) })
+      : locale.t("generation.video.comfy_cost_gpu_sec");
+  });
+  const targetGpuValue = $derived(
+    generation.mode === "video" && generation.videoUseComfyCloud
+      ? "__comfy_cloud__"
+      : generation.targetWorker === null
+        ? ""
+        : String(generation.targetWorker),
+  );
 
   /**
    * Ctrl+Enter generates -- but only when nothing is sitting on top of the
@@ -937,7 +980,7 @@
 
 <ActivePreciseRefsStrip {compact} onJumpToPreciseRef={onOpenPreciseReferences} />
 
-{#if !generation.isNovelAi && models.hasSelectableWorkers}
+{#if !generation.isNovelAi && (models.hasSelectableWorkers || showComfyCloudVideoOption)}
   <div class="mb-2 flex items-center justify-between gap-2 text-xs">
     <label
       class="shrink-0 text-neutral-400"
@@ -949,9 +992,16 @@
     <select
       id="target-gpu-select"
       title={locale.t("generation.target_gpu_tip")}
-      value={generation.targetWorker === null ? "" : String(generation.targetWorker)}
+      value={targetGpuValue}
       onchange={async (e) => {
-        const raw = (e.target as HTMLSelectElement).value;
+        const raw = (e.currentTarget as HTMLSelectElement).value;
+        if (raw === "__comfy_cloud__") {
+          generation.setVideoUseComfyCloud(true);
+          return;
+        }
+        if (generation.videoUseComfyCloud) {
+          generation.setVideoUseComfyCloud(false);
+        }
         const nextId = raw === "" ? null : Number(raw);
         if (nextId !== null && !Number.isFinite(nextId)) return;
         generation.setTargetWorker(nextId);
@@ -965,18 +1015,23 @@
       }}
       class="min-w-0 max-w-[70%] flex-1 truncate rounded-lg border border-neutral-700 bg-neutral-800/90 px-2.5 py-1 text-xs text-neutral-100 focus:border-indigo-500 focus:outline-none"
     >
-      {#if models.hasLocalWorker}
+      {#if models.hasLocalWorker || !models.hasSelectableWorkers}
         <option value="">{locale.t("generation.target_gpu_auto")}</option>
       {/if}
-      {#each models.enabledWorkers as w (w.id)}
-        <option value={String(w.id)}>
-          {w.label}{w.provider === "colab"
-            ? ` (${locale.t("settings.gpu.colab.badge")})`
-            : w.on_demand
-              ? ` (${locale.t("generation.target_gpu_on_demand_tag")})`
-              : ""}{w.status === "error" || w.status === "stopped" ? ` [${locale.t("generation.target_gpu_offline_tag")}]` : ""}
-        </option>
-      {/each}
+      {#if models.hasSelectableWorkers}
+        {#each models.enabledWorkers as w (w.id)}
+          <option value={String(w.id)}>
+            {w.label}{w.provider === "colab"
+              ? ` (${locale.t("settings.gpu.colab.badge")})`
+              : w.on_demand
+                ? ` (${locale.t("generation.target_gpu_on_demand_tag")})`
+                : ""}{w.status === "error" || w.status === "stopped" ? ` [${locale.t("generation.target_gpu_offline_tag")}]` : ""}
+          </option>
+        {/each}
+      {/if}
+      {#if showComfyCloudVideoOption}
+        <option value="__comfy_cloud__">{locale.t("generation.video.comfy_cloud_gpu_option")}</option>
+      {/if}
     </select>
   </div>
 {/if}
@@ -1149,6 +1204,10 @@
     {#if anlasEstimate !== null}
       <span class="ml-2 rounded-md bg-black/15 px-1.5 py-0.5 align-middle text-[11px] font-semibold" title={locale.t('generation.novelai.cost_tip')}>
         {locale.t('generation.novelai.cost_badge', { anlas: anlasEstimate })}
+      </span>
+    {:else if comfyVideoCostBadge !== null}
+      <span class="ml-2 rounded-md bg-black/15 px-1.5 py-0.5 align-middle text-[11px] font-semibold" title={locale.t('generation.video.comfy_cost_tip')}>
+        {comfyVideoCostBadge}
       </span>
     {/if}
   </button>

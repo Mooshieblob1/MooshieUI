@@ -1,4 +1,4 @@
-import { generate, novelaiGenerate, type GenerateResponse } from "./api.js";
+import { comfyVideoGenerate, generate, novelaiGenerate, type GenerateResponse } from "./api.js";
 import { isNovelAiModel } from "./novelaiModels.js";
 import { locale } from "../stores/locale.svelte.js";
 import { progress } from "../stores/progress.svelte.js";
@@ -16,6 +16,12 @@ import type { GenerationParams } from "../types/index.js";
  */
 
 export async function requestGeneration(params: GenerationParams): Promise<GenerateResponse> {
+  if (params.mode === "video" && params.video_comfy_cloud_enabled) {
+    const result = await comfyVideoGenerate(params);
+    wildcards.commitAdvance();
+    params.seed = result.seed;
+    return result;
+  }
   // The checkpoint is the backend switch. NovelAI reports through the same
   // events and prompt-id contract, so everything downstream is unchanged.
   // Video is the exception: NovelAI has no video endpoint, and video loads its

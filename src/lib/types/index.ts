@@ -662,6 +662,10 @@ export interface GenerationParams {
   video_timeline_custom_motion?: boolean;
   /** Director `use_custom_audio` widget: the timeline has audio cues. */
   video_timeline_custom_audio?: boolean;
+  /** Optional Comfy Cloud / Partner Node video routing via Comfy Credits. */
+  video_comfy_cloud_enabled?: boolean;
+  video_comfy_model?: ComfyH3Model;
+  video_comfy_resolution?: string;
   /** INT8-Fast (ConvRot) loader: uses OTUNetLoaderW8A8 (ComfyUI-INT8-Fast) for
    *  pre-quantized INT8/ConvRot diffusion models. NVIDIA only. */
   int8_fast_enabled?: boolean;
@@ -827,9 +831,11 @@ export interface AppConfig {
   elevenlabs_api_key?: string | null;
   fal_api_key?: string | null;
   segmind_api_key?: string | null;
+  comfy_api_key?: string | null;
   elevenlabs_api_key_configured?: boolean;
   fal_api_key_configured?: boolean;
   segmind_api_key_configured?: boolean;
+  comfy_api_key_configured?: boolean;
   /** When set, in-app error reports POST here (Sub-project B proxy) instead of opening a prefilled GitHub issue. */
   report_endpoint?: string | null;
   gallery_path: string | null;
@@ -1261,6 +1267,7 @@ export type LlmProviderId =
   /** xAI reached with a signed-in session, so a SuperGrok subscription pays. */
   | "xai-oauth"
   | "openrouter"
+  | "comfy"
   | "nous"
   | "custom";
 
@@ -1335,8 +1342,26 @@ export interface OpenRouterKeyStatus {
   usage: number;
 }
 
-/** Cloud voice and video providers that run on the user's own key. */
-export type CloudProviderId = "elevenlabs" | "fal" | "segmind";
+/** Cloud voice, video, and partner-node providers that run on the user's own key. */
+export type CloudProviderId = "elevenlabs" | "fal" | "segmind" | "comfy";
+
+export type ComfyH3Model =
+  | "minimax_h3"
+  | "minimax_h3_max"
+  | "minimax_h3_max_turbo"
+  | "comfy_cloud_h3";
+
+export interface ComfyCreditsStatus {
+  configured: boolean;
+  eligible: boolean;
+  has_credits: boolean;
+  has_purchased_credits: boolean;
+  effective_balance_usd: number;
+  prepaid_balance_usd: number;
+  cloud_credit_balance_usd: number;
+  currency: string;
+  error: string | null;
+}
 
 /** Which cloud providers the current account has a key for (`cloud_key_status`). */
 export type CloudKeyStatus = Record<CloudProviderId, boolean>;

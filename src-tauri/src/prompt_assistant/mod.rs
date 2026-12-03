@@ -1,5 +1,6 @@
 pub mod cancel;
 pub mod catalog;
+pub mod comfy;
 pub mod companion;
 pub mod describe;
 pub mod grounding;

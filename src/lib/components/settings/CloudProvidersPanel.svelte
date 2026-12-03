@@ -1,7 +1,9 @@
 <script lang="ts">
   import { locale } from "../../stores/locale.svelte.js";
   import { keyEnv, toStoredKey } from "../../stores/keyEnv.svelte.js";
+  import { comfyCredits } from "../../stores/comfyCredits.svelte.js";
   import { cloudKeyStatus, setCloudApiKey } from "../../utils/api.js";
+  import { COMFY_API_KEYS_URL, COMFY_CREDITS_URL, formatUsd } from "../../utils/openrouterUi.js";
   import type { CloudKeyStatus, CloudProviderId } from "../../types/index.js";
   import KeyEnvToggle from "./KeyEnvToggle.svelte";
 
@@ -22,15 +24,16 @@
 
   // Brand names and API hosts are not translated.
   const providers: { id: CloudProviderId; name: string; host: string; purposeKey: string }[] = [
+    { id: "comfy", name: "Comfy Credits", host: "api.comfy.org", purposeKey: "settings.cloud.purpose_comfy" },
     { id: "elevenlabs", name: "ElevenLabs", host: "api.elevenlabs.io", purposeKey: "settings.cloud.purpose_voice" },
     { id: "fal", name: "fal.ai", host: "fal.run", purposeKey: "settings.cloud.purpose_video" },
     { id: "segmind", name: "Segmind", host: "api.segmind.com", purposeKey: "settings.cloud.purpose_unused" },
   ];
 
-  let status = $state<CloudKeyStatus>({ elevenlabs: false, fal: false, segmind: false });
-  let inputs = $state<Record<CloudProviderId, string>>({ elevenlabs: "", fal: "", segmind: "" });
+  let status = $state<CloudKeyStatus>({ elevenlabs: false, fal: false, segmind: false, comfy: false });
+  let inputs = $state<Record<CloudProviderId, string>>({ elevenlabs: "", fal: "", segmind: "", comfy: "" });
   /** Per field: the input holds an environment variable name, not a key. */
-  let envModes = $state<Record<CloudProviderId, boolean>>({ elevenlabs: false, fal: false, segmind: false });
+  let envModes = $state<Record<CloudProviderId, boolean>>({ elevenlabs: false, fal: false, segmind: false, comfy: false });
   let saving = $state<CloudProviderId | null>(null);
   let errors = $state<Partial<Record<CloudProviderId, string>>>({});
   let loadError = $state<string | null>(null);
@@ -65,7 +68,11 @@
       envModes = { ...envModes, [id]: false };
       // Re-read rather than trust the save's answer: a saved variable name
       // only counts as a key while that variable is actually set.
-      await Promise.all([refresh(), keyEnv.refresh()]);
+      await Promise.all([
+        refresh(),
+        keyEnv.refresh(),
+        ...(id === "comfy" ? [comfyCredits.refresh()] : []),
+      ]);
     } catch (e) {
       errors = { ...errors, [id]: e instanceof Error ? e.message : String(e) };
     } finally {
@@ -105,7 +112,9 @@
               ? locale.t('settings.key_env.placeholder')
               : status[provider.id]
                 ? locale.t('settings.cloud.key_set')
-                : locale.t('settings.cloud.key_placeholder', { provider: provider.name })}
+                : provider.id === 'comfy'
+                  ? 'ck_...'
+                  : locale.t('settings.cloud.key_placeholder', { provider: provider.name })}
             class="flex-1 min-w-0 bg-neutral-800 border border-neutral-700 rounded-lg px-3 py-2 text-sm text-neutral-100 placeholder-neutral-500 focus:outline-none focus:border-indigo-500 transition-colors font-mono"
           />
           <button
@@ -127,8 +136,45 @@
         </div>
         {#if errors[provider.id]}
           <p class="text-[10px] text-red-400 mt-1">{errors[provider.id]}</p>
+        {:else if provider.id === "comfy" && status.comfy}
+          {#if comfyCredits.loading}
+            <p class="text-[10px] text-neutral-400 mt-1">{locale.t('prompt_assistant.comfy_checking_status')}</p>
+          {:else if comfyCredits.status?.error}
+            <p class="text-[10px] text-red-400 mt-1">{comfyCredits.status.error}</p>
+          {:else if comfyCredits.eligible}
+            <p class="text-[10px] text-emerald-400 mt-1">
+              {locale.t('prompt_assistant.comfy_status_eligible', {
+                amount: formatUsd(comfyCredits.status?.effective_balance_usd ?? 0),
+              })}
+            </p>
+          {:else if comfyCredits.status}
+            <p class="text-[10px] text-amber-400 mt-1">
+              {locale.t('settings.cloud.comfy_not_eligible')}
+            </p>
+          {/if}
         {:else if status[provider.id] && !keyEnv.ref(provider.id)}
           <p class="text-[10px] text-emerald-400 mt-1">{locale.t('settings.cloud.key_set_hint')}</p>
+        {/if}
+        {#if provider.id === "comfy"}
+          <div class="flex flex-wrap items-center gap-2 pt-1 text-[10px]">
+            <a
+              href={COMFY_API_KEYS_URL}
+              target="_blank"
+              rel="noopener noreferrer"
+              class="text-indigo-300 underline hover:text-indigo-200"
+            >
+              {locale.t('prompt_assistant.comfy_get_key')}
+            </a>
+            <span class="text-neutral-600" aria-hidden="true">·</span>
+            <a
+              href={COMFY_CREDITS_URL}
+              target="_blank"
+              rel="noopener noreferrer"
+              class="text-indigo-300 underline hover:text-indigo-200"
+            >
+              {locale.t('prompt_assistant.comfy_buy_credits')}
+            </a>
+          </div>
         {/if}
         {#if isOwner}
           <KeyEnvToggle field={provider.id} bind:envMode={envModes[provider.id]} />

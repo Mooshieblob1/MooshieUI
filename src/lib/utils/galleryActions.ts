@@ -229,6 +229,7 @@ export async function uploadImageUrlForGenerationInput(
 export async function uploadForVideo(
   image: OutputImage,
   fallback: string,
+  allowLocalFallback = generation.videoUseComfyCloud,
 ): Promise<{ name: string; aspect: string | null; previewUrl: string }> {
   const { bytes, filename } = await loadOutputImageForGenerationInput(image, fallback);
   const blob = new Blob([new Uint8Array(bytes)], { type: mimeForFilename(filename) });
@@ -240,7 +241,12 @@ export async function uploadForVideo(
   } catch (e) {
     console.warn("Could not read frame dimensions; leaving the aspect ratio alone:", e);
   }
-  const response = await uploadImageBytes(bytes, filename);
+  const response = await uploadImageBytes(
+    bytes,
+    filename,
+    allowLocalFallback,
+    allowLocalFallback ? null : undefined,
+  );
   return { name: response.name, aspect, previewUrl: URL.createObjectURL(blob) };
 }
 

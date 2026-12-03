@@ -2204,6 +2204,16 @@ export async function checkOpenrouterKeyStatus(): Promise<
   return ipcInvoke("check_openrouter_key_status");
 }
 
+export async function checkComfyCreditsStatus(): Promise<
+  import("../types/index.js").ComfyCreditsStatus
+> {
+  return ipcInvoke("check_comfy_credits_status");
+}
+
+export async function comfyVideoGenerate(params: GenerationParams): Promise<GenerateResponse> {
+  return ipcInvoke<GenerateResponse>("comfy_video_generate", { params });
+}
+
 export async function setLlmExternalEnabled(enabled: boolean): Promise<LlmProviderState> {
   return ipcInvoke("set_llm_external_enabled", { enabled });
 }
