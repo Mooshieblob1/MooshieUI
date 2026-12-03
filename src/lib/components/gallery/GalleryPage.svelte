@@ -30,7 +30,10 @@
   } from "../../stores/naiImageEnhance.svelte.js";
   import { lazyThumbnail } from "../../utils/lazyThumbnail.js";
   import { uploadOutputImageForGenerationInput } from "../../utils/galleryActions.js";
-  import { prepareOutputImageForEditMode } from "../../utils/editImagePreparation.js";
+  import {
+    normalizeGenerationInputBytes,
+    prepareOutputImageForEditMode,
+  } from "../../utils/editImagePreparation.js";
   import { uploadImageBytes, getConfig, sendToEagle } from "../../utils/api.js";
   import { formatGenerationTime } from "../../utils/localeFormat.js";
   import { UPSCALE_FACTOR } from "../../utils/novelaiEnhance.js";
@@ -213,19 +216,23 @@
   async function loadImageForMode(image: OutputImage, mode: "img2img" | "inpainting") {
     try {
       const prepared = await prepareOutputImageForEditMode(image, mode);
-      const response = await uploadImageBytes(prepared.uploadBytes, prepared.uploadFilename, generation.isNovelAi);
+      const normalized =
+        prepared.normalized ??
+        (await normalizeGenerationInputBytes(prepared.uploadBytes, prepared.uploadFilename));
+      const response = await uploadImageBytes(normalized.bytes, normalized.filename, generation.isNovelAi);
       generation.inputImage = response.name;
       canvas.clearMask();
+      canvas.clearStaging();
+      canvas.clearInpaintSession();
+      canvas.setReferenceImage(normalized.previewUrl);
       generation.mode = mode;
       generation.upscaleEnabled = false;
       if (mode === "inpainting" && prepared.normalized) {
-        const normalized = prepared.normalized;
         generation.width = normalized.width;
         generation.height = normalized.height;
         progress.setLastOutputForMode("inpainting", null);
         canvas.setInpaintDrawMode("mask");
         canvas.isCanvasMode = true;
-        canvas.clearStaging();
         canvas.setInpaintOriginalSource({
           previewUrl: normalized.previewUrl,
           width: normalized.width,
@@ -237,6 +244,11 @@
         }
       }
       onSwitchToGenerate?.();
+      window.dispatchEvent(
+        new CustomEvent("mooshie:reveal-image-input", {
+          detail: { width: normalized.width, height: normalized.height },
+        }),
+      );
       gallery.showToast(
         mode === "inpainting" ? locale.t("gallery.toast.loaded_inpaint") : locale.t("gallery.toast.loaded_img2img"),
         "success",

@@ -67,6 +67,8 @@
     roundRect,
     sameAdjustments,
     scaleRect,
+    selectionBounds,
+    intersectRect,
   } from "../../utils/imageEditorOps.js";
   import type { AdjustmentKey, Adjustments, CropHandle, CurvePoint, EditOp, PaintTool, Rect } from "../../utils/imageEditorOps.js";
   import type { GenerationMode } from "../../types/index.js";
@@ -674,15 +676,67 @@
     const canvas = makeCanvas(docW, docH);
     const ctx = canvas.getContext("2d")!;
     clipToSelection(ctx);
-    ctx.drawImage(layer.canvas, 0, 0);
+    ctx.drawImage(selection ? masked(layer) : layer.canvas, 0, 0);
+    const hadSelection = !!selection;
+    if (hadSelection) selection = null;
     insertAbove({
       ...newLayerRecord(canvas),
       opacity: layer.opacity,
       blend: layer.blend,
-      mask: layer.mask,
-      maskOn: layer.maskOn,
-      text: selection ? null : layer.text,
+      mask: hadSelection ? null : layer.mask,
+      maskOn: hadSelection ? true : layer.maskOn,
+      text: hadSelection ? null : layer.text,
     });
+  }
+
+  /**
+   * Lift the active selection onto its own layer (cutting from the source when
+   * `cut` is true) so Move / Resize acts on just the selected pixels.
+   */
+  function liftSelectionToLayer(cut: boolean, switchToMove: boolean): boolean {
+    if (busy || !activeLayer || !activeLayer.visible || !selection || onMask || layers.length >= MAX_LAYERS) {
+      return false;
+    }
+    const lifted = makeCanvas(docW, docH);
+    const lctx = lifted.getContext("2d")!;
+    clipToSelection(lctx);
+    lctx.drawImage(masked(activeLayer), 0, 0);
+
+    if (!layerBounds({ ...activeLayer, canvas: lifted })) return false;
+
+    const liftedLayer: Layer = {
+      ...newLayerRecord(lifted),
+      opacity: activeLayer.opacity,
+      blend: activeLayer.blend,
+      mask: null,
+      maskOn: true,
+      text: null,
+    };
+
+    const index = layers.findIndex((l) => l.id === activeId);
+    if (index < 0) return false;
+
+    let next: Layer[];
+    if (cut) {
+      const cleared = copyCanvas(activeLayer.canvas);
+      const cctx = cleared.getContext("2d")!;
+      clipToSelection(cctx);
+      cctx.clearRect(0, 0, docW, docH);
+      next = [
+        ...layers.slice(0, index),
+        { ...activeLayer, canvas: cleared, text: null },
+        liftedLayer,
+        ...layers.slice(index + 1),
+      ];
+    } else {
+      next = [...layers.slice(0, index + 1), liftedLayer, ...layers.slice(index + 1)];
+    }
+
+    selection = null;
+    maskEdit = false;
+    commit(next, cut ? { op: "move", n: 1 } : null, liftedLayer.id);
+    if (switchToMove) setTool("move");
+    return true;
   }
 
   function mergeDown() {
@@ -1031,7 +1085,7 @@
     return { ...layer, mask, canvas: bake(layer.canvas) };
   }
 
-  function finishMove() {
+  function finishMove(fromCut = false) {
     const move = xform;
     xform = null;
     docVersion++;
@@ -1041,15 +1095,33 @@
     if (from.x === to.x && from.y === to.y && from.w === to.w && from.h === to.h) return;
     const moved = movedLayer(layer, from, to);
     if (moved.text) textDraft.size = moved.text.size;
-    commit(layers.map((l) => (l.id === layer.id ? moved : l)), { op: "move", n: 1 });
+    if (fromCut) {
+      const next = layers.map((l) => (l.id === layer.id ? moved : l));
+      history[historyIndex] = { ...history[historyIndex], layers: next };
+      showLayers(next, activeId);
+    } else {
+      commit(layers.map((l) => (l.id === layer.id ? moved : l)), { op: "move", n: 1 });
+    }
   }
 
   let nudged: { index: number; time: number } | null = null;
 
   /** Arrow keys. A quick run of taps is one undo step, not one each. */
   function nudge(dx: number, dy: number) {
+    if (busy || stroke || drag) return;
+    if (tool === "move" && selection && !onMask && layers.length < MAX_LAYERS) {
+      if (!liftSelectionToLayer(true, false)) return;
+      const lifted = activeLayer;
+      if (!lifted) return;
+      const from = { x: 0, y: 0, w: 1, h: 1 };
+      const next = withActive(movedLayer(lifted, from, { x: dx, y: dy, w: 1, h: 1 }));
+      history[historyIndex] = { ...history[historyIndex], layers: next };
+      showLayers(next, activeId);
+      nudged = { index: historyIndex, time: performance.now() };
+      return;
+    }
     const layer = activeLayer;
-    if (busy || stroke || drag || !layer || !layer.visible) return;
+    if (!layer || !layer.visible) return;
     const from = { x: 0, y: 0, w: 1, h: 1 };
     const next = withActive(movedLayer(layer, from, { x: dx, y: dy, w: 1, h: 1 }));
     const now = performance.now();
@@ -1488,7 +1560,7 @@
     }
 
     if ((tool === "move" || tool === "text") && activeLayer?.visible && (tool === "move" || activeLayer.text)) {
-      const box = xform && xform.id === activeLayer.id ? xform.to : layerBounds(activeLayer);
+      const box = xform && xform.id === activeLayer.id ? xform.to : moveBox();
       if (box) {
         const bx = Math.round(panX + box.x * zoom) + 0.5;
         const by = Math.round(panY + box.y * zoom) + 0.5;
@@ -1601,9 +1673,21 @@
     ];
   }
 
+  /** Active layer box, narrowed to the current selection when Move can lift it. */
+  function moveBox(): Rect | null {
+    if (!activeLayer?.visible) return null;
+    const bounds = layerBounds(activeLayer);
+    if (!bounds) return null;
+    if (tool === "move" && selection && !onMask && layers.length < MAX_LAYERS) {
+      const sel = selectionBounds(selection.points, selection.inverted, docW, docH);
+      return sel ? intersectRect(bounds, sel) : null;
+    }
+    return bounds;
+  }
+
   /** Which part of the active layer's box is under the pointer; "move" anywhere else. */
   function hitMove(sx: number, sy: number): CropHandle {
-    const box = activeLayer ? layerBounds(activeLayer) : null;
+    const box = moveBox();
     if (!box) return "move";
     for (const [hx, hy, handle] of handlePoints(box)) {
       if (Math.abs(panX + hx * zoom - sx) <= HANDLE_HIT && Math.abs(panY + hy * zoom - sy) <= HANDLE_HIT) {
@@ -1643,7 +1727,7 @@
     | { kind: "pan"; x: number; y: number; panX: number; panY: number }
     | { kind: "crop"; handle: CropHandle; x: number; y: number; start: Rect; previous: Rect | null }
     | { kind: "paint" }
-    | { kind: "move"; handle: CropHandle; x: number; y: number; from: Rect }
+    | { kind: "move"; handle: CropHandle; x: number; y: number; from: Rect; fromCut?: boolean }
     | { kind: "marquee"; ax: number; ay: number }
     | { kind: "lasso"; points: [number, number][] }
     | null = null;
@@ -1691,10 +1775,19 @@
         }
         selectLayer(hit.id);
       }
-      const layer = layers.find((l) => l.id === activeId);
-      const from = layer?.visible ? layerBounds(layer) : null;
-      if (!from) return;
-      drag = { kind: "move", handle: tool === "move" ? hitMove(sx, sy) : "move", x: e.clientX, y: e.clientY, from };
+      if (tool === "move" && selection && !onMask && layers.length < MAX_LAYERS) {
+        const handle = hitMove(sx, sy);
+        if (!liftSelectionToLayer(true, false)) return;
+        const lifted = layers.find((l) => l.id === activeId);
+        const from = lifted ? layerBounds(lifted) : null;
+        if (!from) return;
+        drag = { kind: "move", handle, x: e.clientX, y: e.clientY, from, fromCut: true };
+      } else {
+        const layer = layers.find((l) => l.id === activeId);
+        const from = layer?.visible ? layerBounds(layer) : null;
+        if (!from) return;
+        drag = { kind: "move", handle: tool === "move" ? hitMove(sx, sy) : "move", x: e.clientX, y: e.clientY, from, fromCut: false };
+      }
     } else if (tool === "marquee") {
       selection = null;
       drag = { kind: "marquee", ax: clampX(ix), ay: clampY(iy) };
@@ -1778,7 +1871,7 @@
     } else if (drag.kind === "paint") {
       endStroke();
     } else if (drag.kind === "move") {
-      finishMove();
+      finishMove(drag.fromCut);
     } else if (drag.kind === "lasso" && drag.points.length < 3) {
       // A plain click with a selection tool deselects.
       selection = null;
@@ -1979,7 +2072,8 @@
         selection = null;
       } else if (key === "j") {
         e.preventDefault();
-        duplicateLayer();
+        if (e.shiftKey) liftSelectionToLayer(true, true);
+        else duplicateLayer();
       } else if (key === "n" && e.shiftKey) {
         e.preventDefault();
         addLayer();
@@ -2229,6 +2323,21 @@
         <input type="color" class="w-7 h-7 p-0 rounded border border-neutral-700 bg-transparent cursor-pointer" title={locale.t("editor.brush.color")} aria-label={locale.t("editor.brush.color")} bind:value={color} />
         <button type="button" class={optionButton} disabled={busy || !activeLayer?.visible} onclick={fillSelection}>{locale.t("editor.select.fill")}</button>
         <button type="button" class={optionButton} disabled={busy || !selection || !activeLayer?.visible} onclick={clearSelection}>{locale.t("editor.select.clear")}</button>
+        <span class="w-px h-5 mx-1 bg-neutral-700"></span>
+        <button
+          type="button"
+          class={optionButton}
+          title={locale.t("editor.select.transform_tip")}
+          disabled={busy || !selection || !activeLayer?.visible || onMask || layers.length >= MAX_LAYERS}
+          onclick={() => liftSelectionToLayer(true, true)}
+        >{locale.t("editor.select.transform")}</button>
+        <button
+          type="button"
+          class={optionButton}
+          title={locale.t("editor.select.copy_layer_tip")}
+          disabled={busy || !selection || !activeLayer?.visible || onMask || layers.length >= MAX_LAYERS}
+          onclick={() => liftSelectionToLayer(false, true)}
+        >{locale.t("editor.select.copy_layer")}</button>
       {:else}
         <button type="button" class={optionButton} onclick={() => fitView()}>{locale.t("editor.fit")}</button>
         <button type="button" class={optionButton} onclick={() => zoomTo(1)}>100%</button>
