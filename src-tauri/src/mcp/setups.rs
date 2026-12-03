@@ -104,6 +104,8 @@ pub fn snapshot(params: &GenerationParams) -> Option<GenerationParams> {
     if !mode_ok
         || !nai_ok
         || params.target_worker.is_some()
+        || params.checkpoint.starts_with("comfy-partner:")
+        || params.video_comfy_cloud_enabled
         || params.pause_at_step.is_some()
         || !params.resume_stages.is_empty()
         || model_key(params).trim().is_empty()
@@ -145,6 +147,9 @@ pub fn snapshot(params: &GenerationParams) -> Option<GenerationParams> {
     p.video_last_frame = None;
     p.video_ref_images.clear();
     p.video_comfy_cloud_enabled = false;
+    p.comfy_partner_quality.clear();
+    p.comfy_partner_resolution.clear();
+    p.comfy_partner_aspect_ratio.clear();
     p.refine_only = false;
     p.outpaint_top = 0;
     p.outpaint_bottom = 0;
@@ -976,5 +981,16 @@ mod tests {
         assert_eq!(m["size"], "832x1216");
         assert_eq!(m["model"], "sdxl/illustrious_v2.safetensors");
         assert_eq!(m["mooshie_source"], "mcp");
+    }
+
+    #[test]
+    fn snapshot_rejects_comfy_partner_and_cloud_video() {
+        let mut partner = base();
+        partner.checkpoint = "comfy-partner:nano-banana-2.1".into();
+        assert!(snapshot(&partner).is_none());
+
+        let mut cloud_vid = base();
+        cloud_vid.video_comfy_cloud_enabled = true;
+        assert!(snapshot(&cloud_vid).is_none());
     }
 }

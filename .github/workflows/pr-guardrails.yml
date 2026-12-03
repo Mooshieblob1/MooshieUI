@@ -308,6 +308,11 @@ jobs:
           npx esbuild scripts/tests/sendToTab.test.ts --bundle --platform=node --format=esm --outfile="$RUNNER_TEMP/sendToTab.test.mjs" --log-level=warning
           node --test "$RUNNER_TEMP/sendToTab.test.mjs"
 
+      - name: Comfy partner model registry tests
+        run: |
+          npx esbuild scripts/tests/comfyPartnerModels.test.ts --bundle --platform=node --format=esm --outfile="$RUNNER_TEMP/comfyPartnerModels.test.mjs" --log-level=warning
+          node --test "$RUNNER_TEMP/comfyPartnerModels.test.mjs"
+
       - name: Release artifact checks
         run: python3 -m unittest discover -s scripts -p test_release_artifacts.py
 

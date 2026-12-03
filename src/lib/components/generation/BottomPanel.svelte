@@ -95,10 +95,14 @@
   // scheduled-batch runner are local-ComfyUI features, so all three tabs are
   // hidden entirely while a NAI model is selected.
   const visibleTabs = $derived.by(() => {
-    if (isVideoMode) return videoTabs;
+    if (isVideoMode) {
+      return generation.videoUseComfyCloud
+        ? videoTabs.filter((t) => t !== "loras" && t !== "timeline")
+        : videoTabs;
+    }
     let tabs = allTabs;
     if (!showCheckpointsTab) tabs = tabs.filter((t) => t !== "checkpoints");
-    if (generation.isNovelAi) {
+    if (generation.isNovelAi || generation.isComfyPartner) {
       tabs = tabs.filter((t) => t !== "loras" && t !== "compare" && t !== "schedule");
     }
     return tabs;

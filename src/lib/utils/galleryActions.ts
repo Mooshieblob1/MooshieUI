@@ -432,7 +432,7 @@ export async function sendImageToTab(
     const upload = await uploadImageBytes(
       normalized.bytes,
       normalized.filename,
-      generation.isNovelAi,
+      generation.isNovelAi || generation.isComfyPartner,
     );
 
     generation.inputImage = upload.name;

@@ -107,7 +107,13 @@ import {
   coerceComfyVideoModelForVariant,
   comfyVideoModelSpec,
   normalizeComfyVideoResolution,
+  snapComfyVideoDuration,
 } from "../utils/comfyVideo.js";
+import {
+  findComfyPartnerImageModel,
+  isComfyPartnerImageModel,
+  normalizePartnerImageOptions,
+} from "../utils/comfyImageModels.js";
 import type { NaiLanguageChoice } from "../utils/naiLanguage.js";
 import {
   clampMagnitude,
@@ -835,7 +841,7 @@ class GenerationStore {
 
   setTargetWorker(id: number | null) {
     this.targetWorker = id;
-    setActiveTargetWorkerId(this.isNovelAi ? null : id);
+    setActiveTargetWorkerId(this.isNovelAi || this.isComfyPartner ? null : id);
   }
   denoise = $state(0.7);
   inputImage = $state<string | null>(null);
@@ -1170,6 +1176,10 @@ class GenerationStore {
   videoUseComfyCloud = $state(false);
   videoComfyModel = $state<ComfyH3Model>(DEFAULT_COMFY_VIDEO_MODEL);
   videoComfyResolution = $state<string>("768P");
+  videoComfyAudio = $state<boolean>(true);
+  comfyPartnerQuality = $state<string>("");
+  comfyPartnerResolution = $state<string>("");
+  comfyPartnerAspectRatio = $state<string>("1:1");
 
   setVideoUseComfyCloud(enabled: boolean): void {
     this.videoUseComfyCloud = enabled;
@@ -1196,11 +1206,31 @@ class GenerationStore {
     );
     if (this.videoUseComfyCloud) {
       const spec = comfyVideoModelSpec(this.videoComfyModel);
-      this.videoDurationSeconds = Math.max(
-        spec.minDuration,
-        Math.min(spec.maxDuration, Math.round(this.videoDurationSeconds || spec.minDuration)),
+      this.videoDurationSeconds = snapComfyVideoDuration(
+        this.videoComfyModel,
+        this.videoDurationSeconds,
       );
+      if (
+        this.videoAspectRatio !== "auto" &&
+        !spec.aspectRatios.includes(this.videoAspectRatio)
+      ) {
+        this.videoAspectRatio = spec.aspectRatios[0] ?? "16:9";
+      }
     }
+  }
+
+  coerceComfyPartnerSettings(): void {
+    const spec = this.comfyPartnerModel;
+    if (!spec) return;
+    const norm = normalizePartnerImageOptions(
+      spec,
+      this.comfyPartnerResolution,
+      this.comfyPartnerQuality,
+      this.comfyPartnerAspectRatio,
+    );
+    this.comfyPartnerResolution = norm.resolution;
+    this.comfyPartnerQuality = norm.quality;
+    this.comfyPartnerAspectRatio = norm.aspectRatio;
   }
 
   /** Frame count the backend will use for the current duration. */
@@ -1370,7 +1400,7 @@ class GenerationStore {
     if (mode !== "inpainting") this.pausedEditArmed = false;
     // A registered mode with its own sampling (MOSS-Image's edit LoRA) swaps
     // the sampler settings in and out of that mode, keeping the size.
-    if (swapsSampling && !this.isNovelAi) this.applyModelSpecificPreset(true);
+    if (swapsSampling && !this.isNovelAi && !this.isComfyPartner) this.applyModelSpecificPreset(true);
   }
 
   readPromptBucket(): PromptBucket {
@@ -1675,8 +1705,9 @@ class GenerationStore {
     return ["sd15", "sdxl", "illustrious", "pony"].includes(this.modelFamily);
   }
 
-  /** True when the selected model is an Image Edit family (or Anima, via the ReStyler). */
+  /** True when the selected model is an Image Edit family (or Anima / Comfy Partner Edit). */
   get supportsImageEditMode(): boolean {
+    if (this.isComfyPartner) return this.comfyPartnerModel?.supportsEdit ?? false;
     // A registered architecture (src-tauri/src/architectures) says so itself.
     if (findFamily(this.modelFamily)) return registeredMode(this.modelFamily, "image_edit") !== null;
     return (
@@ -1693,9 +1724,15 @@ class GenerationStore {
    * Number of reference-image slots the current edit family accepts: 10 for
    * FLUX 3 Klein (KLEIN_MAX_REFERENCES in templates/image_edit.rs), 3 for
    * Qwen Edit Plus, 2 for Krea 2 (scene + person, or two style references),
-   * else 1. Registered families declare their own.
+   * else 1. Registered families and Comfy Partner models declare their own.
    */
   get editReferenceSlotCount(): number {
+    if (this.isComfyPartner) {
+      return Math.max(
+        1,
+        Math.min(EDIT_REFERENCE_SLOTS, this.comfyPartnerModel?.maxRefImages ?? 1),
+      );
+    }
     const registered = registeredMode(this.modelFamily, "image_edit");
     if (registered) return Math.max(1, Math.min(EDIT_REFERENCE_SLOTS, registered.max_references));
     if (this.isFlux3) return EDIT_REFERENCE_SLOTS;
@@ -1793,6 +1830,14 @@ class GenerationStore {
     return this._mode !== "video" && isNovelAiModel(this.checkpoint);
   }
 
+  get isComfyPartner(): boolean {
+    return this._mode !== "video" && isComfyPartnerImageModel(this.checkpoint);
+  }
+
+  get comfyPartnerModel() {
+    return findComfyPartnerImageModel(this.checkpoint) ?? null;
+  }
+
   /**
    * How prompts for the active model are written: Danbooru tags, NovelAI's
    * tag dialect (Danbooru plus V5 tokens, `artist:`, `source#` and prose
@@ -1800,7 +1845,7 @@ class GenerationStore {
    * an unrecognised checkpoint is usually an SDXL merge.
    */
   get promptStyle(): "tags" | "novelai" | "prose" {
-    if (this._mode === "video") return "prose";
+    if (this._mode === "video" || this.isComfyPartner) return "prose";
     if (this.isNovelAi) return "novelai";
     if (this.modelFamily === "unknown" || familyUsesTagPrompts(this.modelFamily)) return "tags";
     return "prose";
@@ -1920,7 +1965,7 @@ class GenerationStore {
    * that clearing having happened.
    */
   get animaArtistTagPrefix(): string {
-    return !this.isNovelAi && this.isAnima ? "@" : "";
+    return !this.isNovelAi && !this.isComfyPartner && this.isAnima ? "@" : "";
   }
 
   /**
@@ -2295,15 +2340,15 @@ class GenerationStore {
   /** SDXL-style area conditioning (ConditioningSetArea). */
   get supportsRegionalConditioning(): boolean {
     if (this.mode !== "txt2img") return false;
-    // Both regional strategies are ComfyUI graph rewrites. NovelAI takes a
+    // Both regional strategies are ComfyUI graph rewrites. Remote APIs take a
     // finished prompt over HTTP, so neither can apply there.
-    if (this.isNovelAi) return false;
+    if (this.isNovelAi || this.isComfyPartner) return false;
     return this.isSdxlLike;
   }
 
   /** Sequential masked inpaint per region (works on Anima + optional SDXL). */
   get supportsRegionalInpaintChain(): boolean {
-    if (this.isNovelAi) return false;
+    if (this.isNovelAi || this.isComfyPartner) return false;
     return this.mode === "txt2img" && (this.isAnima || this.supportsRegionalConditioning);
   }
 
@@ -2603,6 +2648,21 @@ class GenerationStore {
     this.height = snapNovelAiDimension(this.height);
     // Keyed as applied so a later switch back to a local model still re-presets.
     this.modelPresetAppliedKey = `cp:${id}|novelai|none`;
+    this.saveSettings();
+  }
+
+  selectComfyPartnerModel(id: string) {
+    this.useSplitModel = false;
+    this.diffusionModel = null;
+    this.modelSourceCategory = null;
+    this.clipModel = null;
+    this.clipType = null;
+    this.vae = "";
+    this.loras = [];
+    this.checkpoint = id;
+    this.applyModelMetadata(UNKNOWN_MODEL_METADATA);
+    this.coerceComfyPartnerSettings();
+    this.modelPresetAppliedKey = `cp:${id}|comfy-partner|none`;
     this.saveSettings();
   }
 
@@ -3524,7 +3584,16 @@ class GenerationStore {
     }
     if (typeof saved.videoComfyResolution === "string")
       this.videoComfyResolution = saved.videoComfyResolution;
+    if (saved.videoComfyAudio !== undefined)
+      this.videoComfyAudio = Boolean(saved.videoComfyAudio);
+    if (typeof saved.comfyPartnerQuality === "string")
+      this.comfyPartnerQuality = saved.comfyPartnerQuality;
+    if (typeof saved.comfyPartnerResolution === "string")
+      this.comfyPartnerResolution = saved.comfyPartnerResolution;
+    if (typeof saved.comfyPartnerAspectRatio === "string")
+      this.comfyPartnerAspectRatio = saved.comfyPartnerAspectRatio;
     this.coerceComfyVideoSettings();
+    this.coerceComfyPartnerSettings();
     // Merged over the defaults rather than assigned, so a settings blob
     // written by an older build still gets every field NovelAI now needs.
     if (saved.novelaiSettings !== undefined) {
@@ -3903,6 +3972,10 @@ class GenerationStore {
         videoUseComfyCloud: this.videoUseComfyCloud,
         videoComfyModel: this.videoComfyModel,
         videoComfyResolution: this.videoComfyResolution,
+        videoComfyAudio: this.videoComfyAudio,
+        comfyPartnerQuality: this.comfyPartnerQuality,
+        comfyPartnerResolution: this.comfyPartnerResolution,
+        comfyPartnerAspectRatio: this.comfyPartnerAspectRatio,
         novelaiSettings: this.novelaiSettings,
         showNovelaiUsage: this.showNovelaiUsage,
         naiEnhanceLanguage: this.naiEnhanceLanguage,
@@ -4113,6 +4186,10 @@ class GenerationStore {
       videoUseComfyCloud: this.videoUseComfyCloud,
       videoComfyModel: this.videoComfyModel,
       videoComfyResolution: this.videoComfyResolution,
+      videoComfyAudio: this.videoComfyAudio,
+      comfyPartnerQuality: this.comfyPartnerQuality,
+      comfyPartnerResolution: this.comfyPartnerResolution,
+      comfyPartnerAspectRatio: this.comfyPartnerAspectRatio,
       novelaiSettings: this.novelaiSettings,
       showNovelaiUsage: this.showNovelaiUsage,
       naiEnhanceLanguage: this.naiEnhanceLanguage,
@@ -4283,7 +4360,7 @@ class GenerationStore {
    * paused preview.
    */
   get resumeAppliesToMode(): boolean {
-    return !this.isNovelAi && (
+    return !this.isNovelAi && !this.isComfyPartner && (
       this._mode === "txt2img" || (this._mode === "inpainting" && this.isPaused && this.pausedEditArmed)
     );
   }
@@ -4307,7 +4384,7 @@ class GenerationStore {
    * stage was submitted with (seed already resolved by the backend).
    */
   recordPausedStage(params: GenerationParams, promptId: string, workerId?: number) {
-    if (isNovelAiModel(params.checkpoint) || params.mode !== "txt2img" || !params.pause_at_step) return;
+    if (isNovelAiModel(params.checkpoint) || isComfyPartnerImageModel(params.checkpoint) || params.mode !== "txt2img" || !params.pause_at_step) return;
     // Queued runs may finish after another run has changed the panel's history.
     // Reconstruct this request's lineage instead of appending to unrelated stages.
     const { resume_stages: history = [], ...stageParams } = params;
@@ -4433,7 +4510,7 @@ class GenerationStore {
     // A text encoder, VAE or model in the wrong picker fails deep in ComfyUI
     // with an error that names neither file; say which pick is wrong instead.
     // NovelAI renders remotely and ignores these pickers entirely.
-    if (!isVideo && !this.isNovelAi) {
+    if (!isVideo && !this.isNovelAi && !this.isComfyPartner) {
       for (const slot of ["model", "vae", "clip"] as const) {
         const message = this.wrongKindMessage(slot);
         if (message) throw new Error(message);
@@ -5212,6 +5289,10 @@ class GenerationStore {
       video_comfy_cloud_enabled: this.videoUseComfyCloud,
       video_comfy_model: this.videoComfyModel,
       video_comfy_resolution: this.videoComfyResolution,
+      video_comfy_audio: this.videoComfyAudio,
+      comfy_partner_quality: this.comfyPartnerQuality,
+      comfy_partner_resolution: this.comfyPartnerResolution,
+      comfy_partner_aspect_ratio: this.comfyPartnerAspectRatio,
       // Null for every local generation, so the backend's NovelAI branch is
       // never reachable from one.
       novelai: this.novelAiParams(novelAiCharacters.characters),
@@ -5227,7 +5308,7 @@ class GenerationStore {
             }),
           )
         : [],
-      target_worker: this.isNovelAi ? null : this.targetWorker,
+      target_worker: this.isNovelAi || this.isComfyPartner ? null : this.targetWorker,
     };
 
     // Style transfer samples through its own graph with no start/end step,

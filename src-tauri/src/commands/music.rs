@@ -160,10 +160,13 @@ pub(crate) async fn capabilities(state: &AppState) -> Result<MusicCapabilities, 
 }
 
 pub(crate) async fn submit(
-    state: &AppState,
+    state: &std::sync::Arc<AppState>,
     params: MusicParams,
     owner: Option<String>,
 ) -> Result<Value, AppError> {
+    if params.checkpoint.starts_with("comfy-partner:") {
+        return crate::cloud::comfy_music::submit(state, params, owner).await;
+    }
     music::validate(&params).map_err(AppError::InvalidWorkflow)?;
     let caps = capabilities(state).await?;
     if !caps.missing_nodes.is_empty() {
@@ -414,6 +417,9 @@ pub(crate) async fn status(
     prompt_id: &str,
     worker_id: u32,
 ) -> Result<Value, AppError> {
+    if prompt_id.starts_with("comfy-music-") {
+        return Ok(crate::cloud::comfy_music::status(state, prompt_id));
+    }
     let (base, auth) = worker_endpoint(state, worker_id, prompt_id)?;
     let history = history(state, &base, auth.as_deref(), prompt_id).await?;
     if let Some(entry) = history.get(prompt_id) {
@@ -460,6 +466,9 @@ pub(crate) async fn audio(
     prompt_id: &str,
     worker_id: u32,
 ) -> Result<String, AppError> {
+    if prompt_id.starts_with("comfy-music-") {
+        return crate::cloud::comfy_music::audio(state, prompt_id);
+    }
     let (base, auth) = worker_endpoint(state, worker_id, prompt_id)?;
     let history = history(state, &base, auth.as_deref(), prompt_id).await?;
     let output = audio_output(&history[prompt_id])?.ok_or_else(|| {

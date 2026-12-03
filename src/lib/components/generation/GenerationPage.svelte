@@ -29,6 +29,7 @@
   import NaiFaceDetailSettings from "./NaiFaceDetailSettings.svelte";
   import NovelAiSettings from "./NovelAiSettings.svelte";
   import NovelAiImageSettings from "./NovelAiImageSettings.svelte";
+  import ComfyPartnerImageSettings from "./ComfyPartnerImageSettings.svelte";
   import ControlNetSettings from "./ControlNetSettings.svelte";
   import StyleTransferSettings from "./StyleTransferSettings.svelte";
   import StyleReferenceSection from "./StyleReferenceSection.svelte";
@@ -422,6 +423,20 @@
       return generation.isNovelAi && generation.mode !== "inpainting";
     if (generation.isNovelAi && (section === "controlnet" || section === "styleTransfer"))
       return false;
+    if (
+      generation.isComfyPartner &&
+      [
+        "dimensions",
+        "sampler",
+        "facefix",
+        "upscaleHistory",
+        "controlnet",
+        "styleTransfer",
+        "styleRef",
+      ].includes(section)
+    ) {
+      return false;
+    }
     if (section === "dimensions") return generation.mode !== "outpainting";
     if (section === "imageInputs")
       return generation.mode === "img2img" || generation.mode === "inpainting" || generation.mode === "outpainting";
@@ -655,7 +670,7 @@
         const normalized = await normalizeGenerationInputBytes(bytes, file.name, inputMaxPixels());
         resetStagedInputForManualReplacement();
         applyNormalizedImagePreview(normalized);
-        const response = await uploadImageBytes(normalized.bytes, normalized.filename, generation.isNovelAi);
+        const response = await uploadImageBytes(normalized.bytes, normalized.filename, generation.isNovelAi || generation.isComfyPartner);
         generation.inputImage = response.name;
         syncInpaintBaseIfNeeded(normalized, response.name);
       } catch (e) { console.error("Failed to upload image:", e); } finally { uploading = false; }
@@ -674,7 +689,7 @@
       resetStagedInputForManualReplacement();
       applyNormalizedImagePreview(normalized);
 
-      const response = await uploadImageBytes(normalized.bytes, normalized.filename, generation.isNovelAi);
+      const response = await uploadImageBytes(normalized.bytes, normalized.filename, generation.isNovelAi || generation.isComfyPartner);
       generation.inputImage = response.name;
       syncInpaintBaseIfNeeded(normalized, response.name);
     } catch (e) {
@@ -706,7 +721,7 @@
         if (maskPreviewUrl) URL.revokeObjectURL(maskPreviewUrl);
         maskPreviewUrl = URL.createObjectURL(blob);
         canvas.setPersistedMaskPreview(maskPreviewUrl);
-        const response = await uploadImageBytes(Array.from(new Uint8Array(buf)), file.name, generation.isNovelAi);
+        const response = await uploadImageBytes(Array.from(new Uint8Array(buf)), file.name, generation.isNovelAi || generation.isComfyPartner);
         generation.maskImage = response.name;
       } catch (e) { console.error("Failed to upload mask:", e); } finally { uploading = false; }
       return;
@@ -722,7 +737,7 @@
       maskPreviewUrl = URL.createObjectURL(blob);
       canvas.setPersistedMaskPreview(maskPreviewUrl);
 
-      const response = await uploadImage(selected, generation.isNovelAi);
+      const response = await uploadImage(selected, generation.isNovelAi || generation.isComfyPartner);
       generation.maskImage = response.name;
     } catch (e) {
       console.error("Failed to upload mask:", e);
@@ -745,7 +760,7 @@
       resetStagedInputForManualReplacement();
       applyNormalizedImagePreview(normalized);
 
-      const response = await uploadImageBytes(normalized.bytes, normalized.filename, generation.isNovelAi);
+      const response = await uploadImageBytes(normalized.bytes, normalized.filename, generation.isNovelAi || generation.isComfyPartner);
       generation.inputImage = response.name;
       syncInpaintBaseIfNeeded(normalized, response.name);
     } catch (e) {
@@ -771,7 +786,7 @@
       maskPreviewUrl = URL.createObjectURL(blob);
       canvas.setPersistedMaskPreview(maskPreviewUrl);
 
-      const response = await uploadImageBytes(bytes, file.name || "dropped_mask.png", generation.isNovelAi);
+      const response = await uploadImageBytes(bytes, file.name || "dropped_mask.png", generation.isNovelAi || generation.isComfyPartner);
       generation.maskImage = response.name;
     } catch (e) {
       console.error("Failed to handle dropped mask:", e);
@@ -794,7 +809,7 @@
       resetStagedInputForManualReplacement();
       applyNormalizedImagePreview(normalized);
 
-      const response = await uploadImageBytes(normalized.bytes, normalized.filename, generation.isNovelAi);
+      const response = await uploadImageBytes(normalized.bytes, normalized.filename, generation.isNovelAi || generation.isComfyPartner);
       generation.inputImage = response.name;
       syncInpaintBaseIfNeeded(normalized, response.name);
     } catch (e) {
@@ -813,7 +828,7 @@
       maskPreviewUrl = URL.createObjectURL(blob);
       canvas.setPersistedMaskPreview(maskPreviewUrl);
 
-      const response = await uploadImageBytes(bytes, "pasted_mask.png", generation.isNovelAi);
+      const response = await uploadImageBytes(bytes, "pasted_mask.png", generation.isNovelAi || generation.isComfyPartner);
       generation.maskImage = response.name;
     } catch (e) {
       console.error("Failed to paste mask:", e);
@@ -856,7 +871,7 @@
       const source = await loadOutputImageForGenerationInput(image, "img2img_input.png");
       const normalized = await normalizeGenerationInputBytes(source.bytes, source.filename);
       resetStagedInputForManualReplacement();
-      const response = await uploadImageBytes(normalized.bytes, normalized.filename, generation.isNovelAi);
+      const response = await uploadImageBytes(normalized.bytes, normalized.filename, generation.isNovelAi || generation.isComfyPartner);
       generation.inputImage = response.name;
       generation.mode = "img2img";
       generation.upscaleEnabled = false;
@@ -871,7 +886,7 @@
 
   async function upscaleImage(image: OutputImage) {
     try {
-      generation.inputImage = await uploadOutputImageForGenerationInput(image, "refine_input.png", generation.isNovelAi);
+      generation.inputImage = await uploadOutputImageForGenerationInput(image, "refine_input.png", generation.isNovelAi || generation.isComfyPartner);
       generation.mode = "img2img";
       generation.upscaleEnabled = true;
       gallery.showToast(locale.t('generation.toast.loaded_upscale'), "success");
@@ -887,7 +902,7 @@
       const prepared = await prepareOutputImageForEditMode(image, "inpainting");
       const normalized = prepared.normalized;
       if (!normalized) throw new Error("Expected normalized inpaint source");
-      const response = await uploadImageBytes(prepared.uploadBytes, prepared.uploadFilename, generation.isNovelAi);
+      const response = await uploadImageBytes(prepared.uploadBytes, prepared.uploadFilename, generation.isNovelAi || generation.isComfyPartner);
       generation.inputImage = response.name;
       canvas.clearMask();
       canvas.clearStaging();
@@ -918,7 +933,7 @@
     try {
       const prepared = await prepareOutputImageForEditMode(image, "outpainting");
       const normalized = await normalizeGenerationInputBytes(prepared.uploadBytes, prepared.uploadFilename, MAX_INPUT_PIXELS_INPAINT);
-      const response = await uploadImageBytes(normalized.bytes, normalized.filename, generation.isNovelAi);
+      const response = await uploadImageBytes(normalized.bytes, normalized.filename, generation.isNovelAi || generation.isComfyPartner);
       resetStagedInputForManualReplacement();
       generation.inputImage = response.name;
       generation.mode = "outpainting";
@@ -1740,8 +1755,8 @@
       applyNormalizedImagePreview(normalized);
       const response =
         normalized.bytes !== bytes
-          ? await uploadImageBytes(normalized.bytes, normalized.filename, generation.isNovelAi)
-          : await uploadImage(path, generation.isNovelAi);
+          ? await uploadImageBytes(normalized.bytes, normalized.filename, generation.isNovelAi || generation.isComfyPartner)
+          : await uploadImage(path, generation.isNovelAi || generation.isComfyPartner);
       generation.inputImage = response.name;
       syncInpaintBaseIfNeeded(normalized, response.name);
     } catch (e) {
@@ -1770,7 +1785,7 @@
       if (maskPreviewUrl) URL.revokeObjectURL(maskPreviewUrl);
       maskPreviewUrl = URL.createObjectURL(blob);
       canvas.setPersistedMaskPreview(maskPreviewUrl);
-      const response = await uploadImage(path, generation.isNovelAi);
+      const response = await uploadImage(path, generation.isNovelAi || generation.isComfyPartner);
       generation.maskImage = response.name;
     } catch (e) {
       console.error("Failed to handle dropped mask:", e);
@@ -2128,7 +2143,7 @@
           <!-- NovelAI drives img2img with strength and noise instead of denoise. -->
           {#if generation.isNovelAi}
           <NovelAiImageSettings />
-          {:else}
+          {:else if !generation.isComfyPartner}
           <div use:scrollCapture>
             <label class="flex items-center justify-between text-xs text-neutral-400 mb-1">
               <span>{locale.t('generation.image.denoise')}<InfoTip text={locale.t('generation.image.denoise_tip')} /></span>
@@ -2317,13 +2332,19 @@
         <div class="px-3 pb-3 pt-0.5 space-y-3">
           <ModelSelector />
 
-          <div class="border-t border-neutral-800 pt-3">
-            <SamplerSettings />
-          </div>
+          {#if generation.isComfyPartner}
+            <div class="border-t border-neutral-800 pt-3">
+              <ComfyPartnerImageSettings />
+            </div>
+          {:else}
+            <div class="border-t border-neutral-800 pt-3">
+              <SamplerSettings />
+            </div>
 
-          <div class="border-t border-neutral-800 pt-3">
-            <UpscaleSettings />
-          </div>
+            <div class="border-t border-neutral-800 pt-3">
+              <UpscaleSettings />
+            </div>
+          {/if}
         </div>
       {/if}
     </div>
@@ -2340,6 +2361,9 @@
       {#if modelSectionOpen}
         <div class="px-3 pb-3 pt-0.5 space-y-3">
           <ModelSelector />
+          {#if generation.isComfyPartner}
+            <ComfyPartnerImageSettings />
+          {/if}
         </div>
       {/if}
       {#if metadataDropTarget === "model"}

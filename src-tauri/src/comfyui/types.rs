@@ -400,9 +400,22 @@ pub struct GenerationParams {
     /// `minimax_h3_max_turbo`, or `comfy_cloud_h3`).
     #[serde(default)]
     pub video_comfy_model: String,
-    /// Target resolution preset for Comfy Credits video (`480p`/`720p`/`480P`/`768P`/`2K`).
+    /// Target resolution preset for Comfy Credits video (`480p`/`720p`/`480P`/`768P`/`2K`/`1080p`/`1440p`/`4K`).
     #[serde(default)]
     pub video_comfy_resolution: String,
+    /// Enable native audio generation on Comfy Partner video models that support it
+    /// (Veo 3.1, LTX 2.5, FLUX 3 Video).
+    #[serde(default = "default_true")]
+    pub video_comfy_audio: bool,
+    /// Quality tier for Comfy Partner image models (e.g. `low`/`medium`/`high`, `1K`/`2K`/`4K`, `turbo`).
+    #[serde(default)]
+    pub comfy_partner_quality: String,
+    /// Resolution preset for Comfy Partner image models (e.g. `1k`/`2k`/`4k`/`1.5k`/`768sq`).
+    #[serde(default)]
+    pub comfy_partner_resolution: String,
+    /// Aspect ratio override (`1:1`, `16:9`, `auto`, ...) for Comfy Partner image models.
+    #[serde(default)]
+    pub comfy_partner_aspect_ratio: String,
     /// Optional ControlNet parameters
     #[serde(default)]
     pub controlnet: Option<ControlNetParam>,
@@ -794,6 +807,10 @@ pub struct StageContext {
     /// than `schedule`: it samples an explicit sigma tail with SamplerCustom
     /// instead of indexing the original schedule with KSamplerAdvanced.
     pub custom_tail: bool,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 fn default_int8_fast_convrot() -> bool {

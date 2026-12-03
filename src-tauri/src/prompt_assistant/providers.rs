@@ -363,14 +363,12 @@ pub async fn store_key(
             return;
         }
         cfg.llm_external_api_key = api_key.trim().to_string();
-        if cfg.llm_provider == "comfy"
-            && !cfg.llm_external_api_key.is_empty()
-            && cfg
-                .comfy_api_key
-                .as_deref()
-                .is_none_or(|k| k.trim().is_empty())
-        {
-            cfg.comfy_api_key = Some(cfg.llm_external_api_key.clone());
+        if cfg.llm_provider == "comfy" {
+            cfg.comfy_api_key = if cfg.llm_external_api_key.is_empty() {
+                None
+            } else {
+                Some(cfg.llm_external_api_key.clone())
+            };
         }
         // A pasted key supersedes any signed-in session, and an empty one is
         // the sign-out path, so either way the OAuth session goes with it.
@@ -1150,5 +1148,24 @@ mod base_url_tests {
 
         let toggled = set_enabled(&config, false).await.unwrap();
         assert!(!toggled.enabled);
+    }
+
+    #[tokio::test]
+    async fn comfy_store_key_syncs_replaces_and_clears_comfy_api_key() {
+        let config = RwLock::new(AppConfig {
+            llm_provider: "comfy".into(),
+            comfy_api_key: Some("comfy-old-key".into()),
+            ..Default::default()
+        });
+        let saved = store_key(&config, "comfy-new-key").await.unwrap();
+        assert!(saved.api_key_configured);
+        assert_eq!(
+            config.read().await.comfy_api_key.as_deref(),
+            Some("comfy-new-key")
+        );
+
+        let cleared = store_key(&config, "").await.unwrap();
+        assert!(!cleared.api_key_configured);
+        assert_eq!(config.read().await.comfy_api_key, None);
     }
 }

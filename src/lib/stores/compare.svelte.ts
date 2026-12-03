@@ -60,7 +60,7 @@ class CompareStore {
    * again. Every reader that changes behaviour reads this instead.
    */
   get active(): boolean {
-    return this.enabled && !generation.isNovelAi;
+    return this.enabled && !generation.isNovelAi && !generation.isComfyPartner;
   }
 
   get cellCount(): number {

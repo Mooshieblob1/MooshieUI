@@ -1,6 +1,8 @@
 import { downloadModel, generateMusic, getMusicCapabilities, getMusicStatus, interruptGeneration, loadMusicAudio } from "../utils/api.js";
 import { getAuthUser } from "../utils/ipc.js";
 import { locale } from "./locale.svelte.js";
+import { comfyCredits } from "./comfyCredits.svelte.js";
+import { isComfyPartnerMusicModel } from "../utils/comfyImageModels.js";
 import { exportFlac, songTitle, blobBase64 } from "../utils/musicAudio.js";
 import { musicLibrary } from "../utils/musicLibrary.js";
 import { coverScoreError } from "../utils/musicCover.js";
@@ -126,7 +128,11 @@ class MusicStore {
   get stagePercent() {
     return this.stageMax > 0 ? Math.min(100, Math.max(0, this.stageValue / this.stageMax * 100)) : null;
   }
+  get isComfyPartner(): boolean {
+    return isComfyPartnerMusicModel(this.params.checkpoint);
+  }
   get ready() {
+    if (this.isComfyPartner) return comfyCredits.eligible;
     return this.capabilities !== null && this.capabilities.missing_nodes.length === 0
       && this.capabilities.checkpoints.includes(this.params.checkpoint);
   }
@@ -225,12 +231,15 @@ class MusicStore {
     this.error = "";
     try {
       this.capabilities = await getMusicCapabilities();
-      if (!this.capabilities.checkpoints.includes(this.params.checkpoint)) {
+      if (
+        !this.isComfyPartner &&
+        !this.capabilities.checkpoints.includes(this.params.checkpoint)
+      ) {
         this.params.checkpoint = this.capabilities.checkpoints[0] ?? "";
       }
     } catch (error) {
       this.capabilities = null;
-      this.error = String(error);
+      if (!this.isComfyPartner) this.error = String(error);
     } finally { this.refreshing = false; }
   }
 

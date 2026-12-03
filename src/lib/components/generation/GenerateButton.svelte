@@ -21,6 +21,7 @@
   import { novelai } from "../../stores/novelai.svelte.js";
   import { comfyCredits } from "../../stores/comfyCredits.svelte.js";
   import { estimateComfyH3CostUsd } from "../../utils/comfyVideo.js";
+  import { estimateComfyImageUsd } from "../../utils/comfyImageModels.js";
   import { formatUsd } from "../../utils/openrouterUi.js";
   import { connection } from "../../stores/connection.svelte.js";
   import { savedCharacters } from "../../stores/savedCharacters.svelte.js";
@@ -189,7 +190,7 @@
    *  NovelAI mode upscales only through the local pass, which needs a local model
    *  unless running checkpoint-free (`seedvr2` or `denoise === 0`). */
   function upscalerModelInUse(): string | null {
-    if (generation.mode === "video" || !generation.upscaleEnabled) return null;
+    if (generation.mode === "video" || !generation.upscaleEnabled || generation.isComfyPartner) return null;
     if (generation.upscaleMethod !== "model" || !generation.upscaleModel) return null;
     const localFacesArmed =
       generation.novelaiSettings.face_detail.enabled &&
@@ -241,6 +242,8 @@
     // which builds its params outside the paused run and keeps it on the base
     // pass (a paused run is continued instead, so the chain never runs then).
     const styleTransferWillRun =
+      generation.mode !== "video" &&
+      !generation.isComfyPartner &&
       generation.styleTransferEnabled &&
       (!generation.pauseResumeActive || (!generation.isPaused && willRunRegionalInpaintChain()));
     if (styleTransferWillRun) {
@@ -882,7 +885,8 @@
   );
   const canGenerate = $derived(
     generation.canGenerate &&
-      (!(generation.mode === "video" && generation.videoUseComfyCloud) || comfyCredits.eligible),
+      (!(generation.mode === "video" && generation.videoUseComfyCloud) || comfyCredits.eligible) &&
+      (!generation.isComfyPartner || (comfyCredits.eligible && !!generation.positivePrompt.trim())),
   );
 
   /**
@@ -901,9 +905,9 @@
   });
 
   $effect(() => {
-    if (generation.mode !== "video") return;
+    if (generation.mode !== "video" && !generation.isComfyPartner) return;
     void comfyCredits.ensureLoaded();
-    if (comfyCredits.checked && !comfyCredits.eligible && generation.videoUseComfyCloud) {
+    if (comfyCredits.checked && !comfyCredits.eligible && generation.mode === "video" && generation.videoUseComfyCloud) {
       generation.setVideoUseComfyCloud(false);
     }
   });
@@ -934,6 +938,19 @@
       generation.videoDurationSeconds,
       generation.videoVariant,
       generation.videoRefImageFilenames.length,
+      generation.videoComfyAudio,
+    );
+    return usd !== null
+      ? locale.t("generation.video.comfy_cost_estimate", { amount: formatUsd(usd) })
+      : locale.t("generation.video.comfy_cost_gpu_sec");
+  });
+  const comfyImageCostBadge = $derived.by(() => {
+    if (!generation.isComfyPartner || !comfyCredits.eligible) return null;
+    const usd = estimateComfyImageUsd(
+      generation.checkpoint,
+      generation.comfyPartnerResolution,
+      generation.comfyPartnerQuality,
+      generation.batchSize,
     );
     return usd !== null
       ? locale.t("generation.video.comfy_cost_estimate", { amount: formatUsd(usd) })
@@ -980,7 +997,7 @@
 
 <ActivePreciseRefsStrip {compact} onJumpToPreciseRef={onOpenPreciseReferences} />
 
-{#if !generation.isNovelAi && (models.hasSelectableWorkers || showComfyCloudVideoOption)}
+{#if !generation.isNovelAi && !generation.isComfyPartner && (models.hasSelectableWorkers || showComfyCloudVideoOption)}
   <div class="mb-2 flex items-center justify-between gap-2 text-xs">
     <label
       class="shrink-0 text-neutral-400"
@@ -1209,6 +1226,10 @@
       <span class="ml-2 rounded-md bg-black/15 px-1.5 py-0.5 align-middle text-[11px] font-semibold" title={locale.t('generation.video.comfy_cost_tip')}>
         {comfyVideoCostBadge}
       </span>
+    {:else if comfyImageCostBadge !== null}
+      <span class="ml-2 rounded-md bg-black/15 px-1.5 py-0.5 align-middle text-[11px] font-semibold" title={locale.t('generation.comfy_partner.cost_tip')}>
+        {comfyImageCostBadge}
+      </span>
     {/if}
   </button>
 
@@ -1259,7 +1280,7 @@
   {/if}
 </div>
 
-{#if generation.isPaused && !generation.isNovelAi}
+{#if generation.isPaused && !generation.isNovelAi && !generation.isComfyPartner}
   <div class="mt-2 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-[11px] text-amber-200">
     <p class="font-medium">
       {locale.t('generation.pause.banner', { step: String(generation.pausedEndStep), total: String(generation.steps) })}

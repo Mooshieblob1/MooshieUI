@@ -1,4 +1,11 @@
-import { comfyVideoGenerate, generate, novelaiGenerate, type GenerateResponse } from "./api.js";
+import {
+  comfyImageGenerate,
+  comfyVideoGenerate,
+  generate,
+  novelaiGenerate,
+  type GenerateResponse,
+} from "./api.js";
+import { isComfyPartnerImageModel } from "./comfyImageModels.js";
 import { isNovelAiModel } from "./novelaiModels.js";
 import { locale } from "../stores/locale.svelte.js";
 import { progress } from "../stores/progress.svelte.js";
@@ -18,6 +25,13 @@ import type { GenerationParams } from "../types/index.js";
 export async function requestGeneration(params: GenerationParams): Promise<GenerateResponse> {
   if (params.mode === "video" && params.video_comfy_cloud_enabled) {
     const result = await comfyVideoGenerate(params);
+    wildcards.commitAdvance();
+    params.seed = result.seed;
+    return result;
+  }
+  const toComfyPartner = params.mode !== "video" && isComfyPartnerImageModel(params.checkpoint);
+  if (toComfyPartner) {
+    const result = await comfyImageGenerate(params);
     wildcards.commitAdvance();
     params.seed = result.seed;
     return result;

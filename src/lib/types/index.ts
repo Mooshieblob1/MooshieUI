@@ -113,7 +113,16 @@ export type VideoVdnPrecision = "bf16" | "int8";
  * store resolves it to the uploaded frame's own `W:H` before the params leave
  * the frontend, so the backend only ever sees a numeric ratio.
  */
-export type VideoAspectRatio = "auto" | "16:9" | "9:16" | "1:1" | "4:3" | "3:4";
+export type VideoAspectRatio =
+  | "auto"
+  | "16:9"
+  | "9:16"
+  | "1:1"
+  | "4:3"
+  | "3:4"
+  | "21:9"
+  | "2:3"
+  | "3:2";
 
 /** A character's placement, as a fraction of the canvas. */
 export interface NovelAiCoord {
@@ -666,6 +675,11 @@ export interface GenerationParams {
   video_comfy_cloud_enabled?: boolean;
   video_comfy_model?: ComfyH3Model;
   video_comfy_resolution?: string;
+  video_comfy_audio?: boolean;
+  /** Comfy Partner image controls (`comfy-partner:*` checkpoints). */
+  comfy_partner_quality?: string;
+  comfy_partner_resolution?: string;
+  comfy_partner_aspect_ratio?: string;
   /** INT8-Fast (ConvRot) loader: uses OTUNetLoaderW8A8 (ComfyUI-INT8-Fast) for
    *  pre-quantized INT8/ConvRot diffusion models. NVIDIA only. */
   int8_fast_enabled?: boolean;
@@ -1349,7 +1363,15 @@ export type ComfyH3Model =
   | "minimax_h3"
   | "minimax_h3_max"
   | "minimax_h3_max_turbo"
-  | "comfy_cloud_h3";
+  | "comfy_cloud_h3"
+  | "veo_3_1"
+  | "veo_3_1_fast"
+  | "veo_3_1_lite"
+  | "grok_video_1_5"
+  | "grok_video_1_5_lite"
+  | "ltx_2_5_fast"
+  | "ltx_2_5_pro"
+  | "flux_3_video";
 
 export interface ComfyCreditsStatus {
   configured: boolean;

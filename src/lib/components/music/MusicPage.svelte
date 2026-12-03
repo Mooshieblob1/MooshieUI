@@ -5,6 +5,13 @@
   import { connection } from "../../stores/connection.svelte.js";
   import { comfyuiUpdate } from "../../stores/comfyuiUpdate.svelte.js";
   import { promptAssistant } from "../../stores/promptAssistant.svelte.js";
+  import { comfyCredits } from "../../stores/comfyCredits.svelte.js";
+  import {
+    COMFY_PARTNER_MUSIC_MODELS,
+    estimateComfyMusicUsd,
+    findComfyPartnerMusicModel,
+  } from "../../utils/comfyImageModels.js";
+  import { formatUsd } from "../../utils/openrouterUi.js";
   import { getConfig } from "../../utils/api.js";
   import { getAuthUser, isBrowserMode } from "../../utils/ipc.js";
   import { insertLyricSection } from "../../utils/musicLyrics.js";
@@ -42,6 +49,12 @@
   let writingSequence = 0;
   let writingUndo = $state<Partial<Record<MusicWritingTask, { before: string; after: string }>>>({});
   let active = true;
+  const comfyMusicSpec = $derived(findComfyPartnerMusicModel(music.params.checkpoint));
+  const comfyCostUsd = $derived(
+    music.isComfyPartner
+      ? estimateComfyMusicUsd(music.params.checkpoint, music.params.max_duration)
+      : null,
+  );
   onDestroy(() => { active = false; });
 
   function openLyricsDialog() {
@@ -103,8 +116,8 @@
     music.saveSettings();
   }
   async function generate() {
-    if (preparingStyle || writing || musicCover.busy || music.busy || !connection.connected || !music.ready || !music.coverReady) return;
-    if (audioStyle?.isEnabled() && !music.params.style.trim()) {
+    if (preparingStyle || writing || musicCover.busy || music.busy || (!connection.connected && !music.isComfyPartner) || !music.ready || !music.coverReady) return;
+    if (!music.isComfyPartner && audioStyle?.isEnabled() && !music.params.style.trim()) {
       const before = JSON.stringify(music.params), owner = getAuthUser(), song = music.selectedResult?.prompt_id;
       const current = () => active && music.view === "generate" && owner === getAuthUser()
         && song === music.selectedResult?.prompt_id && before === JSON.stringify(music.params);
@@ -112,7 +125,7 @@
       try { if (!await audioStyle.prepareForGeneration(current)) return; }
       finally { preparingStyle = false; }
     }
-    if (active && music.view === "generate" && connection.connected && !writing && !musicCover.busy) await music.generate();
+    if (active && music.view === "generate" && (connection.connected || music.isComfyPartner) && !writing && !musicCover.busy) await music.generate();
   }
   async function addSection(section: "verse" | "chorus") {
     const result = insertLyricSection(music.params.lyrics, section, lyricsEl?.selectionStart ?? music.params.lyrics.length);
@@ -138,7 +151,12 @@
     await comfyuiUpdate.update();
   }
   const inputClass = "w-full min-w-0 rounded-md border border-transparent bg-neutral-900 px-3 py-2.5 text-sm leading-relaxed text-neutral-200 placeholder:text-neutral-500 transition-colors hover:border-indigo-400/20 focus:border-indigo-400/50 focus:outline-none disabled:opacity-50";
-  onMount(() => { if (!music.busy) music.loadSettings(); void music.loadLibrary(); void musicCover.refresh(); });
+  onMount(() => {
+    void comfyCredits.ensureLoaded();
+    if (!music.busy) music.loadSettings();
+    void music.loadLibrary();
+    void musicCover.refresh();
+  });
   $effect(() => { if (connection.connected) untrack(() => { void music.refresh(); }); });
 </script>
 
@@ -200,7 +218,7 @@
     <header class="mb-6 flex items-center justify-between gap-4">
       <div class="flex items-baseline gap-3 border-l-[3px] border-indigo-400 pl-3">
         <h1 class="text-xl font-semibold tracking-tight text-neutral-100 sm:text-2xl">{locale.t("music.studio_title")}</h1>
-        <span class="text-xs text-neutral-500">YuE2</span>
+        <span class="text-xs text-neutral-500">{comfyMusicSpec ? comfyMusicSpec.label : "YuE2"}</span>
       </div>
       <button class="touch-target inline-flex shrink-0 items-center justify-center gap-2 rounded-sm px-2 text-xs text-neutral-400 hover:bg-neutral-900 hover:text-neutral-200 focus-visible:outline-2 focus-visible:outline-indigo-400 disabled:opacity-40" aria-label={locale.t("music.refresh")} title={locale.t("music.refresh")} disabled={!connection.connected || music.refreshing} onclick={() => music.refresh()}>
         <svg class={`h-3.5 w-3.5 ${music.refreshing ? 'motion-safe:animate-spin' : ''}`} viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 7v5h-5M4 17v-5h5M6 6a8 8 0 0 1 13 2l1 4M4 12l1 4a8 8 0 0 0 13 2"/></svg>
@@ -208,16 +226,16 @@
       </button>
     </header>
 
-    {#if !connection.connected}
+    {#if !connection.connected && !comfyCredits.eligible && !music.isComfyPartner}
       <p class="mb-5 text-sm text-neutral-400">{locale.t("music.connect")}</p>
-    {:else if music.capabilities && music.capabilities.missing_nodes.length > 0}
+    {:else if connection.connected && !music.isComfyPartner && music.capabilities && music.capabilities.missing_nodes.length > 0}
       <div class="mb-5 space-y-2 border-l-2 border-amber-500 pl-3 text-sm text-amber-200">
         <p>{locale.t("music.needs_comfyui")}</p>
         <a class="inline-block underline" href="https://github.com/Comfy-Org/ComfyUI/pull/16250" target="_blank" rel="noreferrer">{locale.t("music.support_details")}</a>
       </div>
     {/if}
 
-    {#if managedRuntime && (comfyuiUpdate.updateAvailable || (music.capabilities?.missing_nodes.length ?? 0) > 0)}
+    {#if managedRuntime && !music.isComfyPartner && (comfyuiUpdate.updateAvailable || (music.capabilities?.missing_nodes.length ?? 0) > 0)}
       <div class="mb-5 space-y-2 border-l-2 border-indigo-400 pl-3 text-sm text-neutral-300">
         <p>{locale.t("music.managed_update_help")}</p>
         <button class="touch-target rounded-sm bg-indigo-500 px-4 text-[var(--theme-accent-foreground)] disabled:opacity-40" disabled={comfyuiUpdate.updating || music.busy || music.downloading} onclick={updateRuntime}>{locale.t("music.update_runtime")}</button>
@@ -228,21 +246,25 @@
 
     <div class="grid items-start gap-7 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)] lg:gap-8">
       <form class="min-w-0 space-y-4" onsubmit={(event) => { event.preventDefault(); void generate(); }} onchange={() => music.saveSettings()}>
-        <div class="flex gap-2" role="group" aria-label={locale.t("music.cover_mode")}>
-          {#each [false, true] as cover}
-            <button type="button" class={`touch-target rounded-full px-4 text-sm ${!!music.params.cover === cover ? 'bg-neutral-200 text-neutral-950' : 'text-neutral-400 hover:bg-neutral-900'}`} aria-pressed={!!music.params.cover === cover} disabled={music.busy || (musicCover.busy && !cover) || !!writing} onclick={() => music.setCover(cover)}>{locale.t(cover ? "music.cover" : "music.original")}</button>
-          {/each}
-        </div>
-        {#if music.params.cover}<MusicCover {canDownload} />{/if}
+        {#if !music.isComfyPartner}
+          <div class="flex gap-2" role="group" aria-label={locale.t("music.cover_mode")}>
+            {#each [false, true] as cover}
+              <button type="button" class={`touch-target rounded-full px-4 text-sm ${!!music.params.cover === cover ? 'bg-neutral-200 text-neutral-950' : 'text-neutral-400 hover:bg-neutral-900'}`} aria-pressed={!!music.params.cover === cover} disabled={music.busy || (musicCover.busy && !cover) || !!writing} onclick={() => music.setCover(cover)}>{locale.t(cover ? "music.cover" : "music.original")}</button>
+            {/each}
+          </div>
+          {#if music.params.cover}<MusicCover {canDownload} />{/if}
+        {/if}
         <label class="block space-y-2 text-sm font-medium text-neutral-200"><span>{locale.t("music.song_title")}</span><input class={inputClass} type="text" maxlength="200" bind:value={music.params.title} placeholder={locale.t("music.title_optional")} /></label>
         <div>
           <div class="flex flex-wrap items-center justify-between gap-x-3">
             <label for="music-style" class="text-sm font-medium text-neutral-200">{locale.t("music.style")}</label>
             {@render writingActions("style")}
           </div>
-          <textarea id="music-style" class={inputClass} rows="4" maxlength="16000" bind:value={music.params.style} placeholder={locale.t("music.style_placeholder")} required={!audioStyle?.isEnabled()}></textarea>
-          <MusicStyleReference />
-          <MusicAudioStyle bind:this={audioStyle} />
+          <textarea id="music-style" class={inputClass} rows="4" maxlength="16000" bind:value={music.params.style} placeholder={locale.t("music.style_placeholder")} required={!music.isComfyPartner && !audioStyle?.isEnabled()}></textarea>
+          {#if !music.isComfyPartner}
+            <MusicStyleReference />
+            <MusicAudioStyle bind:this={audioStyle} />
+          {/if}
           <MusicStyleProfiles />
         </div>
         <div>
@@ -264,20 +286,22 @@
           {#if music.params.abc.trim()}<p class="mt-2 text-xs leading-relaxed text-amber-300">{locale.t("music.assistant_score_help")}</p>{/if}
         </div>
         {#if writingError}<p class="whitespace-pre-wrap break-words border-l-2 border-red-400 pl-3 text-xs leading-relaxed text-red-300" role="alert">{writingError}</p>{/if}
-        <MusicScoreTools />
-        <MusicArrangement />
+        {#if !music.isComfyPartner}
+          <MusicScoreTools />
+          <MusicArrangement />
+        {/if}
         <div class="space-y-1.5">
           <div class="flex items-center justify-between gap-3">
             <label for="music-duration" class="text-sm font-medium text-neutral-300">{locale.t("music.max_length")}</label>
             <div class="flex items-center gap-2">
-              <input id="music-duration" class={`${inputClass} max-w-20 text-right font-mono tabular-nums`} type="number" min="1" max="360" step="1" bind:value={music.params.max_duration} aria-describedby="music-duration-unit music-duration-help" required />
+              <input id="music-duration" class={`${inputClass} max-w-20 text-right font-mono tabular-nums`} type="number" min={comfyMusicSpec?.minDuration ?? 1} max={comfyMusicSpec?.maxDuration ?? 360} step="1" bind:value={music.params.max_duration} aria-describedby="music-duration-unit music-duration-help" required />
               <span id="music-duration-unit" class="text-xs text-neutral-500">{locale.t("music.seconds")}</span>
             </div>
           </div>
           <p id="music-duration-help" class="text-xs leading-relaxed text-neutral-500">{locale.t("music.duration_brief")}</p>
         </div>
 
-        <details class="group/settings" bind:this={settingsEl} open={music.capabilities?.checkpoints.length === 0}>
+        <details class="group/settings" bind:this={settingsEl} open={music.capabilities?.checkpoints.length === 0 || (comfyCredits.eligible && !connection.connected)}>
           <summary class="flex min-h-11 cursor-pointer list-none items-center gap-2 rounded-md text-sm text-neutral-400 transition-colors hover:text-neutral-200 focus-visible:outline-2 focus-visible:outline-indigo-400 [&::-webkit-details-marker]:hidden">
             <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="M4 7h5m4 0h7M4 17h9m4 0h3M9 4v6m4 4v6"/></svg>
             {locale.t("music.settings_short")}
@@ -288,46 +312,64 @@
               <span>{locale.t("music.checkpoint")}</span>
               <select class={inputClass} bind:value={music.params.checkpoint} disabled={music.busy}>
                 <option value="" disabled>{locale.t("music.select_model")}</option>
+                {#if comfyCredits.eligible || music.isComfyPartner}
+                  <optgroup label={locale.t("music.comfy_credits_group")}>
+                    {#each COMFY_PARTNER_MUSIC_MODELS as model (model.id)}
+                      <option value={model.id}>{model.label}</option>
+                    {/each}
+                  </optgroup>
+                {/if}
                 {#each music.capabilities?.checkpoints ?? [] as checkpoint}<option value={checkpoint}>{checkpoint}</option>{/each}
               </select>
             </label>
-            <div class="grid grid-cols-2 gap-3">
+            <div class="grid {music.isComfyPartner ? 'grid-cols-1' : 'grid-cols-2'} gap-3">
               <label class="space-y-1.5 text-xs text-neutral-400"><span>{locale.t("music.seed")}</span><input class={inputClass} type="text" inputmode="text" bind:value={music.params.seed} oninvalid={() => { if (settingsEl) settingsEl.open = true; }} required /></label>
-              <label class="space-y-1.5 text-xs text-neutral-400"><span>{locale.t("generation.steps.title")}</span><input class={inputClass} type="number" min="1" max="100" step="1" bind:value={music.params.steps} oninvalid={() => { if (settingsEl) settingsEl.open = true; }} required /></label>
+              {#if !music.isComfyPartner}
+                <label class="space-y-1.5 text-xs text-neutral-400"><span>{locale.t("generation.steps.title")}</span><input class={inputClass} type="number" min="1" max="100" step="1" bind:value={music.params.steps} oninvalid={() => { if (settingsEl) settingsEl.open = true; }} required /></label>
+              {/if}
             </div>
-            {#if !music.params.cover}
-            <label class="block space-y-1.5 text-xs text-neutral-400">
-              <span>{locale.t("music.planning")}</span>
-              <select class={inputClass} bind:value={music.params.planning}>
-                <option value="full">{locale.t("music.plan_full")}</option><option value="melody">{locale.t("music.plan_melody")}</option><option value="off">{locale.t("music.plan_off")}</option>
-              </select>
-            </label>
+            {#if !music.isComfyPartner}
+              {#if !music.params.cover}
+              <label class="block space-y-1.5 text-xs text-neutral-400">
+                <span>{locale.t("music.planning")}</span>
+                <select class={inputClass} bind:value={music.params.planning}>
+                  <option value="full">{locale.t("music.plan_full")}</option><option value="melody">{locale.t("music.plan_melody")}</option><option value="off">{locale.t("music.plan_off")}</option>
+                </select>
+              </label>
+              {/if}
+              <MusicSampling />
+              <details open={music.capabilities?.checkpoints.length === 0}>
+                <summary class="min-h-11 cursor-pointer content-center text-xs text-neutral-400">{locale.t("music.setup")}</summary>
+                <div class="space-y-3 pb-2 text-xs leading-relaxed text-neutral-400">
+                  <p>{locale.t("music.models_help")}</p>
+                  <p>{locale.t("music.hardware")}</p>
+                  <p>{locale.t("music.license")}</p>
+                  <a class="inline-block text-indigo-300 underline" href="https://huggingface.co/Comfy-Org/YuE2" target="_blank" rel="noreferrer">{locale.t("music.model_page")}</a>
+                  {#if canDownload}
+                    <div class="flex flex-wrap gap-2">
+                      <button type="button" class="touch-target rounded-sm bg-neutral-800 px-3 text-neutral-200 disabled:opacity-40" disabled={music.downloading || !connection.connected} onclick={() => music.downloadCheckpoint("int8_convrot")}>{locale.t("music.download_int8")}</button>
+                      <button type="button" class="touch-target rounded-sm bg-neutral-800 px-3 text-neutral-200 disabled:opacity-40" disabled={music.downloading || !connection.connected} onclick={() => music.downloadCheckpoint("bf16")}>{locale.t("music.download_bf16")}</button>
+                    </div>
+                  {/if}
+                  {#if music.downloading}<p role="status">{locale.t("music.downloading")}</p>{/if}
+                </div>
+              </details>
             {/if}
-            <MusicSampling />
-            <details open={music.capabilities?.checkpoints.length === 0}>
-              <summary class="min-h-11 cursor-pointer content-center text-xs text-neutral-400">{locale.t("music.setup")}</summary>
-              <div class="space-y-3 pb-2 text-xs leading-relaxed text-neutral-400">
-                <p>{locale.t("music.models_help")}</p>
-                <p>{locale.t("music.hardware")}</p>
-                <p>{locale.t("music.license")}</p>
-                <a class="inline-block text-indigo-300 underline" href="https://huggingface.co/Comfy-Org/YuE2" target="_blank" rel="noreferrer">{locale.t("music.model_page")}</a>
-                {#if canDownload}
-                  <div class="flex flex-wrap gap-2">
-                    <button type="button" class="touch-target rounded-sm bg-neutral-800 px-3 text-neutral-200 disabled:opacity-40" disabled={music.downloading || !connection.connected} onclick={() => music.downloadCheckpoint("int8_convrot")}>{locale.t("music.download_int8")}</button>
-                    <button type="button" class="touch-target rounded-sm bg-neutral-800 px-3 text-neutral-200 disabled:opacity-40" disabled={music.downloading || !connection.connected} onclick={() => music.downloadCheckpoint("bf16")}>{locale.t("music.download_bf16")}</button>
-                  </div>
-                {/if}
-                {#if music.downloading}<p role="status">{locale.t("music.downloading")}</p>{/if}
-              </div>
-            </details>
           </div>
         </details>
         <label class="flex items-center justify-between gap-3 text-xs text-neutral-400"><span>{locale.t("music.candidates")}</span><select class={`${inputClass} max-w-28`} bind:value={music.candidateCount} disabled={music.busy}>{#each [1, 2, 4, 8] as count}<option value={count}>{count}</option>{/each}</select></label>
         <p class="text-xs text-neutral-500">{locale.t("music.candidates_help")}</p>
         <div class="flex items-center gap-3">
-          <button type="submit" class="touch-target inline-flex min-h-12 flex-1 items-center justify-center gap-2.5 rounded-md bg-indigo-500 px-4 text-sm font-semibold text-[var(--theme-accent-foreground)] transition-colors hover:bg-indigo-400 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-400 disabled:opacity-40" disabled={!connection.connected || !music.ready || !music.coverReady || music.busy || musicCover.busy || !!writing || preparingStyle || audioStyle?.isAnalyzing()}>
+          <button type="submit" class="touch-target inline-flex min-h-12 flex-1 items-center justify-center gap-2.5 rounded-md bg-indigo-500 px-4 text-sm font-semibold text-[var(--theme-accent-foreground)] transition-colors hover:bg-indigo-400 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-400 disabled:opacity-40" disabled={(!connection.connected && !music.isComfyPartner) || !music.ready || !music.coverReady || music.busy || musicCover.busy || !!writing || preparingStyle || audioStyle?.isAnalyzing()}>
             <svg class={`h-4 w-4 ${music.busy ? 'motion-safe:animate-pulse' : ''}`} viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 17V6l10-2v11M9 10l10-2"/><ellipse cx="6" cy="17" rx="3" ry="2"/><ellipse cx="16" cy="15" rx="3" ry="2"/></svg>
             {locale.t(preparingStyle ? "music.audio_style_analyzing" : music.busy ? "music.generating" : music.params.cover ? "music.cover_generate" : "music.generate")}
+            {#if music.isComfyPartner}
+              <span class="ml-1 rounded bg-black/20 px-1.5 py-0.5 text-[11px] font-semibold" title={locale.t("music.comfy_cost_tip")}>
+                {comfyCostUsd !== null
+                  ? locale.t("generation.video.comfy_cost_estimate", { amount: formatUsd(comfyCostUsd) })
+                  : locale.t("generation.video.comfy_cost_gpu_sec")}
+              </span>
+            {/if}
           </button>
           {#if music.busy}<button type="button" class="touch-target rounded-sm px-3 text-sm text-neutral-400 hover:bg-neutral-900 disabled:opacity-40" disabled={music.cancelling} onclick={() => music.cancel()}>{locale.t("common.cancel")}</button>{/if}
         </div>

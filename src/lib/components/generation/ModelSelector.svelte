@@ -23,6 +23,8 @@
   } from "../../utils/architectures.js";
   import { NOVELAI_MODELS } from "../../utils/novelaiModels.js";
   import { novelai } from "../../stores/novelai.svelte.js";
+  import { COMFY_PARTNER_IMAGE_MODELS } from "../../utils/comfyImageModels.js";
+  import { comfyCredits } from "../../stores/comfyCredits.svelte.js";
   import { resolveAvailableModel } from "../../utils/modelAvailability.js";
   import {
     KREA2_REFUSAL_LORA,
@@ -1442,8 +1444,12 @@
     }
   });
 
+  $effect(() => {
+    void comfyCredits.ensureLoaded();
+  });
+
   const unavailableSelection = $derived.by(() => {
-    if (generation.isNovelAi || models.loading || !Object.keys(models.serverModels).length) return [];
+    if (generation.isNovelAi || generation.isComfyPartner || models.loading || !Object.keys(models.serverModels).length) return [];
     const selections = generation.useSplitModel
       ? [
           { category: generation.modelSourceCategory ?? "diffusion_models", filename: generation.diffusionModel },
@@ -1666,9 +1672,10 @@
   });
 
   interface DropdownItem {
-    type: "checkpoint" | "recommended" | "diffusion" | "novelai";
+    type: "checkpoint" | "recommended" | "diffusion" | "novelai" | "comfy_partner";
     label: string;
     adult?: boolean;
+    beta?: boolean;
     value: string;
     rec?: RecommendedModel;
     installed: boolean;
@@ -1720,6 +1727,20 @@
             label: m.label,
             value: m.id,
             adult: m.adult,
+            installed: true,
+          });
+        }
+      }
+    }
+
+    if (comfyCredits.eligible || generation.isComfyPartner) {
+      for (const m of COMFY_PARTNER_IMAGE_MODELS) {
+        if (!q || m.label.toLowerCase().includes(q)) {
+          items.push({
+            type: "comfy_partner",
+            label: m.label,
+            value: m.id,
+            beta: m.beta,
             installed: true,
           });
         }
@@ -1845,6 +1866,13 @@
   function selectNovelAiModel(id: string) {
     downloadError = "";
     generation.selectNovelAiModel(id);
+    checkpointSearch = "";
+    closeCheckpointDropdown();
+  }
+
+  function selectComfyPartnerModel(id: string) {
+    downloadError = "";
+    generation.selectComfyPartnerModel(id);
     checkpointSearch = "";
     closeCheckpointDropdown();
   }
@@ -2046,6 +2074,7 @@
   /** Display name for the current model */
   const displayCheckpoint = $derived(() => {
     if (generation.novelAiModel) return generation.novelAiModel.label;
+    if (generation.comfyPartnerModel) return generation.comfyPartnerModel.label;
     if (generation.useSplitModel && generation.diffusionModel) {
       const match = recommendedModels.find((r) => r.splitModel && matchesRecommendedModel(r));
       return match?.label ?? generation.diffusionModel;
@@ -2094,7 +2123,7 @@
     <div class="mb-1 flex items-center justify-between gap-2">
       <label class="block text-xs text-neutral-400">{locale.t('generation.model.checkpoint')}<InfoTip text={locale.t('generation.model.checkpoint_tip')} /></label>
       <!-- NovelAI models are remote, so there is no file to detect an architecture from. -->
-      {#if generation.currentModelMetadataKey() && !generation.isNovelAi}
+      {#if generation.currentModelMetadataKey() && !generation.isNovelAi && !generation.isComfyPartner}
         <div bind:this={architecturePickerEl} class="relative shrink-0">
           <button
             type="button"
@@ -2143,13 +2172,13 @@
         {@render adultPill()}
       {/if}
     </button>
-    {#if waitingForComfyUi && !generation.isNovelAi}
+    {#if waitingForComfyUi && !generation.isNovelAi && !generation.isComfyPartner}
       <p class="mt-2 text-[11px] text-neutral-400">{locale.t("generation.model.waiting_comfyui")}</p>
     {/if}
     {#if unavailableSelection.length > 0}
       <p class="mt-2 text-[11px] text-amber-300">{locale.t("generation.model.unavailable_server")}: {unavailableSelection.join(", ")}</p>
     {/if}
-    {#if !generation.isNovelAi && generation.wrongKindMessage("model")}
+    {#if !generation.isNovelAi && !generation.isComfyPartner && generation.wrongKindMessage("model")}
       <p role="alert" class="mt-2 rounded-lg border border-red-600/30 bg-red-600/10 px-3 py-2 text-[11px] text-red-300">
         {generation.wrongKindMessage("model")}
       </p>
@@ -2265,6 +2294,16 @@
                   {@render adultPill()}
                 {/if}
                 <span class="shrink-0 rounded border border-teal-500/40 bg-teal-500/10 px-1 py-0.5 text-[9px] uppercase tracking-wide text-teal-300">{locale.t('generation.model.cloud_badge')}</span>
+              </button>
+            {:else if item.type === "comfy_partner"}
+              <button
+                data-selected={isDropdownItemSelected(item) ? "true" : undefined}
+                class="w-full text-left px-3 py-1.5 flex items-center justify-between gap-2 text-sm whitespace-normal break-words leading-snug transition-colors {isDropdownItemSelected(item) ? 'bg-indigo-500/15 ring-1 ring-inset ring-indigo-500/40 text-indigo-200' : 'text-neutral-200 hover:bg-neutral-700'}"
+                onclick={() => selectComfyPartnerModel(item.value)}
+                title={item.label}
+              >
+                <span class="min-w-0 flex-1">{item.label}</span>
+                <span class="shrink-0 rounded border border-indigo-500/40 bg-indigo-500/10 px-1 py-0.5 text-[9px] uppercase tracking-wide text-indigo-300">{locale.t('generation.comfy_partner.badge')}</span>
               </button>
             {:else if item.type === "diffusion"}
               <button
@@ -2459,8 +2498,8 @@
     {/if}
   </div>
 
-  <!-- VAE. NovelAI decodes on its own servers, so there is nothing to pick. -->
-  {#if !generation.isNovelAi}
+  <!-- VAE. NovelAI and Comfy Partner decode on their own servers, so there is nothing to pick. -->
+  {#if !generation.isNovelAi && !generation.isComfyPartner}
   <div>
     <label class="block text-xs text-neutral-400 mb-1">{locale.t('generation.model.vae')}<InfoTip text={locale.t('generation.model.vae_tip')} /></label>
     <select
@@ -2632,8 +2671,8 @@
     </div>
   {/if}
 
-  <!-- LoRAs. NovelAI has no LoRA equivalent in its API. -->
-  {#if !generation.isNovelAi}
+  <!-- LoRAs. Cloud APIs have no LoRA equivalent. -->
+  {#if !generation.isNovelAi && !generation.isComfyPartner}
   <div>
     <div class="flex items-center justify-between mb-1.5">
       <div class="flex items-center gap-2">
