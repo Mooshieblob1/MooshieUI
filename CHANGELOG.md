@@ -1,5 +1,17 @@
 # Changelog
 
+## What's New in v2.4.21
+
+### Tabs & Image Editor
+- **Send to tab**: added a **Send to tab** submenu to the right-click menu on preview and session strip images (when more than one tab is open) so you can send an image straight into another tab's input while keeping that tab's own prompt and settings intact (inpainting and outpainting tabs keep their mode; other tabs switch to **Img2Img** and reveal the updated input preview thumbnail).
+- **Direct selection move and resize in Image editor**: dragging inside a Marquee or Lasso selection with **Move / Resize (V)** (hold `Shift` to stretch) now lifts the selected pixels onto their own layer so you can move, shrink, or stretch them in place. Added **Move / Resize** (`Ctrl+Shift+J`) and **Copy to layer** (`Ctrl+J`) buttons to the selection action bar.
+
+### NovelAI & Inpainting Clarity
+- **Hide ComfyUI-only Smart Guidance on NovelAI**: hid the **Smart Guidance** toggle in **Sampler** settings when a NovelAI model is selected, since Smart Guidance only applies to ComfyUI workflows.
+- **Tooltips and clearer status labels**: added info tooltips for **Guidance rescale** and **Undesired content strength**, updated the **Focused inpainting** tooltip to explain its automatic padded crop around the painted mask, added descriptive hover tooltips to **Inpaint Mask** and **Regular Inpaint**, and updated the **NovelAI Face Detailer** Auto tagger fallback label to **No tagger installed (using prompt tags only)** across all 12 locales.
+
+---
+
 ## What's New in v2.4.20
 
 ### Google Colab Cloud GPU Workers
