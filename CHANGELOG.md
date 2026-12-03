@@ -1,5 +1,18 @@
 # Changelog
 
+## What's New in v2.4.22
+
+### Comfy Credits Partner Nodes (Image, Video & Music)
+- **Partner Image & Edit checkpoints (`Comfy` badge)**: added 13 cloud Partner image models to the **Checkpoint** selector (**Nano Banana 2.1**, **Nano Banana Pro**, **FLUX 3 Image**, **GPT Image 2.6**, **Seedream 5.5**, **Grok Image 2.0**, **MiniMax H3 Image**, **Qwen Image 3 Pro**, **Krea 3 Image**, **Comfy Cloud Flux 2 [Beta]**, **Comfy Cloud Z-Image Turbo [Beta]**, **Comfy Cloud Mage Flow [Beta]**, and **Comfy Cloud Mage Flow Turbo [Beta]**). Compatible models work in **Txt2Img** and **Image Edit** without local ComfyUI, with model-matched **Resolution**, **Aspect Ratio**, **Quality**, and inline credit estimates.
+- **Comfy Cloud (Partner Nodes) video**: added **Comfy Cloud (Partner Nodes)** under **Target GPU** in **Video** mode with 12 **Cloud model** choices (**MiniMax H3**, **MiniMax H3 Max**, **MiniMax H3 Max Turbo**, **Comfy Cloud H3 [Beta]**, **Google Veo 3.1** / **Fast** / **Lite**, **Grok Video 1.5** / **Lite**, **LTX 2.5 Fast** / **Pro**, and **FLUX 3 Video**), supporting **First / Last Frame**, **Reference Images** (`@Image1`, `@Image2`, ...), `21:9` aspect ratios, **Generate audio**, and inline cost estimates.
+- **Comfy Credits (Partner Nodes) music**: added **MiniMax Music 3 [Beta]** (10-240 s with lyrics) and **Sonilo Music 1.5** (10-360 s instrumental styles) to the **Music** **Checkpoint** selector, saving tracks as FLAC without requiring local ComfyUI.
+
+### Comfy Credits Prompt Assistant & Key Management
+- **Comfy Credits (Partner LLM)**: added **Comfy Credits (Partner LLM)** as an external Prompt Assistant provider and unified `ck_...` API key storage across **Settings > Cloud voice and video** and **Prompt Assistant**, automatically keeping the key in sync when saved, replaced, or cleared.
+- **Paid credit & subscription gating**: unlocked Partner features when an account holds paid credit top-ups or paid Comfy Cloud subscriptions/invoices, with live balance checks and clear HTTP 402/409/429 recovery prompts.
+
+---
+
 ## What's New in v2.4.21
 
 ### Tabs & Image Editor
