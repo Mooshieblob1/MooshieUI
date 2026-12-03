@@ -46,7 +46,9 @@
     return found && mode ? { label: found.family.label, arch: found.arch, mode } : null;
   });
   const familyBadge = $derived(
-    registeredEdit
+    generation.isComfyPartner
+      ? generation.comfyPartnerModel?.label ?? null
+      : registeredEdit
       ? registeredEdit.label
       : generation.isFlux3
       ? locale.t("generation.image_edit.family_badge.flux3klein")
@@ -255,7 +257,7 @@
     try {
       const buffer = await prepared.file.arrayBuffer();
       const bytes = Array.from(new Uint8Array(buffer));
-      const result = await uploadImageBytes(bytes, prepared.file.name);
+      const result = await uploadImageBytes(bytes, prepared.file.name, generation.isNovelAi || generation.isComfyPartner);
       generation.editReferenceImages = generation.editReferenceImages.map((v, i) =>
         i === slot ? result.name : v,
       );

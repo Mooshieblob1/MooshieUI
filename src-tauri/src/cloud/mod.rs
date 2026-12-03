@@ -10,6 +10,9 @@
 //! Compiles in both the desktop and the server build, so nothing here may
 //! reference `tauri`.
 
+pub mod comfy_api;
+pub mod comfy_image;
+pub mod comfy_music;
 pub mod elevenlabs;
 pub mod scene;
 pub mod sfx;

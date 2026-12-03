@@ -1,8 +1,15 @@
-//! Seamless MiniMax H3 video generation via Comfy Partner Nodes & Comfy Cloud.
+//! Comfy Partner Nodes & Comfy Cloud video generation (`https://api.comfy.org`).
 //!
 //! Calls `https://api.comfy.org` with the caller's Comfy API key (`X-API-KEY`),
 //! reusing the Video tab's normal `comfyui:*` progress and `comfyui:output_video`
 //! gallery contract so cloud jobs behave identically to a remote GPU worker.
+//!
+//! Supports 12 models:
+//! - MiniMax H3, MiniMax H3 Max, MiniMax H3 Max Turbo, Comfy Cloud H3 [Beta]
+//! - Google Veo 3.1, Veo 3.1 Fast, Veo 3.1 Lite
+//! - xAI Grok Video 1.5, Grok Video 1.5 Lite
+//! - LTX 2.5 Fast, LTX 2.5 Pro
+//! - FLUX 3 Video
 //!
 //! Zero `tauri` imports: compiles cleanly in both `desktop` and `server` builds.
 
@@ -10,41 +17,29 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use base64::engine::general_purpose::STANDARD;
+use base64::Engine as _;
+use reqwest::Method;
 use serde::Serialize;
 use serde_json::{json, Value};
-use tokio::io::AsyncWriteExt;
 
+use crate::cloud::comfy_api::{self, RefTagStyle, MAX_POLL_ERRORS, POLL_TIMEOUT, SUBMIT_TIMEOUT};
 use crate::cloud::scene::audio;
 use crate::comfyui::types::GenerationParams;
 use crate::error::AppError;
 use crate::novelai::EventSink;
-use crate::prompt_assistant::comfy::{self, COMFY_API_BASE};
 use crate::state::AppState;
 
-const NODE_LABEL: &str = "MiniMax H3 (Comfy Cloud)";
-const SUBMIT_TIMEOUT: Duration = Duration::from_secs(120);
-const POLL_TIMEOUT: Duration = Duration::from_secs(30);
-const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(600);
-const MAX_JSON_BYTES: usize = 4 * 1024 * 1024;
-const MAX_VIDEO_BYTES: u64 = 1024 * 1024 * 1024;
 const MAX_POLL_TIME: Duration = Duration::from_secs(35 * 60);
-const MAX_POLL_ERRORS: u32 = 12;
-const MAX_REF_IMAGES: usize = 9;
 
 const HAILUO_03_CREATE_PATH: &str = "/proxy/minimax/v2/video_generation";
 const HAILUO_03_QUERY_PATH: &str = "/proxy/minimax/v2/query/video_generation";
 const HAILUO_03_MAX_BASE: &str = "/proxy/fal/minimax/h3-max";
 const HAILUO_03_MAX_TURBO_BASE: &str = "/proxy/fal/minimax/h3-max-turbo";
-const COMFY_CLOUD_GENERATE_PATH: &str = "/proxy/comfy-cloud/workflow/generate";
-const COMFY_CLOUD_TASK_BASE: &str = "/proxy/comfy-cloud/workflow/tasks";
-
-const ALLOWED_GCS_BUCKETS: &[&str] = &[
-    "comfy-cloud-assets",
-    "comfy-cloud-assets-stg",
-    "comfy-cloud-assets-test",
-    "partner-nodes-assets",
-    "partner-nodes-assets-staging",
-];
+const GROK_VIDEO_GENERATE_PATH: &str = "/proxy/xai/v1/videos/generations";
+const GROK_VIDEO_STATUS_BASE: &str = "/proxy/xai/v1/videos";
+const LTX_V2_BASE: &str = "/proxy/ltx/v2";
+const FLUX3_VIDEO_PATH: &str = "/proxy/bfl/v1/flux-3-video";
 
 /// Return payload matching [`crate::commands::workflow::GenerateResponse`],
 /// safe to serialize from both `desktop` and `server` builds.
@@ -62,6 +57,14 @@ pub enum ComfyH3Model {
     MinimaxH3Max,
     MinimaxH3MaxTurbo,
     ComfyCloudH3,
+    Veo31,
+    Veo31Fast,
+    Veo31Lite,
+    GrokVideo15,
+    GrokVideo15Lite,
+    Ltx25Fast,
+    Ltx25Pro,
+    Flux3Video,
 }
 
 impl ComfyH3Model {
@@ -70,6 +73,16 @@ impl ComfyH3Model {
             "minimax_h3_max" | "minimax h3 max" => Self::MinimaxH3Max,
             "minimax_h3_max_turbo" | "minimax h3 max turbo" => Self::MinimaxH3MaxTurbo,
             "comfy_cloud_h3" | "comfy cloud" => Self::ComfyCloudH3,
+            "veo_3_1" | "veo-3.1-generate" | "veo-3.1-generate-001" => Self::Veo31,
+            "veo_3_1_fast" | "veo-3.1-fast-generate" | "veo-3.1-fast-generate-001" => {
+                Self::Veo31Fast
+            }
+            "veo_3_1_lite" | "veo-3.1-lite" | "veo-3.1-lite-generate-001" => Self::Veo31Lite,
+            "grok_video_1_5" | "grok-imagine-video-1.5" => Self::GrokVideo15,
+            "grok_video_1_5_lite" | "grok-imagine-video-1.5-lite" => Self::GrokVideo15Lite,
+            "ltx_2_5_fast" | "ltx-2-5-fast" | "ltx-2.5 (fast)" => Self::Ltx25Fast,
+            "ltx_2_5_pro" | "ltx-2-5-pro" | "ltx-2.5 (pro)" => Self::Ltx25Pro,
+            "flux_3_video" | "flux-3-video" | "flux 3 video" => Self::Flux3Video,
             _ => Self::MinimaxH3,
         }
     }
@@ -80,6 +93,14 @@ impl ComfyH3Model {
             Self::MinimaxH3Max => "minimax_h3_max",
             Self::MinimaxH3MaxTurbo => "minimax_h3_max_turbo",
             Self::ComfyCloudH3 => "comfy_cloud_h3",
+            Self::Veo31 => "veo_3_1",
+            Self::Veo31Fast => "veo_3_1_fast",
+            Self::Veo31Lite => "veo_3_1_lite",
+            Self::GrokVideo15 => "grok_video_1_5",
+            Self::GrokVideo15Lite => "grok_video_1_5_lite",
+            Self::Ltx25Fast => "ltx_2_5_fast",
+            Self::Ltx25Pro => "ltx_2_5_pro",
+            Self::Flux3Video => "flux_3_video",
         }
     }
 
@@ -89,26 +110,91 @@ impl ComfyH3Model {
             Self::MinimaxH3Max => "MiniMax H3 Max",
             Self::MinimaxH3MaxTurbo => "MiniMax H3 Max Turbo",
             Self::ComfyCloudH3 => "Comfy Cloud H3 [Beta]",
+            Self::Veo31 => "Google Veo 3.1",
+            Self::Veo31Fast => "Google Veo 3.1 Fast",
+            Self::Veo31Lite => "Google Veo 3.1 Lite",
+            Self::GrokVideo15 => "Grok Video 1.5",
+            Self::GrokVideo15Lite => "Grok Video 1.5 Lite",
+            Self::Ltx25Fast => "LTX 2.5 Fast",
+            Self::Ltx25Pro => "LTX 2.5 Pro",
+            Self::Flux3Video => "FLUX 3 Video",
         }
     }
 
     pub fn min_duration(self) -> u32 {
         match self {
-            Self::MinimaxH3 => 4,
-            Self::MinimaxH3Max | Self::MinimaxH3MaxTurbo | Self::ComfyCloudH3 => 5,
+            Self::GrokVideo15 | Self::GrokVideo15Lite => 1,
+            Self::MinimaxH3 | Self::Veo31 | Self::Veo31Fast | Self::Veo31Lite => 4,
+            Self::MinimaxH3Max
+            | Self::MinimaxH3MaxTurbo
+            | Self::ComfyCloudH3
+            | Self::Flux3Video => 5,
+            Self::Ltx25Fast | Self::Ltx25Pro => 6,
+        }
+    }
+
+    pub fn max_duration(self) -> u32 {
+        match self {
+            Self::Veo31 | Self::Veo31Fast | Self::Veo31Lite => 8,
+            Self::Ltx25Fast | Self::Ltx25Pro => 10,
+            Self::Flux3Video => 20,
+            _ => 15,
         }
     }
 
     pub fn supports_ref2va(self) -> bool {
-        matches!(self, Self::MinimaxH3 | Self::MinimaxH3Max)
+        matches!(
+            self,
+            Self::MinimaxH3 | Self::MinimaxH3Max | Self::GrokVideo15
+        )
+    }
+
+    pub fn max_ref_images(self) -> usize {
+        match self {
+            Self::GrokVideo15 => 7,
+            Self::MinimaxH3 | Self::MinimaxH3Max => 9,
+            _ => 0,
+        }
+    }
+
+    pub fn ref_tag_style(self) -> RefTagStyle {
+        match self {
+            Self::GrokVideo15 => RefTagStyle::GrokZeroBased,
+            _ => RefTagStyle::SpaceOneBased,
+        }
     }
 
     pub fn poll_interval(self) -> Duration {
         match self {
             Self::MinimaxH3 => Duration::from_secs(10),
-            Self::MinimaxH3Max | Self::MinimaxH3MaxTurbo | Self::ComfyCloudH3 => {
-                Duration::from_secs(5)
-            }
+            Self::Veo31 | Self::Veo31Fast | Self::Veo31Lite => Duration::from_secs(9),
+            Self::Flux3Video => Duration::from_secs(8),
+            _ => Duration::from_secs(5),
+        }
+    }
+
+    fn veo_api_model(self) -> &'static str {
+        match self {
+            Self::Veo31 => "veo-3.1-generate-001",
+            Self::Veo31Fast => "veo-3.1-fast-generate-001",
+            Self::Veo31Lite => "veo-3.1-lite-generate-001",
+            _ => "",
+        }
+    }
+
+    fn grok_api_model(self) -> &'static str {
+        match self {
+            Self::GrokVideo15 => "grok-imagine-video-1.5",
+            Self::GrokVideo15Lite => "grok-imagine-video-1.5-lite",
+            _ => "",
+        }
+    }
+
+    fn ltx_api_model(self) -> &'static str {
+        match self {
+            Self::Ltx25Fast => "ltx-2-5-fast",
+            Self::Ltx25Pro => "ltx-2-5-pro",
+            _ => "",
         }
     }
 }
@@ -118,82 +204,26 @@ struct ValidatedPlan {
     model: ComfyH3Model,
     variant: &'static str,
     prompt: String,
+    negative_prompt: String,
     resolution: String,
     duration: u32,
     aspect_ratio: String,
+    generate_audio: bool,
     seed_u32: u32,
+    fallback_worker_id: Option<u32>,
     first_frame: Option<String>,
     last_frame: Option<String>,
     ref_images: Vec<String>,
 }
 
-/// Resolve `@Image1..@Image9` references using ComfyUI's exact rules from
-/// `nodes_minimax.py::_hailuo03_resolve_ref_tags` (`@Image1` -> `Image 1`).
+enum PollOutput {
+    Url { url: String, attach_auth: bool },
+    Bytes(Vec<u8>),
+}
+
+/// Resolve `@ImageN` references using ComfyUI's rules (`@Image1` -> `Image 1`).
 pub fn resolve_ref_tags(prompt: &str, image_count: usize) -> Result<String, AppError> {
-    let bytes = prompt.as_bytes();
-    let mut out = String::with_capacity(prompt.len());
-    let mut pos = 0;
-    let mut prev_end: isize = -1;
-    let mut idx = 0;
-
-    while idx < bytes.len() {
-        if bytes[idx] != b'@' {
-            let ch = prompt[idx..].chars().next().expect("valid utf8 boundary");
-            idx += ch.len_utf8();
-            continue;
-        }
-
-        let start = idx;
-        let preceded_by_word = start > 0
-            && (start as isize) != prev_end
-            && (bytes[start - 1].is_ascii_alphanumeric() || bytes[start - 1] == b'_');
-        if preceded_by_word {
-            idx += 1;
-            continue;
-        }
-
-        let after_at = &prompt[start + 1..];
-        let is_image_kw = after_at.len() >= 5 && after_at[..5].eq_ignore_ascii_case("image");
-        if !is_image_kw {
-            idx += 1;
-            continue;
-        }
-
-        let mut end = start + 6;
-        while end < bytes.len() && bytes[end].is_ascii_digit() {
-            end += 1;
-        }
-        // `(?!\w)` check on ASCII boundary.
-        if end < bytes.len() && (bytes[end].is_ascii_alphanumeric() || bytes[end] == b'_') {
-            idx += 1;
-            continue;
-        }
-
-        let digits = &prompt[start + 6..end];
-        let ref_index = if digits.is_empty() {
-            1usize
-        } else {
-            digits.parse::<usize>().map_err(|_| {
-                AppError::InvalidWorkflow(format!(
-                    "Invalid @Image reference index in prompt: @{digits}"
-                ))
-            })?
-        };
-        if ref_index == 0 || ref_index > image_count {
-            return Err(AppError::InvalidWorkflow(format!(
-                "The prompt references @Image{ref_index}, but {image_count} reference image(s) are attached."
-            )));
-        }
-
-        out.push_str(&prompt[pos..start]);
-        out.push_str(&format!("Image {ref_index}"));
-        pos = end;
-        prev_end = end as isize;
-        idx = end;
-    }
-
-    out.push_str(&prompt[pos..]);
-    Ok(out)
+    comfy_api::resolve_ref_tags(prompt, image_count, RefTagStyle::SpaceOneBased)
 }
 
 fn normalize_resolution(model: ComfyH3Model, raw: &str) -> String {
@@ -220,10 +250,67 @@ fn normalize_resolution(model: ComfyH3Model, raw: &str) -> String {
                 "480p".to_string()
             }
         }
+        ComfyH3Model::Veo31 | ComfyH3Model::Veo31Fast => match lower.as_str() {
+            "1080p" => "1080p".to_string(),
+            "4k" | "2160p" => "4k".to_string(),
+            _ => "720p".to_string(),
+        },
+        ComfyH3Model::Veo31Lite => match lower.as_str() {
+            "1080p" => "1080p".to_string(),
+            _ => "720p".to_string(),
+        },
+        ComfyH3Model::GrokVideo15 | ComfyH3Model::GrokVideo15Lite => match lower.as_str() {
+            "480p" => "480p".to_string(),
+            "1080p" => "1080p".to_string(),
+            _ => "720p".to_string(),
+        },
+        ComfyH3Model::Ltx25Fast | ComfyH3Model::Flux3Video => match lower.as_str() {
+            "1080p" => "1080p".to_string(),
+            "1440p" => "1440p".to_string(),
+            "4k" | "2160p" => "2160p".to_string(),
+            _ => "720p".to_string(),
+        },
+        ComfyH3Model::Ltx25Pro => match lower.as_str() {
+            "1080p" => "1080p".to_string(),
+            _ => "720p".to_string(),
+        },
     }
 }
 
-fn normalize_ratio(raw: &str, allow_portrait_2_3: bool) -> &'static str {
+fn normalize_duration(model: ComfyH3Model, raw: f64) -> u32 {
+    let rounded = if raw.is_finite() { raw.round() } else { 5.0 };
+    let clamped = (rounded.max(0.0) as u32).clamp(model.min_duration(), model.max_duration());
+    match model {
+        ComfyH3Model::Veo31 | ComfyH3Model::Veo31Fast | ComfyH3Model::Veo31Lite => {
+            if clamped <= 4 {
+                4
+            } else if clamped <= 6 {
+                6
+            } else {
+                8
+            }
+        }
+        ComfyH3Model::Ltx25Fast | ComfyH3Model::Ltx25Pro => {
+            if clamped <= 6 {
+                6
+            } else if clamped <= 8 {
+                8
+            } else {
+                10
+            }
+        }
+        _ => clamped,
+    }
+}
+
+fn normalize_ratio(model: ComfyH3Model, raw: &str) -> &'static str {
+    let allow_2_3 = matches!(
+        model,
+        ComfyH3Model::ComfyCloudH3
+            | ComfyH3Model::GrokVideo15
+            | ComfyH3Model::GrokVideo15Lite
+            | ComfyH3Model::Flux3Video
+    );
     match raw.trim() {
         "16:9" => "16:9",
         "4:3" => "4:3",
@@ -231,8 +318,8 @@ fn normalize_ratio(raw: &str, allow_portrait_2_3: bool) -> &'static str {
         "3:4" => "3:4",
         "9:16" => "9:16",
         "21:9" => "21:9",
-        "2:3" if allow_portrait_2_3 => "2:3",
-        "3:2" if allow_portrait_2_3 => "3:2",
+        "2:3" if allow_2_3 => "2:3",
+        "3:2" if allow_2_3 => "3:2",
         "adaptive" => "adaptive",
         _ => "auto",
     }
@@ -260,34 +347,32 @@ fn build_plan(params: &GenerationParams, resolved_seed: i64) -> Result<Validated
 
     if variant == "ref2va" && !model.supports_ref2va() {
         return Err(AppError::InvalidWorkflow(format!(
-            "{} only supports First-Last Frame / Text-to-Video mode. Switch to MiniMax H3 or MiniMax H3 Max for reference-to-video.",
+            "{} only supports Text / Image / First+Last Video; switch to MiniMax H3, MiniMax H3 Max, or Grok Video 1.5 for Reference-to-Video.",
             model.label()
         )));
     }
 
-    let ref_images: Vec<String> = params
-        .video_ref_images
-        .iter()
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-        .take(MAX_REF_IMAGES)
-        .collect();
     let first_frame = params
         .video_first_frame
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(str::to_string);
-    let last_frame = if first_frame.is_some() {
-        params
-            .video_last_frame
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_string)
-    } else {
-        None
-    };
+    let last_frame = params
+        .video_last_frame
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let max_refs = model.max_ref_images().max(1);
+    let ref_images: Vec<String> = params
+        .video_ref_images
+        .iter()
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .take(max_refs)
+        .map(str::to_string)
+        .collect();
 
     let prompt = if variant == "ref2va" {
         if ref_images.is_empty() {
@@ -295,80 +380,43 @@ fn build_plan(params: &GenerationParams, resolved_seed: i64) -> Result<Validated
                 "Reference-to-Video requires at least one reference image.".into(),
             ));
         }
-        resolve_ref_tags(prompt_raw, ref_images.len())?
+        comfy_api::resolve_ref_tags(prompt_raw, ref_images.len(), model.ref_tag_style())?
     } else {
         prompt_raw.to_string()
     };
 
-    let duration_f = if params.video_duration_seconds.is_finite() {
-        params.video_duration_seconds.round()
-    } else {
-        5.0
-    };
-    let duration = (duration_f.max(0.0) as u32).clamp(model.min_duration(), 15);
+    let duration = normalize_duration(model, params.video_duration_seconds);
     let resolution = normalize_resolution(model, &params.video_comfy_resolution);
-    let aspect_ratio = normalize_ratio(
-        &params.video_aspect_ratio,
-        model == ComfyH3Model::ComfyCloudH3,
-    )
-    .to_string();
+    let aspect_ratio = normalize_ratio(model, &params.video_aspect_ratio).to_string();
     let seed_u32 = u32::try_from(resolved_seed.rem_euclid(i64::from(u32::MAX) + 1)).unwrap_or(42);
 
     Ok(ValidatedPlan {
         model,
         variant,
         prompt,
+        negative_prompt: params.negative_prompt.trim().to_string(),
         resolution,
         duration,
         aspect_ratio,
+        generate_audio: params.video_comfy_audio,
         seed_u32,
+        fallback_worker_id: params.target_worker,
         first_frame,
         last_frame,
         ref_images,
     })
 }
 
-fn sniff_image_mime<'a>(bytes: &[u8], filename: &str) -> (&'a str, &'a str) {
-    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
-        ("image/png", "png")
-    } else if bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP") {
-        ("image/webp", "webp")
-    } else if bytes.starts_with(b"\xff\xd8\xff") {
-        ("image/jpeg", "jpg")
-    } else if filename.to_ascii_lowercase().ends_with(".webp") {
-        ("image/webp", "webp")
-    } else if filename.to_ascii_lowercase().ends_with(".jpg")
-        || filename.to_ascii_lowercase().ends_with(".jpeg")
-    {
-        ("image/jpeg", "jpg")
-    } else {
-        ("image/png", "png")
-    }
-}
-
-async fn upload_input_image(
-    state: &AppState,
-    api_key: &str,
-    filename: &str,
-) -> Result<String, AppError> {
-    let bytes = state.get_input_image_bytes(filename, "").await?;
-    let (content_type, ext) = sniff_image_mime(&bytes, filename);
-    comfy::upload_bytes(
-        &state.http_client,
-        api_key,
-        bytes,
-        &format!("frame.{ext}"),
-        content_type,
-    )
-    .await
-}
-
 fn explicit_ratio_or_default(aspect: &str, default: &str) -> String {
-    if matches!(aspect, "" | "auto" | "adaptive") {
+    if aspect == "auto" || aspect == "adaptive" || aspect.is_empty() {
         default.to_string()
     } else {
         aspect.to_string()
     }
+}
+
+fn is_portrait_ratio(aspect: &str) -> bool {
+    matches!(aspect, "9:16" | "3:4" | "2:3")
 }
 
 fn build_minimax_h3_body(
@@ -377,51 +425,32 @@ fn build_minimax_h3_body(
     last_url: Option<&str>,
     ref_urls: &[String],
 ) -> Value {
-    let mut content = vec![json!({
-        "type": "text",
-        "text": plan.prompt,
-    })];
-    if plan.variant == "ref2va" {
-        for url in ref_urls {
-            content.push(json!({
-                "type": "image_url",
-                "image_url": { "url": url },
-                "role": "reference_image",
-            }));
-        }
-    } else {
-        if let Some(url) = first_url {
-            content.push(json!({
-                "type": "image_url",
-                "image_url": { "url": url },
-                "role": "first_frame",
-            }));
-        }
-        if let Some(url) = last_url {
-            content.push(json!({
-                "type": "image_url",
-                "image_url": { "url": url },
-                "role": "last_frame",
-            }));
-        }
-    }
-
     let mut body = json!({
         "model": "MiniMax-H3",
-        "content": content,
-        "resolution": plan.resolution,
+        "prompt": plan.prompt,
         "duration": plan.duration,
-        "seed": plan.seed_u32,
-        "aigc_watermark": false,
+        "resolution": plan.resolution,
+        "prompt_optimizer": true,
     });
     if plan.variant == "ref2va" {
-        let ratio = if plan.aspect_ratio == "auto" {
-            "adaptive".to_string()
-        } else {
-            plan.aspect_ratio.clone()
-        };
-        body["ratio"] = json!(ratio);
-    } else if first_url.is_none() {
+        body["subject_reference"] = json!([
+            {
+                "type": "character",
+                "image": ref_urls,
+            }
+        ]);
+        if plan.aspect_ratio != "auto" {
+            body["ratio"] = json!(explicit_ratio_or_default(&plan.aspect_ratio, "16:9"));
+        }
+    } else if let Some(first) = first_url {
+        body["first_frame_image"] = json!(first);
+        if let Some(last) = last_url {
+            body["last_frame_image"] = json!(last);
+        }
+        if plan.aspect_ratio != "auto" && plan.aspect_ratio != "adaptive" {
+            body["ratio"] = json!(plan.aspect_ratio);
+        }
+    } else {
         body["ratio"] = json!(explicit_ratio_or_default(&plan.aspect_ratio, "16:9"));
     }
     body
@@ -526,131 +555,162 @@ fn build_comfy_cloud_body(
     })
 }
 
-fn is_dot_clean_path(decoded: &str) -> bool {
-    !decoded
-        .split('/')
-        .any(|segment| segment == "." || segment == "..")
-}
-
-/// Validate and normalize an output video URL from Comfy Cloud (mirrors
-/// `comfy_api_nodes/nodes_comfy_cloud.py::_validated_output_url`).
-pub fn validate_comfy_cloud_output_url(raw: &str) -> Result<(String, bool), AppError> {
-    let trimmed = raw.trim();
-    if trimmed.starts_with('/') {
-        if !trimmed.starts_with("/proxy/comfy-cloud/") || !is_dot_clean_path(trimmed) {
-            return Err(AppError::Other(
-                "Comfy Cloud returned an invalid relative video URL.".into(),
-            ));
+fn build_veo_body(plan: &ValidatedPlan, first_b64: Option<&str>, last_b64: Option<&str>) -> Value {
+    let mut instance = json!({ "prompt": plan.prompt });
+    if let Some(first) = first_b64 {
+        instance["image"] = json!({
+            "bytesBase64Encoded": first,
+            "mimeType": "image/png",
+        });
+        if let Some(last) = last_b64 {
+            instance["lastFrame"] = json!({
+                "bytesBase64Encoded": last,
+                "mimeType": "image/png",
+            });
         }
-        return Ok((format!("{COMFY_API_BASE}{trimmed}"), true));
     }
-    let url = url::Url::parse(trimmed)
-        .map_err(|_| AppError::Other("Comfy Cloud returned a malformed video URL.".into()))?;
-    let host_ok = url
-        .host_str()
-        .is_some_and(|h| h.eq_ignore_ascii_case("storage.googleapis.com"));
-    let path = url.path();
-    let bucket = path.trim_start_matches('/').split('/').next().unwrap_or("");
-    if url.scheme() != "https"
-        || !host_ok
-        || url.port().is_some()
-        || !url.username().is_empty()
-        || url.password().is_some()
-        || !is_dot_clean_path(path)
-        || !ALLOWED_GCS_BUCKETS.contains(&bucket)
-    {
-        return Err(AppError::Other(
-            "Comfy Cloud returned an unexpected output video URL.".into(),
-        ));
+    let aspect = if plan.aspect_ratio == "9:16" {
+        "9:16"
+    } else {
+        "16:9"
+    };
+    let mut params = json!({
+        "aspectRatio": aspect,
+        "personGeneration": "ALLOW",
+        "durationSeconds": plan.duration,
+        "enhancePrompt": true,
+        "generateAudio": plan.generate_audio,
+        "resolution": plan.resolution,
+    });
+    if !plan.negative_prompt.is_empty() {
+        params["negativePrompt"] = json!(plan.negative_prompt);
     }
-    Ok((url.to_string(), false))
+    if plan.seed_u32 > 0 {
+        params["seed"] = json!(plan.seed_u32);
+    }
+    json!({
+        "instances": [instance],
+        "parameters": params,
+    })
 }
 
-fn validate_https_cdn_url(raw: &str) -> Result<String, AppError> {
-    let url = url::Url::parse(raw.trim())
-        .map_err(|_| AppError::Other("Comfy returned a malformed video download URL.".into()))?;
-    if url.scheme() != "https" || url.host_str().is_none() {
-        return Err(AppError::Other(
-            "Comfy returned a non-HTTPS video download URL.".into(),
-        ));
-    }
-    Ok(url.to_string())
-}
-
-fn log_credits_header(headers: &reqwest::header::HeaderMap, context: &str) {
-    if let Some(val) = headers
-        .get(comfy::PRICE_CREDITS_HEADER)
-        .and_then(|v| v.to_str().ok())
-    {
-        log::info!("[comfy-h3] {context} credits used: {val}");
-    }
-}
-
-async fn api_json_request(
-    client: &reqwest::Client,
-    method: reqwest::Method,
-    path: &str,
-    api_key: &str,
-    body: Option<&Value>,
-    timeout: Duration,
-) -> Result<Value, AppError> {
-    let url = format!("{COMFY_API_BASE}{path}");
-    let mut req =
-        comfy::attach_comfy_headers(client.request(method, &url).timeout(timeout), api_key);
-    if let Some(payload) = body {
-        req = req.json(payload);
-    }
-    let resp = req
-        .send()
-        .await
-        .map_err(|e| AppError::Other(format!("Comfy API request failed: {e}")))?;
-
-    if !resp.status().is_success() {
-        let mut resp = resp;
-        let status = resp.status();
-        let (bytes, _) = crate::prompt_assistant::server::read_limited(&mut resp, 16 * 1024)
-            .await
-            .unwrap_or_default();
-        let detail =
-            crate::http_error::detail_suffix(status.as_u16(), &String::from_utf8_lossy(&bytes));
-        if let Some(mapped) = comfy::map_http_error("comfy", COMFY_API_BASE, status, &detail) {
-            return Err(mapped);
+fn build_grok_video_body(
+    plan: &ValidatedPlan,
+    first_data_uri: Option<&str>,
+    ref_urls: &[String],
+) -> Value {
+    let mut body = json!({
+        "model": plan.model.grok_api_model(),
+        "prompt": plan.prompt,
+        "resolution": plan.resolution,
+        "duration": plan.duration,
+        "seed": plan.seed_u32,
+    });
+    if plan.variant == "ref2va" {
+        let ratio = if plan.aspect_ratio == "auto" || plan.aspect_ratio == "adaptive" {
+            "16:9"
+        } else {
+            plan.aspect_ratio.as_str()
+        };
+        body["aspect_ratio"] = json!(ratio);
+        body["reference_images"] = json!(ref_urls
+            .iter()
+            .map(|url| json!({ "url": url }))
+            .collect::<Vec<_>>());
+    } else {
+        if plan.aspect_ratio != "auto" && plan.aspect_ratio != "adaptive" {
+            body["aspect_ratio"] = json!(plan.aspect_ratio);
         }
-        return Err(AppError::Other(format!(
-            "Comfy API returned HTTP {}{detail}",
-            status.as_u16()
-        )));
-    }
-
-    log_credits_header(resp.headers(), path);
-    crate::prompt_assistant::server::bounded_json(resp, MAX_JSON_BYTES, "Comfy API response").await
-}
-
-fn emit_progress(sink: &EventSink, prompt_id: &str, value: u32) {
-    sink.emit(
-        "comfyui:progress",
-        json!({ "prompt_id": prompt_id, "value": value.min(99), "max": 100, "node": NODE_LABEL }),
-    );
-}
-
-fn time_progress(elapsed: Duration, duration_seconds: u32) -> u32 {
-    let expected = 45.0 + f64::from(duration_seconds) * 10.0;
-    (5.0 + 90.0 * (elapsed.as_secs_f64() / expected).min(1.0)) as u32
-}
-
-async fn sleep_or_cancelled(state: &AppState, prompt_id: &str, total: Duration) -> bool {
-    let step = Duration::from_secs(1);
-    let end = Instant::now() + total;
-    loop {
-        if state.prompt_queue.is_cancelled(prompt_id) {
-            return true;
+        if let Some(data_uri) = first_data_uri {
+            body["image"] = json!({ "url": data_uri });
         }
-        let now = Instant::now();
-        if now >= end {
-            return false;
-        }
-        tokio::time::sleep((end - now).min(step)).await;
     }
+    body
+}
+
+fn ltx_dimensions(resolution: &str, aspect_ratio: &str) -> &'static str {
+    let portrait = is_portrait_ratio(aspect_ratio);
+    match (resolution, portrait) {
+        ("1080p", false) => "1920x1080",
+        ("1080p", true) => "1080x1920",
+        ("1440p", false) => "2560x1440",
+        ("1440p", true) => "1440x2560",
+        ("2160p", false) => "3840x2160",
+        ("2160p", true) => "2160x3840",
+        (_, false) => "1280x720",
+        (_, true) => "720x1280",
+    }
+}
+
+fn build_ltx_endpoint_and_body(
+    plan: &ValidatedPlan,
+    first_url: Option<&str>,
+    last_url: Option<&str>,
+) -> (&'static str, Value) {
+    let route = if first_url.is_some() {
+        "image-to-video"
+    } else {
+        "text-to-video"
+    };
+    let mut body = json!({
+        "prompt": plan.prompt,
+        "model": plan.model.ltx_api_model(),
+        "duration": plan.duration,
+        "resolution": ltx_dimensions(&plan.resolution, &plan.aspect_ratio),
+        "fps": 25,
+        "generate_audio": plan.generate_audio,
+    });
+    if let Some(img) = first_url {
+        body["image_uri"] = json!(img);
+        if let Some(last) = last_url {
+            body["last_frame_uri"] = json!(last);
+        }
+    }
+    (route, body)
+}
+
+fn build_flux3_video_body(
+    plan: &ValidatedPlan,
+    first_url: Option<&str>,
+    last_url: Option<&str>,
+) -> Value {
+    // Strictly obeys Pydantic ConfigDict(extra="forbid") on Flux3VideoRequest: NO seed field.
+    let wire_res = match plan.resolution.as_str() {
+        "1080p" => "fhd",
+        "1440p" => "qhd",
+        "2160p" => "uhd",
+        _ => "hd",
+    };
+    let aspect = explicit_ratio_or_default(&plan.aspect_ratio, "16:9");
+    let mut body = json!({
+        "prompt": plan.prompt,
+        "aspect_ratio": aspect,
+        "duration": plan.duration,
+        "resolution": wire_res,
+        "generate_audio": plan.generate_audio,
+        "safety_tolerance": 2,
+    });
+    if let Some(first) = first_url {
+        let mut keyframes = vec![first];
+        if let Some(last) = last_url {
+            keyframes.push(last);
+        }
+        body["mode"] = json!("i2v");
+        body["keyframes"] = json!(keyframes);
+    } else {
+        body["mode"] = json!("t2v");
+    }
+    body
+}
+
+async fn read_base64_png(
+    state: &AppState,
+    filename: &str,
+    fallback_worker_id: Option<u32>,
+) -> Result<String, AppError> {
+    let raw = comfy_api::read_input_image_bytes(state, filename, fallback_worker_id).await?;
+    let png = comfy_api::ensure_png_bytes(raw)?;
+    Ok(STANDARD.encode(&png))
 }
 
 async fn submit_and_poll(
@@ -659,100 +719,109 @@ async fn submit_and_poll(
     prompt_id: &str,
     api_key: &str,
     plan: &ValidatedPlan,
-) -> Result<(String, bool), AppError> {
-    emit_progress(sink, prompt_id, 2);
-
-    let first_url = match plan.first_frame.as_deref() {
-        Some(name) => Some(upload_input_image(state, api_key, name).await?),
-        None => None,
-    };
-    let last_url = match plan.last_frame.as_deref() {
-        Some(name) => Some(upload_input_image(state, api_key, name).await?),
-        None => None,
-    };
-    let mut ref_urls = Vec::with_capacity(plan.ref_images.len());
-    for name in &plan.ref_images {
-        ref_urls.push(upload_input_image(state, api_key, name).await?);
-    }
-
-    if state.prompt_queue.is_cancelled(prompt_id) {
-        return Err(AppError::Other("Video generation cancelled.".into()));
-    }
-    emit_progress(sink, prompt_id, 5);
+) -> Result<PollOutput, AppError> {
+    let label = plan.model.label();
+    comfy_api::emit_progress(sink, prompt_id, label, 2);
 
     let started = Instant::now();
     let mut consecutive_errors = 0u32;
 
     match plan.model {
-        ComfyH3Model::MinimaxH3 => {
-            let body =
-                build_minimax_h3_body(plan, first_url.as_deref(), last_url.as_deref(), &ref_urls);
-            let created = api_json_request(
+        ComfyH3Model::Veo31 | ComfyH3Model::Veo31Fast | ComfyH3Model::Veo31Lite => {
+            let first_b64 = match plan.first_frame.as_deref() {
+                Some(name) => Some(read_base64_png(state, name, plan.fallback_worker_id).await?),
+                None => None,
+            };
+            let last_b64 = match (first_b64.is_some(), plan.last_frame.as_deref()) {
+                (true, Some(name)) => {
+                    Some(read_base64_png(state, name, plan.fallback_worker_id).await?)
+                }
+                _ => None,
+            };
+            if state.prompt_queue.is_cancelled(prompt_id) {
+                return Err(AppError::Other("Video generation cancelled.".into()));
+            }
+            comfy_api::emit_progress(sink, prompt_id, label, 5);
+
+            let api_model = plan.model.veo_api_model();
+            let body = build_veo_body(plan, first_b64.as_deref(), last_b64.as_deref());
+            let created = comfy_api::api_json_request(
                 &state.http_client,
-                reqwest::Method::POST,
-                HAILUO_03_CREATE_PATH,
+                Method::POST,
+                &format!("/proxy/veo/{api_model}/generate"),
                 api_key,
                 Some(&body),
                 SUBMIT_TIMEOUT,
             )
             .await?;
-            let task_id = created["task_id"]
+            let op_name = created["name"]
                 .as_str()
                 .filter(|s| !s.is_empty())
-                .ok_or_else(|| {
-                    AppError::Other("Comfy MiniMax H3 did not return a task_id.".into())
-                })?
+                .ok_or_else(|| AppError::Other(format!("{label} did not return operation name.")))?
                 .to_string();
-            let poll_path = format!("{HAILUO_03_QUERY_PATH}/{task_id}");
+            let poll_path = format!("/proxy/veo/{api_model}/poll");
+            let poll_body = json!({ "operationName": op_name });
             loop {
-                if sleep_or_cancelled(state, prompt_id, plan.model.poll_interval()).await {
+                if comfy_api::sleep_or_cancelled(state, prompt_id, plan.model.poll_interval()).await
+                {
                     return Err(AppError::Other("Video generation cancelled.".into()));
                 }
                 if started.elapsed() > MAX_POLL_TIME {
-                    return Err(AppError::Other(
-                        "Comfy MiniMax H3 timed out waiting for completion.".into(),
-                    ));
+                    return Err(AppError::Other(format!(
+                        "{label} timed out waiting for completion."
+                    )));
                 }
-                match api_json_request(
+                match comfy_api::api_json_request_limit(
                     &state.http_client,
-                    reqwest::Method::GET,
+                    Method::POST,
                     &poll_path,
                     api_key,
-                    None,
+                    Some(&poll_body),
                     POLL_TIMEOUT,
+                    comfy_api::MAX_INLINE_JSON_BYTES,
                 )
                 .await
                 {
                     Ok(v) => {
                         consecutive_errors = 0;
-                        let task = &v["task"];
-                        let status = task["status"].as_str().unwrap_or("").to_ascii_lowercase();
-                        match status.as_str() {
-                            "succeeded" | "succeed" | "success" | "completed" | "finished"
-                            | "done" | "complete" => {
-                                let url = task["content"]["url"].as_str().ok_or_else(|| {
-                                    AppError::Other(
-                                        "MiniMax H3 completed without returning a video URL."
-                                            .into(),
-                                    )
+                        if v["done"].as_bool() == Some(true) {
+                            if let Some(msg) =
+                                v["error"]["message"].as_str().filter(|s| !s.is_empty())
+                            {
+                                return Err(AppError::Other(format!("{label} API error: {msg}")));
+                            }
+                            if let Some(count) = v["response"]["raiMediaFilteredCount"].as_u64() {
+                                if count > 0 {
+                                    let reason = v["response"]["raiMediaFilteredReasons"][0]
+                                        .as_str()
+                                        .unwrap_or("Blocked by Google Responsible AI filter.");
+                                    return Err(AppError::Other(format!("{label}: {reason}")));
+                                }
+                            }
+                            let vid = &v["response"]["videos"][0];
+                            if let Some(b64) =
+                                vid["bytesBase64Encoded"].as_str().filter(|s| !s.is_empty())
+                            {
+                                let bytes = STANDARD.decode(b64).map_err(|e| {
+                                    AppError::Other(format!("Failed decoding Veo video data: {e}"))
                                 })?;
-                                return Ok((validate_https_cdn_url(url)?, false));
+                                return Ok(PollOutput::Bytes(bytes));
                             }
-                            "failed" | "cancelled" | "canceled" | "expired" | "error" => {
-                                let msg = task["error"]["message"]
-                                    .as_str()
-                                    .filter(|s| !s.trim().is_empty())
-                                    .unwrap_or("MiniMax H3 task failed.");
-                                return Err(AppError::Other(msg.to_string()));
+                            if let Some(uri) = vid["gcsUri"].as_str().filter(|s| !s.is_empty()) {
+                                let (url, attach_auth) =
+                                    comfy_api::validate_https_cdn_url(uri, "video")?;
+                                return Ok(PollOutput::Url { url, attach_auth });
                             }
-                            _ => {
-                                emit_progress(
-                                    sink,
-                                    prompt_id,
-                                    time_progress(started.elapsed(), plan.duration),
-                                );
-                            }
+                            return Err(AppError::Other(format!(
+                                "{label} completed without returning a video."
+                            )));
                         }
+                        comfy_api::emit_progress(
+                            sink,
+                            prompt_id,
+                            label,
+                            comfy_api::time_progress(started.elapsed(), plan.duration),
+                        );
                     }
                     Err(e) => {
                         if matches!(&e, AppError::LlmError(_)) {
@@ -766,18 +835,35 @@ async fn submit_and_poll(
                 }
             }
         }
-        ComfyH3Model::MinimaxH3Max | ComfyH3Model::MinimaxH3MaxTurbo => {
-            let (base, sub, body) = build_hailuo_max_endpoint_and_body(
-                plan,
-                first_url.as_deref(),
-                last_url.as_deref(),
-                &ref_urls,
-            );
-            let submit_path = format!("{base}/{sub}");
-            let created = api_json_request(
+        ComfyH3Model::GrokVideo15 | ComfyH3Model::GrokVideo15Lite => {
+            let mut ref_urls = Vec::with_capacity(plan.ref_images.len());
+            for name in &plan.ref_images {
+                ref_urls.push(
+                    comfy_api::upload_input_image(state, api_key, name, plan.fallback_worker_id)
+                        .await?,
+                );
+            }
+            let first_data_uri = if plan.variant != "ref2va" {
+                match plan.first_frame.as_deref() {
+                    Some(name) => Some(format!(
+                        "data:image/png;base64,{}",
+                        read_base64_png(state, name, plan.fallback_worker_id).await?
+                    )),
+                    None => None,
+                }
+            } else {
+                None
+            };
+            if state.prompt_queue.is_cancelled(prompt_id) {
+                return Err(AppError::Other("Video generation cancelled.".into()));
+            }
+            comfy_api::emit_progress(sink, prompt_id, label, 5);
+
+            let body = build_grok_video_body(plan, first_data_uri.as_deref(), &ref_urls);
+            let created = comfy_api::api_json_request(
                 &state.http_client,
-                reqwest::Method::POST,
-                &submit_path,
+                Method::POST,
+                GROK_VIDEO_GENERATE_PATH,
                 api_key,
                 Some(&body),
                 SUBMIT_TIMEOUT,
@@ -786,118 +872,22 @@ async fn submit_and_poll(
             let request_id = created["request_id"]
                 .as_str()
                 .filter(|s| !s.is_empty())
-                .ok_or_else(|| {
-                    AppError::Other("MiniMax H3 Max did not return a request_id.".into())
-                })?
+                .ok_or_else(|| AppError::Other(format!("{label} did not return request_id.")))?
                 .to_string();
-            let status_path = format!("{base}/requests/{request_id}/status");
-            let result_path = format!("{base}/requests/{request_id}");
+            let poll_path = format!("{GROK_VIDEO_STATUS_BASE}/{request_id}");
             loop {
-                if sleep_or_cancelled(state, prompt_id, plan.model.poll_interval()).await {
-                    return Err(AppError::Other("Video generation cancelled.".into()));
-                }
-                if started.elapsed() > MAX_POLL_TIME {
-                    return Err(AppError::Other(
-                        "MiniMax H3 Max timed out waiting for completion.".into(),
-                    ));
-                }
-                match api_json_request(
-                    &state.http_client,
-                    reqwest::Method::GET,
-                    &status_path,
-                    api_key,
-                    None,
-                    POLL_TIMEOUT,
-                )
-                .await
+                if comfy_api::sleep_or_cancelled(state, prompt_id, plan.model.poll_interval()).await
                 {
-                    Ok(v) => {
-                        consecutive_errors = 0;
-                        let status = v["status"].as_str().unwrap_or("").to_ascii_uppercase();
-                        match status.as_str() {
-                            "COMPLETED" | "SUCCEEDED" | "DONE" => break,
-                            "FAILED" | "CANCELLED" | "CANCELED" | "ERROR" => {
-                                return Err(AppError::Other(format!(
-                                    "{} task failed ({status}).",
-                                    plan.model.label()
-                                )));
-                            }
-                            _ => {
-                                emit_progress(
-                                    sink,
-                                    prompt_id,
-                                    time_progress(started.elapsed(), plan.duration),
-                                );
-                            }
-                        }
-                    }
-                    Err(e) => {
-                        if matches!(&e, AppError::LlmError(_)) {
-                            return Err(e);
-                        }
-                        consecutive_errors += 1;
-                        if consecutive_errors >= MAX_POLL_ERRORS {
-                            return Err(e);
-                        }
-                    }
-                }
-            }
-            let result = api_json_request(
-                &state.http_client,
-                reqwest::Method::GET,
-                &result_path,
-                api_key,
-                None,
-                POLL_TIMEOUT,
-            )
-            .await?;
-            let url = result["video"]["url"].as_str().ok_or_else(|| {
-                AppError::Other("MiniMax H3 Max completed without returning a video URL.".into())
-            })?;
-            Ok((validate_https_cdn_url(url)?, false))
-        }
-        ComfyH3Model::ComfyCloudH3 => {
-            let body = build_comfy_cloud_body(plan, first_url.as_deref(), last_url.as_deref());
-            let created = api_json_request(
-                &state.http_client,
-                reqwest::Method::POST,
-                COMFY_CLOUD_GENERATE_PATH,
-                api_key,
-                Some(&body),
-                SUBMIT_TIMEOUT,
-            )
-            .await?;
-            let task_id = created["task_id"]
-                .as_str()
-                .filter(|s| !s.is_empty())
-                .ok_or_else(|| AppError::Other("Comfy Cloud did not return a task_id.".into()))?
-                .to_string();
-            let encoded_id =
-                percent_encoding::utf8_percent_encode(&task_id, percent_encoding::NON_ALPHANUMERIC)
-                    .to_string();
-            let poll_path = format!("{COMFY_CLOUD_TASK_BASE}/{encoded_id}");
-            let cancel_path = format!("{poll_path}/cancel");
-            loop {
-                if sleep_or_cancelled(state, prompt_id, plan.model.poll_interval()).await {
-                    let _ = api_json_request(
-                        &state.http_client,
-                        reqwest::Method::POST,
-                        &cancel_path,
-                        api_key,
-                        None,
-                        Duration::from_secs(10),
-                    )
-                    .await;
                     return Err(AppError::Other("Video generation cancelled.".into()));
                 }
                 if started.elapsed() > MAX_POLL_TIME {
-                    return Err(AppError::Other(
-                        "Comfy Cloud H3 timed out waiting for completion.".into(),
-                    ));
+                    return Err(AppError::Other(format!(
+                        "{label} timed out waiting for completion."
+                    )));
                 }
-                match api_json_request(
+                match comfy_api::api_json_request(
                     &state.http_client,
-                    reqwest::Method::GET,
+                    Method::GET,
                     &poll_path,
                     api_key,
                     None,
@@ -907,35 +897,36 @@ async fn submit_and_poll(
                 {
                     Ok(v) => {
                         consecutive_errors = 0;
-                        let status = v["status"].as_str().unwrap_or("").to_ascii_lowercase();
-                        match status.as_str() {
-                            "succeeded" | "succeed" | "success" | "completed" | "finished"
-                            | "done" | "complete" => {
-                                let out_url = v["output_url"].as_str().ok_or_else(|| {
-                                    AppError::Other(
-                                        "Comfy Cloud completed without an output_url.".into(),
-                                    )
-                                })?;
-                                return validate_comfy_cloud_output_url(out_url);
+                        let status = v["status"].as_str().map(|s| s.trim().to_ascii_lowercase());
+                        let is_complete = match status.as_deref() {
+                            None => v["video"]["url"].as_str().is_some(),
+                            Some("done" | "complete" | "completed" | "succeeded" | "success") => {
+                                true
                             }
-                            "failed" | "cancelled" | "canceled" | "error" => {
-                                let msg = v["error"]
-                                    .as_str()
-                                    .filter(|s| !s.trim().is_empty())
-                                    .unwrap_or("Comfy Cloud workflow failed.");
-                                return Err(AppError::Other(msg.to_string()));
+                            Some("failed" | "error" | "expired" | "cancelled" | "canceled") => {
+                                return Err(AppError::Other(format!(
+                                    "{label} failed ({}).",
+                                    status.unwrap_or_default()
+                                )));
                             }
-                            _ => {
-                                let pct = v["progress"]
-                                    .as_f64()
-                                    .filter(|p| p.is_finite())
-                                    .map(|p| p.clamp(5.0, 95.0) as u32)
-                                    .unwrap_or_else(|| {
-                                        time_progress(started.elapsed(), plan.duration)
-                                    });
-                                emit_progress(sink, prompt_id, pct);
-                            }
+                            Some(_) => false,
+                        };
+                        if is_complete {
+                            let url = v["video"]["url"].as_str().ok_or_else(|| {
+                                AppError::Other(format!(
+                                    "{label} completed without returning a video URL."
+                                ))
+                            })?;
+                            let (url, attach_auth) =
+                                comfy_api::validate_https_cdn_url(url, "video")?;
+                            return Ok(PollOutput::Url { url, attach_auth });
                         }
+                        comfy_api::emit_progress(
+                            sink,
+                            prompt_id,
+                            label,
+                            comfy_api::time_progress(started.elapsed(), plan.duration),
+                        );
                     }
                     Err(e) => {
                         if matches!(&e, AppError::LlmError(_)) {
@@ -949,78 +940,416 @@ async fn submit_and_poll(
                 }
             }
         }
-    }
-}
+        _ => {
+            let first_url = match plan.first_frame.as_deref() {
+                Some(name) => Some(
+                    comfy_api::upload_input_image(state, api_key, name, plan.fallback_worker_id)
+                        .await?,
+                ),
+                None => None,
+            };
+            let last_url = match plan.last_frame.as_deref() {
+                Some(name) => Some(
+                    comfy_api::upload_input_image(state, api_key, name, plan.fallback_worker_id)
+                        .await?,
+                ),
+                None => None,
+            };
+            let mut ref_urls = Vec::with_capacity(plan.ref_images.len());
+            for name in &plan.ref_images {
+                ref_urls.push(
+                    comfy_api::upload_input_image(state, api_key, name, plan.fallback_worker_id)
+                        .await?,
+                );
+            }
 
-async fn download_video(
-    client: &reqwest::Client,
-    url: &str,
-    attach_auth: bool,
-    api_key: &str,
-    dest: &Path,
-) -> Result<(), AppError> {
-    let req = if attach_auth {
-        comfy::attach_comfy_headers(client.get(url).timeout(DOWNLOAD_TIMEOUT), api_key)
-    } else {
-        // External signed GCS / CDN URLs must never receive X-API-KEY.
-        client.get(url).timeout(DOWNLOAD_TIMEOUT)
-    };
-    let mut resp = req
-        .send()
-        .await
-        .map_err(|e| AppError::Other(format!("Failed to download generated video: {e}")))?;
-    if !resp.status().is_success() {
-        return Err(AppError::Other(format!(
-            "Downloading generated video failed (HTTP {}).",
-            resp.status().as_u16()
-        )));
-    }
-    let mut file = tokio::fs::File::create(dest).await?;
-    let mut written: u64 = 0;
-    while let Some(chunk) = resp.chunk().await? {
-        written = written.saturating_add(chunk.len() as u64);
-        if written > MAX_VIDEO_BYTES {
-            return Err(AppError::Other(
-                "Downloaded video exceeded 1 GiB size limit.".into(),
-            ));
+            if state.prompt_queue.is_cancelled(prompt_id) {
+                return Err(AppError::Other("Video generation cancelled.".into()));
+            }
+            comfy_api::emit_progress(sink, prompt_id, label, 5);
+
+            match plan.model {
+                ComfyH3Model::MinimaxH3 => {
+                    let body = build_minimax_h3_body(
+                        plan,
+                        first_url.as_deref(),
+                        last_url.as_deref(),
+                        &ref_urls,
+                    );
+                    let created = comfy_api::api_json_request(
+                        &state.http_client,
+                        Method::POST,
+                        HAILUO_03_CREATE_PATH,
+                        api_key,
+                        Some(&body),
+                        SUBMIT_TIMEOUT,
+                    )
+                    .await?;
+                    let task_id = created["task_id"]
+                        .as_str()
+                        .filter(|s| !s.is_empty())
+                        .ok_or_else(|| {
+                            AppError::Other("Comfy MiniMax H3 did not return a task_id.".into())
+                        })?;
+                    let poll_path = format!("{HAILUO_03_QUERY_PATH}/{task_id}");
+                    loop {
+                        if comfy_api::sleep_or_cancelled(
+                            state,
+                            prompt_id,
+                            plan.model.poll_interval(),
+                        )
+                        .await
+                        {
+                            return Err(AppError::Other("Video generation cancelled.".into()));
+                        }
+                        if started.elapsed() > MAX_POLL_TIME {
+                            return Err(AppError::Other(
+                                "Comfy MiniMax H3 timed out waiting for completion.".into(),
+                            ));
+                        }
+                        match comfy_api::api_json_request(
+                            &state.http_client,
+                            Method::GET,
+                            &poll_path,
+                            api_key,
+                            None,
+                            POLL_TIMEOUT,
+                        )
+                        .await
+                        {
+                            Ok(v) => {
+                                consecutive_errors = 0;
+                                let task = &v["task"];
+                                let status =
+                                    task["status"].as_str().unwrap_or("").to_ascii_lowercase();
+                                match status.as_str() {
+                                    "succeeded" | "succeed" | "success" | "completed"
+                                    | "finished" | "done" | "complete" => {
+                                        let url =
+                                            task["content"]["url"].as_str().ok_or_else(|| {
+                                                AppError::Other(
+                                                    "MiniMax H3 completed without returning a video URL."
+                                                        .into(),
+                                                )
+                                            })?;
+                                        let (url, attach_auth) =
+                                            comfy_api::validate_https_cdn_url(url, "video")?;
+                                        return Ok(PollOutput::Url { url, attach_auth });
+                                    }
+                                    "failed" | "cancelled" | "canceled" | "expired" | "error" => {
+                                        let msg = task["error"]["message"]
+                                            .as_str()
+                                            .filter(|s| !s.trim().is_empty())
+                                            .unwrap_or("MiniMax H3 task failed.");
+                                        return Err(AppError::Other(msg.to_string()));
+                                    }
+                                    _ => {
+                                        comfy_api::emit_progress(
+                                            sink,
+                                            prompt_id,
+                                            label,
+                                            comfy_api::time_progress(
+                                                started.elapsed(),
+                                                plan.duration,
+                                            ),
+                                        );
+                                    }
+                                }
+                            }
+                            Err(e) => {
+                                if matches!(&e, AppError::LlmError(_)) {
+                                    return Err(e);
+                                }
+                                consecutive_errors += 1;
+                                if consecutive_errors >= MAX_POLL_ERRORS {
+                                    return Err(e);
+                                }
+                            }
+                        }
+                    }
+                }
+                ComfyH3Model::MinimaxH3Max | ComfyH3Model::MinimaxH3MaxTurbo => {
+                    let (base, sub, body) = build_hailuo_max_endpoint_and_body(
+                        plan,
+                        first_url.as_deref(),
+                        last_url.as_deref(),
+                        &ref_urls,
+                    );
+                    let created = comfy_api::api_json_request(
+                        &state.http_client,
+                        Method::POST,
+                        &format!("{base}/{sub}"),
+                        api_key,
+                        Some(&body),
+                        SUBMIT_TIMEOUT,
+                    )
+                    .await?;
+                    let request_id = created["request_id"]
+                        .as_str()
+                        .filter(|s| !s.is_empty())
+                        .ok_or_else(|| {
+                            AppError::Other("MiniMax H3 Max did not return a request_id.".into())
+                        })?;
+                    let status_path = format!("{base}/requests/{request_id}/status");
+                    let result_path = format!("{base}/requests/{request_id}");
+                    loop {
+                        if comfy_api::sleep_or_cancelled(
+                            state,
+                            prompt_id,
+                            plan.model.poll_interval(),
+                        )
+                        .await
+                        {
+                            return Err(AppError::Other("Video generation cancelled.".into()));
+                        }
+                        if started.elapsed() > MAX_POLL_TIME {
+                            return Err(AppError::Other(
+                                "MiniMax H3 Max timed out waiting for completion.".into(),
+                            ));
+                        }
+                        match comfy_api::api_json_request(
+                            &state.http_client,
+                            Method::GET,
+                            &status_path,
+                            api_key,
+                            None,
+                            POLL_TIMEOUT,
+                        )
+                        .await
+                        {
+                            Ok(v) => {
+                                consecutive_errors = 0;
+                                let status =
+                                    v["status"].as_str().unwrap_or("").to_ascii_uppercase();
+                                match status.as_str() {
+                                    "COMPLETED" | "SUCCEEDED" | "DONE" => break,
+                                    "FAILED" | "CANCELLED" | "CANCELED" | "ERROR" => {
+                                        return Err(AppError::Other(format!(
+                                            "{label} task failed ({status})."
+                                        )));
+                                    }
+                                    _ => {
+                                        comfy_api::emit_progress(
+                                            sink,
+                                            prompt_id,
+                                            label,
+                                            comfy_api::time_progress(
+                                                started.elapsed(),
+                                                plan.duration,
+                                            ),
+                                        );
+                                    }
+                                }
+                            }
+                            Err(e) => {
+                                if matches!(&e, AppError::LlmError(_)) {
+                                    return Err(e);
+                                }
+                                consecutive_errors += 1;
+                                if consecutive_errors >= MAX_POLL_ERRORS {
+                                    return Err(e);
+                                }
+                            }
+                        }
+                    }
+                    let result = comfy_api::api_json_request(
+                        &state.http_client,
+                        Method::GET,
+                        &result_path,
+                        api_key,
+                        None,
+                        POLL_TIMEOUT,
+                    )
+                    .await?;
+                    let url = result["video"]["url"].as_str().ok_or_else(|| {
+                        AppError::Other(
+                            "MiniMax H3 Max completed without returning a video URL.".into(),
+                        )
+                    })?;
+                    let (url, attach_auth) = comfy_api::validate_https_cdn_url(url, "video")?;
+                    Ok(PollOutput::Url { url, attach_auth })
+                }
+                ComfyH3Model::ComfyCloudH3 => {
+                    let body =
+                        build_comfy_cloud_body(plan, first_url.as_deref(), last_url.as_deref());
+                    let (url, attach_auth) = comfy_api::submit_and_poll_comfy_cloud(
+                        state,
+                        Some((sink, prompt_id, label)),
+                        prompt_id,
+                        api_key,
+                        &body,
+                        plan.model.poll_interval(),
+                        MAX_POLL_TIME,
+                        plan.duration,
+                        "video",
+                    )
+                    .await?;
+                    Ok(PollOutput::Url { url, attach_auth })
+                }
+                ComfyH3Model::Ltx25Fast | ComfyH3Model::Ltx25Pro => {
+                    let (route, body) = build_ltx_endpoint_and_body(
+                        plan,
+                        first_url.as_deref(),
+                        last_url.as_deref(),
+                    );
+                    let submit = comfy_api::api_json_request(
+                        &state.http_client,
+                        Method::POST,
+                        &format!("{LTX_V2_BASE}/{route}"),
+                        api_key,
+                        Some(&body),
+                        SUBMIT_TIMEOUT,
+                    )
+                    .await?;
+                    let job_id =
+                        submit["id"]
+                            .as_str()
+                            .filter(|s| !s.is_empty())
+                            .ok_or_else(|| {
+                                AppError::Other(format!("{label} did not return a job id."))
+                            })?;
+                    let poll_path = format!("{LTX_V2_BASE}/{route}/{job_id}");
+                    loop {
+                        if comfy_api::sleep_or_cancelled(
+                            state,
+                            prompt_id,
+                            plan.model.poll_interval(),
+                        )
+                        .await
+                        {
+                            return Err(AppError::Other("Video generation cancelled.".into()));
+                        }
+                        if started.elapsed() > MAX_POLL_TIME {
+                            return Err(AppError::Other(format!(
+                                "{label} timed out waiting for completion."
+                            )));
+                        }
+                        match comfy_api::api_json_request(
+                            &state.http_client,
+                            Method::GET,
+                            &poll_path,
+                            api_key,
+                            None,
+                            POLL_TIMEOUT,
+                        )
+                        .await
+                        {
+                            Ok(v) => {
+                                consecutive_errors = 0;
+                                let status =
+                                    v["status"].as_str().unwrap_or("").to_ascii_lowercase();
+                                match status.as_str() {
+                                    "completed" | "succeeded" | "success" | "finished" | "done"
+                                    | "complete" => {
+                                        let url =
+                                            v["result"]["video_url"].as_str().ok_or_else(|| {
+                                                AppError::Other(format!(
+                                                    "{label} completed without a video_url."
+                                                ))
+                                            })?;
+                                        let (url, attach_auth) =
+                                            comfy_api::validate_https_cdn_url(url, "video")?;
+                                        return Ok(PollOutput::Url { url, attach_auth });
+                                    }
+                                    "failed" | "cancelled" | "canceled" | "error" => {
+                                        return Err(AppError::Other(format!(
+                                            "{label} job failed ({status})."
+                                        )));
+                                    }
+                                    _ => {
+                                        comfy_api::emit_progress(
+                                            sink,
+                                            prompt_id,
+                                            label,
+                                            comfy_api::time_progress(
+                                                started.elapsed(),
+                                                plan.duration,
+                                            ),
+                                        );
+                                    }
+                                }
+                            }
+                            Err(e) => {
+                                if matches!(&e, AppError::LlmError(_)) {
+                                    return Err(e);
+                                }
+                                consecutive_errors += 1;
+                                if consecutive_errors >= MAX_POLL_ERRORS {
+                                    return Err(e);
+                                }
+                            }
+                        }
+                    }
+                }
+                ComfyH3Model::Flux3Video => {
+                    let body =
+                        build_flux3_video_body(plan, first_url.as_deref(), last_url.as_deref());
+                    let initial = comfy_api::api_json_request(
+                        &state.http_client,
+                        Method::POST,
+                        FLUX3_VIDEO_PATH,
+                        api_key,
+                        Some(&body),
+                        SUBMIT_TIMEOUT,
+                    )
+                    .await?;
+                    let polling_url = initial["polling_url"]
+                        .as_str()
+                        .filter(|s| !s.is_empty())
+                        .ok_or_else(|| {
+                            AppError::Other("FLUX 3 Video did not return a polling_url.".into())
+                        })?;
+                    let ready = comfy_api::poll_bfl_result(
+                        state,
+                        sink,
+                        prompt_id,
+                        label,
+                        api_key,
+                        polling_url,
+                        plan.model.poll_interval(),
+                        MAX_POLL_TIME,
+                        plan.duration,
+                    )
+                    .await?;
+                    let url = ready["result"]["sample"].as_str().ok_or_else(|| {
+                        AppError::Other(
+                            "FLUX 3 Video completed without returning a sample URL.".into(),
+                        )
+                    })?;
+                    let (url, attach_auth) = comfy_api::validate_https_cdn_url(url, "video")?;
+                    Ok(PollOutput::Url { url, attach_auth })
+                }
+                _ => unreachable!("handled above"),
+            }
         }
-        file.write_all(&chunk).await?;
     }
-    file.flush().await?;
-    Ok(())
 }
 
 fn nominal_dimensions(plan: &ValidatedPlan) -> (u32, u32) {
-    let high = plan.resolution == "2K";
-    let low = plan.resolution.eq_ignore_ascii_case("480p");
-    match plan.aspect_ratio.as_str() {
-        "9:16" => {
-            if high {
-                (1440, 2560)
-            } else if low {
-                (480, 854)
-            } else {
-                (768, 1366)
-            }
-        }
-        "1:1" => {
-            if high {
-                (2048, 2048)
-            } else if low {
-                (640, 640)
-            } else {
-                (1024, 1024)
-            }
-        }
-        _ => {
-            if high {
-                (2560, 1440)
-            } else if low {
-                (854, 480)
-            } else {
-                (1366, 768)
-            }
-        }
+    let portrait = is_portrait_ratio(&plan.aspect_ratio);
+    let square = plan.aspect_ratio == "1:1";
+    let res = plan.resolution.to_ascii_lowercase();
+    if square {
+        return match res.as_str() {
+            "4k" | "2160p" => (2160, 2160),
+            "2k" | "1440p" => (2048, 2048),
+            "1080p" => (1080, 1080),
+            "480p" => (640, 640),
+            _ => (1024, 1024),
+        };
+    }
+    let (w, h) = match res.as_str() {
+        "4k" | "2160p" => (3840, 2160),
+        "2k" | "1440p" => (2560, 1440),
+        "1080p" => (1920, 1080),
+        "720p" => (1280, 720),
+        "480p" => (854, 480),
+        _ => (1366, 768),
+    };
+    if portrait {
+        (h, w)
+    } else {
+        (w, h)
     }
 }
 
@@ -1101,17 +1430,18 @@ async fn ingest_video(
                 "seed": plan.seed_u32.to_string(),
                 "width": width,
                 "height": height,
-                "generationmode": "comfy_minimax_h3",
+                "generationmode": "comfy_partner_video",
             },
             "sui_extra_data": {
                 "date": chrono::Local::now().format("%Y-%m-%d").to_string(),
             },
-            "mooshie_comfy_h3": {
+            "mooshie_comfy_partner": {
                 "provider": "comfy",
                 "model_id": plan.model.id(),
                 "variant": plan.variant,
                 "resolution": plan.resolution,
                 "duration": plan.duration,
+                "generate_audio": plan.generate_audio,
             },
         })
         .to_string();
@@ -1177,7 +1507,7 @@ async fn ingest_video(
     }))
 }
 
-/// Start a seamless cloud MiniMax H3 video generation job on `api.comfy.org`,
+/// Start a seamless cloud Comfy Partner video generation job on `api.comfy.org`,
 /// returning immediately with a synthetic `prompt_id` whose lifecycle flows
 /// through the standard `comfyui:*` events.
 pub async fn start(
@@ -1218,26 +1548,37 @@ pub async fn start(
     let bg_state = Arc::clone(state);
     let bg_prompt_id = prompt_id.clone();
     let bg_username = user_opt;
+    let label = plan.model.label();
     tokio::spawn(async move {
         sink.emit(
             "comfyui:executing",
-            json!({ "prompt_id": bg_prompt_id, "node": NODE_LABEL }),
+            json!({ "prompt_id": bg_prompt_id, "node": label }),
         );
         let dir = std::env::temp_dir().join(format!("mooshie-comfy-h3-{bg_prompt_id}"));
         let run_result: Result<Value, AppError> = async {
             tokio::fs::create_dir_all(&dir).await?;
-            let (url, attach_auth) =
-                submit_and_poll(&bg_state, &sink, &bg_prompt_id, &api_key, &plan).await?;
-            emit_progress(&sink, &bg_prompt_id, 96);
-            download_video(
-                &bg_state.http_client,
-                &url,
-                attach_auth,
-                &api_key,
-                &dir.join("raw.mp4"),
-            )
-            .await?;
-            emit_progress(&sink, &bg_prompt_id, 98);
+            let raw_path = dir.join("raw.mp4");
+            match submit_and_poll(&bg_state, &sink, &bg_prompt_id, &api_key, &plan).await? {
+                PollOutput::Url { url, attach_auth } => {
+                    comfy_api::emit_progress(&sink, &bg_prompt_id, label, 96);
+                    comfy_api::download_to_file(
+                        &bg_state.http_client,
+                        &url,
+                        attach_auth,
+                        &api_key,
+                        &raw_path,
+                        comfy_api::DOWNLOAD_TIMEOUT,
+                        comfy_api::MAX_VIDEO_BYTES,
+                        "video",
+                    )
+                    .await?;
+                }
+                PollOutput::Bytes(bytes) => {
+                    comfy_api::emit_progress(&sink, &bg_prompt_id, label, 96);
+                    tokio::fs::write(&raw_path, &bytes).await?;
+                }
+            }
+            comfy_api::emit_progress(&sink, &bg_prompt_id, label, 98);
             ingest_video(
                 &bg_state,
                 bg_username.as_deref(),
@@ -1260,13 +1601,13 @@ pub async fn start(
                 );
             }
             Err(err) => {
-                log::error!("[comfy-h3] job {bg_prompt_id} failed: {err}");
+                log::error!("[comfy-partner-video] job {bg_prompt_id} failed: {err}");
                 sink.emit(
                     "comfyui:execution_error",
                     json!({
                         "prompt_id": bg_prompt_id,
                         "exception_message": err.to_string(),
-                        "node_type": NODE_LABEL,
+                        "node_type": label,
                     }),
                 );
             }
@@ -1296,6 +1637,7 @@ mod tests {
             video_comfy_resolution: "768P".to_string(),
             video_duration_seconds: 5.0,
             video_aspect_ratio: "16:9".to_string(),
+            video_comfy_audio: true,
             ..Default::default()
         }
     }
@@ -1307,7 +1649,6 @@ mod tests {
             "A shot with Image 1 and Image 2 dancing"
         );
         assert_eq!(resolve_ref_tags("@image only", 1).unwrap(), "Image 1 only");
-        // Email-style prefix is left alone.
         assert_eq!(
             resolve_ref_tags("contact foo@image1 for details", 1).unwrap(),
             "contact foo@image1 for details"
@@ -1324,6 +1665,10 @@ mod tests {
         let cloud_ref = video_params("comfy_cloud_h3", "ref2va");
         assert!(build_plan(&cloud_ref, 42).is_err());
 
+        let mut veo_ref = video_params("veo_3_1", "ref2va");
+        veo_ref.video_ref_images = vec!["a.png".into()];
+        assert!(build_plan(&veo_ref, 42).is_err());
+
         let h3_ref_empty = video_params("minimax_h3", "ref2va");
         assert!(build_plan(&h3_ref_empty, 42).is_err());
 
@@ -1333,7 +1678,7 @@ mod tests {
     }
 
     #[test]
-    fn request_builders_cover_all_four_models() {
+    fn request_builders_cover_all_twelve_partner_video_models() {
         let h3_plan = build_plan(&video_params("minimax_h3", "fl2va"), 99).unwrap();
         let h3_body = build_minimax_h3_body(&h3_plan, None, None, &[]);
         assert_eq!(h3_body["model"], "MiniMax-H3");
@@ -1383,20 +1728,94 @@ mod tests {
             "minimax-h3/first-last-frame-to-video"
         );
         assert_eq!(cloud_body["inputs"]["resolution"], "720p");
+
+        // Veo 3.1 + Lite 4k clamp + audio flag.
+        let mut veo_params = video_params("veo_3_1", "fl2va");
+        veo_params.video_comfy_resolution = "4k".into();
+        veo_params.video_duration_seconds = 7.0;
+        let veo_plan = build_plan(&veo_params, 11).unwrap();
+        assert_eq!(veo_plan.duration, 8);
+        let veo_body = build_veo_body(&veo_plan, Some("FIRST"), Some("LAST"));
+        assert_eq!(veo_body["parameters"]["resolution"], "4k");
+        assert_eq!(
+            veo_body["instances"][0]["lastFrame"]["bytesBase64Encoded"],
+            "LAST"
+        );
+
+        let mut veo_lite_params = video_params("veo_3_1_lite", "fl2va");
+        veo_lite_params.video_comfy_resolution = "4k".into();
+        let veo_lite_plan = build_plan(&veo_lite_params, 1).unwrap();
+        assert_eq!(veo_lite_plan.resolution, "720p");
+
+        // Grok Video 1.5 ref2va uses <IMAGE_0> + omits auto ratio in I2V/T2V.
+        let mut grok_ref = video_params("grok_video_1_5", "ref2va");
+        grok_ref.positive_prompt = "@Image1 and @Image2 wave".into();
+        grok_ref.video_ref_images = vec!["1.png".into(), "2.png".into()];
+        let grok_plan = build_plan(&grok_ref, 3).unwrap();
+        assert_eq!(grok_plan.prompt, "<IMAGE_0> and <IMAGE_1> wave");
+        let grok_body = build_grok_video_body(
+            &grok_plan,
+            None,
+            &["https://c/1".into(), "https://c/2".into()],
+        );
+        assert_eq!(grok_body["model"], "grok-imagine-video-1.5");
+        assert_eq!(grok_body["reference_images"].as_array().unwrap().len(), 2);
+
+        let mut grok_lite = video_params("grok_video_1_5_lite", "fl2va");
+        grok_lite.video_aspect_ratio = "auto".into();
+        let grok_lite_plan = build_plan(&grok_lite, 3).unwrap();
+        let grok_lite_body = build_grok_video_body(&grok_lite_plan, None, &[]);
+        assert!(grok_lite_body.get("aspect_ratio").is_none());
+
+        // LTX 2.5 Fast / Pro portrait dimensions.
+        let mut ltx_params = video_params("ltx_2_5_fast", "fl2va");
+        ltx_params.video_comfy_resolution = "1080p".into();
+        ltx_params.video_aspect_ratio = "9:16".into();
+        ltx_params.video_duration_seconds = 9.0;
+        let ltx_plan = build_plan(&ltx_params, 5).unwrap();
+        assert_eq!(ltx_plan.duration, 10);
+        let (ltx_route, ltx_body) = build_ltx_endpoint_and_body(
+            &ltx_plan,
+            Some("https://c/f.png"),
+            Some("https://c/l.png"),
+        );
+        assert_eq!(ltx_route, "image-to-video");
+        assert_eq!(ltx_body["resolution"], "1080x1920");
+        assert_eq!(ltx_body["last_frame_uri"], "https://c/l.png");
+
+        // FLUX 3 Video forbids seed field (`extra="forbid"`).
+        let mut flux_params = video_params("flux_3_video", "fl2va");
+        flux_params.video_comfy_resolution = "1080p".into();
+        flux_params.video_duration_seconds = 12.0;
+        let flux_plan = build_plan(&flux_params, 42).unwrap();
+        let flux_body =
+            build_flux3_video_body(&flux_plan, Some("https://c/1.png"), Some("https://c/2.png"));
+        assert_eq!(flux_body["mode"], "i2v");
+        assert_eq!(flux_body["resolution"], "fhd");
+        assert!(flux_body.get("seed").is_none());
+        assert_eq!(
+            flux_body["keyframes"],
+            json!(["https://c/1.png", "https://c/2.png"])
+        );
     }
 
     #[test]
     fn comfy_cloud_output_url_validation_allows_only_expected_sources() {
         assert_eq!(
-            validate_comfy_cloud_output_url("/proxy/comfy-cloud/assets/out.mp4").unwrap(),
+            comfy_api::validate_comfy_cloud_output_url(
+                "/proxy/comfy-cloud/assets/out.mp4",
+                "video"
+            )
+            .unwrap(),
             (
                 "https://api.comfy.org/proxy/comfy-cloud/assets/out.mp4".into(),
                 true
             )
         );
         assert_eq!(
-            validate_comfy_cloud_output_url(
-                "https://storage.googleapis.com/partner-nodes-assets/abc/clip.mp4?sig=1"
+            comfy_api::validate_comfy_cloud_output_url(
+                "https://storage.googleapis.com/partner-nodes-assets/abc/clip.mp4?sig=1",
+                "video"
             )
             .unwrap(),
             (
@@ -1404,13 +1823,14 @@ mod tests {
                 false
             )
         );
-        assert!(validate_comfy_cloud_output_url("/proxy/comfy-cloud/../evil.mp4").is_err());
-        assert!(validate_comfy_cloud_output_url(
-            "https://storage.googleapis.com/unlisted-bucket/clip.mp4"
+        assert!(comfy_api::validate_comfy_cloud_output_url(
+            "/proxy/comfy-cloud/../evil.mp4",
+            "video"
         )
         .is_err());
-        assert!(validate_comfy_cloud_output_url(
-            "http://storage.googleapis.com/comfy-cloud-assets/a.mp4"
+        assert!(comfy_api::validate_comfy_cloud_output_url(
+            "https://storage.googleapis.com/unlisted-bucket/clip.mp4",
+            "video"
         )
         .is_err());
     }

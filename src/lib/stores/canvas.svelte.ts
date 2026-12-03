@@ -943,7 +943,7 @@ class CanvasStore {
     });
     const arrayBuffer = await blob.arrayBuffer();
     const bytes = Array.from(new Uint8Array(arrayBuffer));
-    return uploadImageBytes(bytes, filename, generation.isNovelAi);
+    return uploadImageBytes(bytes, filename, generation.isNovelAi || generation.isComfyPartner);
   }
 
   async syncMaskToGeneration(maskCanvas: HTMLCanvasElement | null, uploadToComfy: boolean = true): Promise<boolean> {
@@ -1080,7 +1080,7 @@ class CanvasStore {
         const blob = await response.blob();
         const arrayBuffer = await blob.arrayBuffer();
         const bytes = Array.from(new Uint8Array(arrayBuffer));
-        const result = await uploadImageBytes(bytes, "staged_input.png", generation.isNovelAi);
+        const result = await uploadImageBytes(bytes, "staged_input.png", generation.isNovelAi || generation.isComfyPartner);
         generation.inputImage = result.name;
         hasRaster = true;
       }

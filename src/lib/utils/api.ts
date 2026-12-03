@@ -2214,6 +2214,10 @@ export async function comfyVideoGenerate(params: GenerationParams): Promise<Gene
   return ipcInvoke<GenerateResponse>("comfy_video_generate", { params });
 }
 
+export async function comfyImageGenerate(params: GenerationParams): Promise<GenerateResponse> {
+  return ipcInvoke<GenerateResponse>("comfy_image_generate", { params });
+}
+
 export async function setLlmExternalEnabled(enabled: boolean): Promise<LlmProviderState> {
   return ipcInvoke("set_llm_external_enabled", { enabled });
 }

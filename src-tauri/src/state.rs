@@ -923,6 +923,7 @@ pub struct AppState {
     pub cover_jobs: crate::commands::music_cover::CoverJobs,
     pub link_imports: crate::commands::music_link::LinkImports,
     pub audio_style_jobs: crate::commands::music_audio_style::AudioStyleJobs,
+    pub comfy_music_jobs: crate::cloud::comfy_music::ComfyMusicJobs,
     pub media_tools: crate::media_tools::MediaTools,
     pub reference_lookup: crate::commands::music_reference::ReferenceLookup,
     pub music_review_lock: Mutex<()>,
@@ -1046,6 +1047,7 @@ impl AppState {
             cover_jobs: crate::commands::music_cover::CoverJobs::default(),
             link_imports: crate::commands::music_link::LinkImports::default(),
             audio_style_jobs: crate::commands::music_audio_style::AudioStyleJobs::default(),
+            comfy_music_jobs: crate::cloud::comfy_music::ComfyMusicJobs::default(),
             media_tools: crate::media_tools::MediaTools::default(),
             reference_lookup: crate::commands::music_reference::ReferenceLookup::default(),
             music_review_lock: Mutex::new(()),
@@ -1505,6 +1507,14 @@ impl AppState {
                 hp.submitted.notify_one();
                 self.prompt_queue.remove(pid);
                 self.prompt_queue.drain_notify.notify_one();
+                self.broadcast_queue_positions();
+                return Ok(());
+            }
+            if pid.starts_with("comfy-h3-")
+                || pid.starts_with("comfy-img-")
+                || pid.starts_with("comfy-music-")
+            {
+                self.prompt_queue.cancel_and_remove(pid);
                 self.broadcast_queue_positions();
                 return Ok(());
             }

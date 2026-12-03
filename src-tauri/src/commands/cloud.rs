@@ -233,7 +233,7 @@ pub async fn check_comfy_credits_status(
     )
 }
 
-/// Start a seamless cloud MiniMax H3 video generation via Comfy Partner Nodes / Comfy Cloud.
+/// Start a seamless cloud Comfy Partner video generation via Comfy Partner Nodes / Comfy Cloud.
 #[tauri::command]
 pub async fn comfy_video_generate(
     app: AppHandle,
@@ -242,4 +242,15 @@ pub async fn comfy_video_generate(
 ) -> Result<crate::cloud::video::comfy_h3::ComfyVideoGenerateResponse, AppError> {
     let sink = crate::novelai::EventSink::new(Arc::clone(state.inner()), Some(app));
     crate::cloud::video::comfy_h3::start(state.inner(), None, params, sink).await
+}
+
+/// Start a seamless cloud Comfy Partner image generation via Comfy Partner Nodes / Comfy Cloud.
+#[tauri::command]
+pub async fn comfy_image_generate(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    params: crate::comfyui::types::GenerationParams,
+) -> Result<crate::cloud::video::comfy_h3::ComfyVideoGenerateResponse, AppError> {
+    let sink = crate::novelai::EventSink::new(Arc::clone(state.inner()), Some(app));
+    crate::cloud::comfy_image::start(state.inner(), None, params, sink).await
 }

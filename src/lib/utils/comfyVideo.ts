@@ -1,4 +1,4 @@
-import type { ComfyH3Model, VideoVariant } from "../types/index.js";
+import type { ComfyH3Model, VideoAspectRatio, VideoVariant } from "../types/index.js";
 
 export interface ComfyVideoModelSpec {
   id: ComfyH3Model;
@@ -7,10 +7,38 @@ export interface ComfyVideoModelSpec {
   defaultResolution: string;
   minDuration: number;
   maxDuration: number;
+  durationOptions?: readonly number[];
+  aspectRatios: readonly VideoAspectRatio[];
+  supportsLastFrame: boolean;
   supportsRef2va: boolean;
+  maxRefImages: number;
+  supportsAudio: boolean;
+  supportsNegative: boolean;
   /** USD per output second by lowercase resolution key (`null` = GPU-second rate). */
   ratePerSecondUsd: Record<string, number> | null;
+  rateMultiplier?: number;
+  audioRatePerSecondUsd?: Record<string, number>;
 }
+
+const STANDARD_VIDEO_RATIOS: readonly VideoAspectRatio[] = [
+  "16:9",
+  "9:16",
+  "1:1",
+  "4:3",
+  "3:4",
+  "21:9",
+];
+
+const WIDE_VIDEO_RATIOS: readonly VideoAspectRatio[] = [
+  "16:9",
+  "9:16",
+  "1:1",
+  "4:3",
+  "3:4",
+  "3:2",
+  "2:3",
+  "21:9",
+];
 
 export const COMFY_VIDEO_MODELS: readonly ComfyVideoModelSpec[] = [
   {
@@ -20,7 +48,12 @@ export const COMFY_VIDEO_MODELS: readonly ComfyVideoModelSpec[] = [
     defaultResolution: "768P",
     minDuration: 4,
     maxDuration: 15,
+    aspectRatios: STANDARD_VIDEO_RATIOS,
+    supportsLastFrame: true,
     supportsRef2va: true,
+    maxRefImages: 9,
+    supportsAudio: false,
+    supportsNegative: false,
     ratePerSecondUsd: { "768p": 0.1287, "2k": 0.1859 },
   },
   {
@@ -30,7 +63,12 @@ export const COMFY_VIDEO_MODELS: readonly ComfyVideoModelSpec[] = [
     defaultResolution: "768P",
     minDuration: 5,
     maxDuration: 15,
+    aspectRatios: STANDARD_VIDEO_RATIOS,
+    supportsLastFrame: true,
     supportsRef2va: true,
+    maxRefImages: 9,
+    supportsAudio: false,
+    supportsNegative: false,
     ratePerSecondUsd: { "480p": 0.0715, "768p": 0.1144 },
   },
   {
@@ -40,7 +78,12 @@ export const COMFY_VIDEO_MODELS: readonly ComfyVideoModelSpec[] = [
     defaultResolution: "768P",
     minDuration: 5,
     maxDuration: 15,
+    aspectRatios: STANDARD_VIDEO_RATIOS,
+    supportsLastFrame: true,
     supportsRef2va: false,
+    maxRefImages: 0,
+    supportsAudio: false,
+    supportsNegative: false,
     ratePerSecondUsd: { "480p": 0.03575, "768p": 0.0572 },
   },
   {
@@ -50,8 +93,143 @@ export const COMFY_VIDEO_MODELS: readonly ComfyVideoModelSpec[] = [
     defaultResolution: "480p",
     minDuration: 5,
     maxDuration: 15,
+    aspectRatios: WIDE_VIDEO_RATIOS,
+    supportsLastFrame: true,
     supportsRef2va: false,
+    maxRefImages: 0,
+    supportsAudio: false,
+    supportsNegative: false,
     ratePerSecondUsd: null,
+  },
+  {
+    id: "veo_3_1",
+    label: "Google Veo 3.1",
+    resolutions: ["720p", "1080p", "4k"],
+    defaultResolution: "720p",
+    minDuration: 4,
+    maxDuration: 8,
+    durationOptions: [4, 6, 8],
+    aspectRatios: ["16:9", "9:16"],
+    supportsLastFrame: true,
+    supportsRef2va: false,
+    maxRefImages: 0,
+    supportsAudio: true,
+    supportsNegative: true,
+    ratePerSecondUsd: { "720p": 0.2, "1080p": 0.2, "4k": 0.4 },
+    audioRatePerSecondUsd: { "720p": 0.4, "1080p": 0.4, "4k": 0.6 },
+  },
+  {
+    id: "veo_3_1_fast",
+    label: "Google Veo 3.1 Fast",
+    resolutions: ["720p", "1080p", "4k"],
+    defaultResolution: "720p",
+    minDuration: 4,
+    maxDuration: 8,
+    durationOptions: [4, 6, 8],
+    aspectRatios: ["16:9", "9:16"],
+    supportsLastFrame: true,
+    supportsRef2va: false,
+    maxRefImages: 0,
+    supportsAudio: true,
+    supportsNegative: true,
+    ratePerSecondUsd: { "720p": 0.08, "1080p": 0.1, "4k": 0.25 },
+    audioRatePerSecondUsd: { "720p": 0.1, "1080p": 0.12, "4k": 0.3 },
+  },
+  {
+    id: "veo_3_1_lite",
+    label: "Google Veo 3.1 Lite",
+    resolutions: ["720p", "1080p"],
+    defaultResolution: "720p",
+    minDuration: 4,
+    maxDuration: 8,
+    durationOptions: [4, 6, 8],
+    aspectRatios: ["16:9", "9:16"],
+    supportsLastFrame: true,
+    supportsRef2va: false,
+    maxRefImages: 0,
+    supportsAudio: true,
+    supportsNegative: true,
+    ratePerSecondUsd: { "720p": 0.03, "1080p": 0.05 },
+    audioRatePerSecondUsd: { "720p": 0.05, "1080p": 0.08 },
+  },
+  {
+    id: "grok_video_1_5",
+    label: "Grok Video 1.5",
+    resolutions: ["480p", "720p", "1080p"],
+    defaultResolution: "720p",
+    minDuration: 1,
+    maxDuration: 15,
+    aspectRatios: WIDE_VIDEO_RATIOS,
+    supportsLastFrame: false,
+    supportsRef2va: true,
+    maxRefImages: 7,
+    supportsAudio: false,
+    supportsNegative: false,
+    ratePerSecondUsd: { "480p": 0.08, "720p": 0.14, "1080p": 0.25 },
+    rateMultiplier: 1.43,
+  },
+  {
+    id: "grok_video_1_5_lite",
+    label: "Grok Video 1.5 Lite",
+    resolutions: ["480p", "720p", "1080p"],
+    defaultResolution: "720p",
+    minDuration: 1,
+    maxDuration: 15,
+    aspectRatios: WIDE_VIDEO_RATIOS,
+    supportsLastFrame: false,
+    supportsRef2va: false,
+    maxRefImages: 0,
+    supportsAudio: false,
+    supportsNegative: false,
+    ratePerSecondUsd: { "480p": 0.02, "720p": 0.03, "1080p": 0.14 },
+    rateMultiplier: 1.43,
+  },
+  {
+    id: "ltx_2_5_fast",
+    label: "LTX 2.5 Fast",
+    resolutions: ["720p", "1080p", "1440p", "2160p"],
+    defaultResolution: "1080p",
+    minDuration: 6,
+    maxDuration: 10,
+    durationOptions: [6, 8, 10],
+    aspectRatios: ["16:9", "9:16"],
+    supportsLastFrame: true,
+    supportsRef2va: false,
+    maxRefImages: 0,
+    supportsAudio: true,
+    supportsNegative: false,
+    ratePerSecondUsd: { "720p": 0.1287, "1080p": 0.1859, "1440p": 0.2717, "2160p": 0.429 },
+  },
+  {
+    id: "ltx_2_5_pro",
+    label: "LTX 2.5 Pro",
+    resolutions: ["720p", "1080p"],
+    defaultResolution: "1080p",
+    minDuration: 6,
+    maxDuration: 10,
+    durationOptions: [6, 8, 10],
+    aspectRatios: ["16:9", "9:16"],
+    supportsLastFrame: true,
+    supportsRef2va: false,
+    maxRefImages: 0,
+    supportsAudio: true,
+    supportsNegative: false,
+    ratePerSecondUsd: { "720p": 0.1716, "1080p": 0.2431 },
+  },
+  {
+    id: "flux_3_video",
+    label: "FLUX 3 Video",
+    resolutions: ["720p", "1080p", "1440p", "2160p"],
+    defaultResolution: "720p",
+    minDuration: 5,
+    maxDuration: 20,
+    aspectRatios: WIDE_VIDEO_RATIOS,
+    supportsLastFrame: true,
+    supportsRef2va: false,
+    maxRefImages: 0,
+    supportsAudio: true,
+    supportsNegative: false,
+    ratePerSecondUsd: { "720p": 0.2431, "1080p": 0.4147, "1440p": 0.572, "2160p": 1.144 },
   },
 ];
 
@@ -82,22 +260,40 @@ export function normalizeComfyVideoResolution(
   return match ?? spec.defaultResolution;
 }
 
+export function snapComfyVideoDuration(model: ComfyH3Model, durationSeconds: number): number {
+  const spec = comfyVideoModelSpec(model);
+  const clamped = Math.max(
+    spec.minDuration,
+    Math.min(spec.maxDuration, Math.round(durationSeconds || spec.minDuration)),
+  );
+  if (!spec.durationOptions || spec.durationOptions.length === 0) return clamped;
+  return spec.durationOptions.reduce((best, opt) =>
+    Math.abs(opt - clamped) <= Math.abs(best - clamped) ? opt : best,
+  );
+}
+
 export function estimateComfyH3CostUsd(
   model: ComfyH3Model,
   resolution: string,
   durationSeconds: number,
   variant: VideoVariant,
   refImageCount = 0,
+  audioEnabled = true,
 ): number | null {
   const spec = comfyVideoModelSpec(model);
   if (!spec.ratePerSecondUsd) return null;
   const resolvedRes = normalizeComfyVideoResolution(model, resolution).toLowerCase();
-  const rate = spec.ratePerSecondUsd[resolvedRes];
+  const table =
+    spec.supportsAudio && audioEnabled && spec.audioRatePerSecondUsd
+      ? spec.audioRatePerSecondUsd
+      : spec.ratePerSecondUsd;
+  const rate = table[resolvedRes];
   if (!rate) return null;
-  const dur = Math.max(spec.minDuration, Math.min(spec.maxDuration, Math.round(durationSeconds || spec.minDuration)));
+  const dur = snapComfyVideoDuration(model, durationSeconds);
+  const base = dur * rate * (spec.rateMultiplier ?? 1);
   const extraRefs =
     model === "minimax_h3" && variant === "ref2va" && refImageCount > 5
       ? (refImageCount - 5) * 0.0572
       : 0;
-  return dur * rate + extraRefs;
+  return base + extraRefs;
 }

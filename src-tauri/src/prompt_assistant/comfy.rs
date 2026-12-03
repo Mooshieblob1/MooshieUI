@@ -32,7 +32,9 @@ pub const ERR_ACCOUNT_ISSUE: &str = "comfy_account_issue";
 
 const STORAGE_URL: &str = "https://api.comfy.org/customers/storage";
 const BALANCE_URL: &str = "https://api.comfy.org/customers/balance";
-const EVENTS_URL: &str = "https://api.comfy.org/customers/events?page=1&limit=50";
+const EVENTS_URL_BASE: &str = "https://api.comfy.org/customers/events";
+const EVENTS_PAGE_LIMIT: usize = 100;
+const EVENTS_MAX_PAGES: usize = 3;
 const STORAGE_CREATE_TIMEOUT: Duration = Duration::from_secs(30);
 const STORAGE_UPLOAD_TIMEOUT: Duration = Duration::from_secs(60);
 const BALANCE_TIMEOUT: Duration = Duration::from_secs(10);
@@ -493,14 +495,11 @@ pub fn parse_balance_json(value: &serde_json::Value) -> Result<ParsedBalance, Ap
     })
 }
 
-/// True when `/customers/events` includes a paid credit purchase (`credit_added`
-/// or `topup_completed`).
+/// True when `/customers/events` includes a paid credit purchase (`credit_added`,
+/// `topup_completed`) or an active subscription/invoice payment (`subscription_created`,
+/// `subscription_renewed`, `subscription_updated`, `invoice_paid`, `payment_succeeded`).
 pub fn events_show_purchase(value: &serde_json::Value) -> bool {
-    let items = value
-        .as_array()
-        .or_else(|| value.get("events").and_then(|v| v.as_array()))
-        .or_else(|| value.get("data").and_then(|v| v.as_array()));
-    let Some(items) = items else {
+    let Some(items) = extract_event_items(value) else {
         return false;
     };
     items.iter().any(|entry| {
@@ -509,9 +508,26 @@ pub fn events_show_purchase(value: &serde_json::Value) -> bool {
             .and_then(|v| v.as_str())
             .is_some_and(|t| {
                 let lower = t.trim().to_ascii_lowercase();
-                matches!(lower.as_str(), "credit_added" | "topup_completed")
+                matches!(
+                    lower.as_str(),
+                    "credit_added"
+                        | "topup_completed"
+                        | "subscription_created"
+                        | "subscription_renewed"
+                        | "subscription_updated"
+                        | "invoice_paid"
+                        | "payment_succeeded"
+                )
             })
     })
+}
+
+fn extract_event_items(value: &serde_json::Value) -> Option<&[serde_json::Value]> {
+    value
+        .as_array()
+        .or_else(|| value.get("events").and_then(|v| v.as_array()))
+        .or_else(|| value.get("data").and_then(|v| v.as_array()))
+        .map(Vec::as_slice)
 }
 
 fn cents_to_usd(cents: i64) -> f64 {
@@ -588,26 +604,39 @@ pub async fn fetch_credits_status(
     let has_credits = parsed.effective_cents > 0;
     let mut has_purchased_credits = parsed.prepaid_cents > 0;
     if has_credits && !has_purchased_credits {
-        if let Ok(events_resp) = attach_comfy_headers(
-            client
-                .get(EVENTS_URL)
-                .header("Accept", "application/json")
-                .timeout(BALANCE_TIMEOUT),
-            key,
-        )
-        .send()
-        .await
-        {
-            if events_resp.status().is_success() {
-                if let Ok(events_json) = super::server::bounded_json(
-                    events_resp,
-                    MAX_EVENTS_JSON_BYTES,
-                    "Comfy customer events",
-                )
-                .await
-                {
-                    has_purchased_credits = events_show_purchase(&events_json);
-                }
+        for page in 1..=EVENTS_MAX_PAGES {
+            let url = format!("{EVENTS_URL_BASE}?page={page}&limit={EVENTS_PAGE_LIMIT}");
+            let Ok(events_resp) = attach_comfy_headers(
+                client
+                    .get(&url)
+                    .header("Accept", "application/json")
+                    .timeout(BALANCE_TIMEOUT),
+                key,
+            )
+            .send()
+            .await
+            else {
+                break;
+            };
+            if !events_resp.status().is_success() {
+                break;
+            }
+            let Ok(events_json) = super::server::bounded_json(
+                events_resp,
+                MAX_EVENTS_JSON_BYTES,
+                "Comfy customer events",
+            )
+            .await
+            else {
+                break;
+            };
+            if events_show_purchase(&events_json) {
+                has_purchased_credits = true;
+                break;
+            }
+            let item_count = extract_event_items(&events_json).map_or(0, |items| items.len());
+            if item_count < EVENTS_PAGE_LIMIT {
+                break;
             }
         }
     }
@@ -919,5 +948,34 @@ MODELS: list[_ModelSpec] = [
                 "google/gemini-3.5-flash".to_string()
             ]
         );
+    }
+
+    #[test]
+    fn events_show_purchase_accepts_subscription_and_invoice_events() {
+        for event_type in [
+            "credit_added",
+            "topup_completed",
+            "subscription_created",
+            "subscription_renewed",
+            "subscription_updated",
+            "invoice_paid",
+            "payment_succeeded",
+        ] {
+            assert!(
+                events_show_purchase(&serde_json::json!({
+                    "events": [
+                        { "event_type": "api_usage_completed" },
+                        { "event_type": event_type }
+                    ]
+                })),
+                "{event_type} should qualify as paid"
+            );
+        }
+        assert!(!events_show_purchase(&serde_json::json!({
+            "events": [
+                { "event_type": "api_usage_completed" },
+                { "event_type": "bonus_granted" }
+            ]
+        })));
     }
 }

@@ -832,6 +832,7 @@ pub fn run() {
             commands::cloud::scene_delete_sfx,
             commands::cloud::check_comfy_credits_status,
             commands::cloud::comfy_video_generate,
+            commands::cloud::comfy_image_generate,
             commands::config::get_config,
             commands::config::app_package_manager,
             commands::config::update_config,

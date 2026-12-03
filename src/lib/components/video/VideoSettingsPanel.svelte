@@ -10,6 +10,7 @@
     COMFY_VIDEO_MODELS,
     comfyVideoModelSpec,
     estimateComfyH3CostUsd,
+    snapComfyVideoDuration,
   } from "../../utils/comfyVideo.js";
   import { COMFY_CREDITS_URL, formatUsd } from "../../utils/openrouterUi.js";
   import {
@@ -190,6 +191,7 @@
           generation.videoDurationSeconds,
           generation.videoVariant,
           generation.videoRefImageFilenames.length,
+          generation.videoComfyAudio,
         )
       : null,
   );
@@ -198,9 +200,12 @@
   const durationStep = $derived(isComfyCloud ? 1 : 0.5);
 
   /** Highest filled reference slot, so the list grows one empty slot at a time. */
+  const maxRefSlots = $derived(
+    isComfyCloud ? Math.max(1, comfySpec.maxRefImages) : H3_MAX_REF_IMAGES,
+  );
   const visibleRefSlots = $derived(
     Math.min(
-      H3_MAX_REF_IMAGES,
+      maxRefSlots,
       generation.videoRefImages.reduce((last, value, index) => (value ? index + 1 : last), 0) + 1,
     ),
   );
@@ -217,7 +222,7 @@
           },
           // Hidden rather than overwritten while the first frame doubles as the
           // last one, so a separately uploaded last frame comes back on untick.
-          ...(generation.videoFirstFrameAsLast
+          ...(generation.videoFirstFrameAsLast || (isComfyCloud && !comfySpec.supportsLastFrame)
             ? []
             : [
                 {
@@ -1139,6 +1144,24 @@
         </div>
       </div>
 
+      {#if comfySpec.supportsAudio}
+        <label class="flex items-center justify-between gap-2 text-xs text-neutral-300 cursor-pointer select-none">
+          <span>
+            {locale.t("generation.comfy_partner.audio")}
+            <InfoTip text={locale.t("generation.comfy_partner.audio_tip")} />
+          </span>
+          <input
+            type="checkbox"
+            checked={generation.videoComfyAudio}
+            onchange={(e) => {
+              generation.videoComfyAudio = (e.currentTarget as HTMLInputElement).checked;
+              generation.saveSettings();
+            }}
+            class="h-4 w-4 accent-indigo-500"
+          />
+        </label>
+      {/if}
+
       <div class="flex flex-wrap items-center justify-between gap-2 text-[11px] text-neutral-400">
         <span>
           {comfyCostUsd !== null
@@ -1159,28 +1182,50 @@
         {locale.t("generation.video.duration")}
         <InfoTip text={locale.t("generation.video.duration_tip")} />
       </span>
-      <EditableValue
-        value={generation.videoDurationSeconds}
+      {#if !isComfyCloud || !comfySpec.durationOptions?.length}
+        <EditableValue
+          value={generation.videoDurationSeconds}
+          min={durationMin}
+          max={durationMax}
+          step={durationStep}
+          decimals={isComfyCloud ? 0 : 1}
+          suffix="s"
+          onchange={(v) => {
+            generation.videoDurationSeconds = isComfyCloud ? Math.round(v) : v;
+            generation.saveSettings();
+          }}
+        />
+      {/if}
+    </label>
+    {#if isComfyCloud && comfySpec.durationOptions?.length}
+      <div class="grid grid-cols-3 gap-1.5">
+        {#each comfySpec.durationOptions as sec (sec)}
+          {@const active = snapComfyVideoDuration(generation.videoComfyModel, generation.videoDurationSeconds) === sec}
+          <button
+            type="button"
+            class="rounded-lg border px-2 py-1.5 text-xs font-medium transition-colors {active
+              ? 'border-indigo-500 bg-indigo-500/15 text-indigo-200'
+              : 'border-neutral-700 bg-neutral-800/60 text-neutral-300 hover:border-neutral-600'}"
+            onclick={() => {
+              generation.videoDurationSeconds = sec;
+              generation.saveSettings();
+            }}
+          >
+            {sec}s
+          </button>
+        {/each}
+      </div>
+    {:else}
+      <input
+        type="range"
+        bind:value={generation.videoDurationSeconds}
+        onchange={() => generation.saveSettings()}
         min={durationMin}
         max={durationMax}
         step={durationStep}
-        decimals={isComfyCloud ? 0 : 1}
-        suffix="s"
-        onchange={(v) => {
-          generation.videoDurationSeconds = isComfyCloud ? Math.round(v) : v;
-          generation.saveSettings();
-        }}
+        class="w-full accent-indigo-500"
       />
-    </label>
-    <input
-      type="range"
-      bind:value={generation.videoDurationSeconds}
-      onchange={() => generation.saveSettings()}
-      min={durationMin}
-      max={durationMax}
-      step={durationStep}
-      class="w-full accent-indigo-500"
-    />
+    {/if}
     {#if !isComfyCloud}
       <p class="text-[11px] text-neutral-500 mt-1">
         {locale.t("generation.video.frame_count", {
@@ -1209,7 +1254,7 @@
       {#if generation.videoVariant === "fl2va"}
         <option value="auto">{locale.t("generation.video.aspect_ratio_auto")}</option>
       {/if}
-      {#each H3_ASPECT_RATIOS as ratio (ratio)}
+      {#each (isComfyCloud ? comfySpec.aspectRatios : H3_ASPECT_RATIOS) as ratio (ratio)}
         <option value={ratio}>{ratio}</option>
       {/each}
     </select>

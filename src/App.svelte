@@ -731,7 +731,7 @@
 
   async function upscaleImage(image: OutputImage) {
     try {
-      generation.inputImage = await uploadOutputImageForGenerationInput(image, "refine_input.png", generation.isNovelAi);
+      generation.inputImage = await uploadOutputImageForGenerationInput(image, "refine_input.png", generation.isNovelAi || generation.isComfyPartner);
       generation.mode = "img2img";
       generation.upscaleEnabled = true;
       // Skip the base img2img pass — the user wants to upscale this image
@@ -786,7 +786,7 @@
   ) {
     try {
       const prepared = await prepareOutputImageForEditMode(image, mode);
-      const response = await uploadImageBytes(prepared.uploadBytes, prepared.uploadFilename, generation.isNovelAi);
+      const response = await uploadImageBytes(prepared.uploadBytes, prepared.uploadFilename, generation.isNovelAi || generation.isComfyPartner);
       generation.inputImage = response.name;
       canvas.clearMask();
       generation.mode = mode;
@@ -2459,7 +2459,7 @@
       const normalized = prepared.normalized;
       if (!normalized) return;
 
-      const response = await uploadImageBytes(prepared.uploadBytes, prepared.uploadFilename, generation.isNovelAi);
+      const response = await uploadImageBytes(prepared.uploadBytes, prepared.uploadFilename, generation.isNovelAi || generation.isComfyPartner);
       if (
         generation.mode !== "inpainting" ||
         !canvas.isCanvasMode ||
@@ -3003,7 +3003,7 @@
 
   // Keep explicit Target GPU worker synced with api.ts helpers.
   $effect(() => {
-    setActiveTargetWorkerId(generation.isNovelAi ? null : generation.targetWorker);
+    setActiveTargetWorkerId(generation.isNovelAi || generation.isComfyPartner ? null : generation.targetWorker);
   });
 
   onMount(async () => {
