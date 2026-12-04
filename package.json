@@ -17,7 +17,7 @@
   "dependencies": {
     "@jsquash/avif": "^2.1.1",
     "@lucide/svelte": "^1.84.0",
-    "@tauri-apps/api": "^2.13.0",
+    "@tauri-apps/api": "~2.12.5",
     "@tauri-apps/plugin-clipboard-manager": "^2.5.0",
     "@tauri-apps/plugin-dialog": "^2.8.4",
     "@tauri-apps/plugin-fs": "^2.7.1",
@@ -37,7 +37,7 @@
   "devDependencies": {
     "@sveltejs/vite-plugin-svelte": "^6.2.4",
     "@tailwindcss/vite": "^4.3.5",
-    "@tauri-apps/cli": "^2.13.0",
+    "@tauri-apps/cli": "~2.12.6",
     "@tsconfig/svelte": "^5.0.9",
     "@types/dompurify": "^3.2.0",
     "@types/three": "0.187.0",
