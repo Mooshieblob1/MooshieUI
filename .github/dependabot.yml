@@ -31,6 +31,13 @@ updates:
     labels:
       - "dependencies"
       - "npm"
+    ignore:
+      # Rust `tauri` stays on 2.12.x while Linux pins `webkit2gtk = "=2.0.2"` (`tauri 2.13` requires `webkit2gtk 3`).
+      # Remove once `src-tauri/Cargo.toml` upgrades `tauri` and `webkit2gtk` together.
+      - dependency-name: "@tauri-apps/api"
+        versions: [">= 2.13.0"]
+      - dependency-name: "@tauri-apps/cli"
+        versions: [">= 2.13.0"]
     groups:
       npm-minor-patch:
         patterns: ["*"]
