@@ -39,6 +39,7 @@ pub const SECRET_CONFIG_KEYS: &[&str] = &[
     "llm_oauth_refresh_token",
     "llm_oauth_client_id",
     "llm_oauth_expires_at",
+    "llm_provider_credentials",
 ];
 
 /// Config keys pointing to machine-local filesystem paths; marked in `app_config.json`
@@ -614,6 +615,14 @@ mod tests {
         cfg.llm_oauth_refresh_token = "rt-secret-refresh".to_string();
         cfg.llm_oauth_client_id = "cid-secret-client".to_string();
         cfg.llm_oauth_expires_at = 1_999_999_999;
+        cfg.llm_provider_credentials.insert(
+            "openrouter".to_string(),
+            crate::config::LlmProviderCredential {
+                api_key: "sk-or-stashed-secret".to_string(),
+                model: "anthropic/claude-sonnet-5".to_string(),
+                ..Default::default()
+            },
+        );
         cfg.gpu_workers.push(crate::config::GpuWorkerConfig {
             label: Some("Colab L4".to_string()),
             remote_url: Some("https://demo.trycloudflare.com".to_string()),
@@ -732,6 +741,7 @@ mod tests {
             "sk-secret-llm",
             "rt-secret-refresh",
             "cid-secret-client",
+            "sk-or-stashed-secret",
             "secret-colab-bearer-token",
         ] {
             assert!(

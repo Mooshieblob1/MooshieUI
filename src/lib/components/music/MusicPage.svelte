@@ -23,6 +23,7 @@
   import MusicSongDialog from "./MusicSongDialog.svelte";
   import MusicCover from "./MusicCover.svelte";
   import MusicStyleReference from "./MusicStyleReference.svelte";
+  import ComfyCreditsUsage from "../generation/ComfyCreditsUsage.svelte";
   import MusicAudioStyle from "./MusicAudioStyle.svelte";
   import MusicStyleProfiles from "./MusicStyleProfiles.svelte";
   import MusicArrangement from "./MusicArrangement.svelte";
@@ -359,6 +360,7 @@
         </details>
         <label class="flex items-center justify-between gap-3 text-xs text-neutral-400"><span>{locale.t("music.candidates")}</span><select class={`${inputClass} max-w-28`} bind:value={music.candidateCount} disabled={music.busy}>{#each [1, 2, 4, 8] as count}<option value={count}>{count}</option>{/each}</select></label>
         <p class="text-xs text-neutral-500">{locale.t("music.candidates_help")}</p>
+        <ComfyCreditsUsage />
         <div class="flex items-center gap-3">
           <button type="submit" class="touch-target inline-flex min-h-12 flex-1 items-center justify-center gap-2.5 rounded-md bg-indigo-500 px-4 text-sm font-semibold text-[var(--theme-accent-foreground)] transition-colors hover:bg-indigo-400 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-400 disabled:opacity-40" disabled={(!connection.connected && !music.isComfyPartner) || !music.ready || !music.coverReady || music.busy || musicCover.busy || !!writing || preparingStyle || audioStyle?.isAnalyzing()}>
             <svg class={`h-4 w-4 ${music.busy ? 'motion-safe:animate-pulse' : ''}`} viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 17V6l10-2v11M9 10l10-2"/><ellipse cx="6" cy="17" rx="3" ry="2"/><ellipse cx="16" cy="15" rx="3" ry="2"/></svg>

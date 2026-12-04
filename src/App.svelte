@@ -3686,7 +3686,13 @@
         );
         if (typeof data.prompt_id === "string") {
           animeScene.recordClip(data.prompt_id, videoFilename);
-          if (data.prompt_id.startsWith("comfy-h3-")) void comfyCredits.refresh();
+          if (
+            data.prompt_id.startsWith("comfy-h3-") ||
+            data.prompt_id.startsWith("comfy-img-") ||
+            data.prompt_id.startsWith("comfy-music-")
+          ) {
+            void comfyCredits.refresh();
+          }
         }
 
         // Play it in the progress preview. The gallery URL is Range-served, so
@@ -3701,6 +3707,15 @@
       }),
       ipcListen("comfyui:executing", async (event: any) => {
         const data = event.payload;
+        if (
+          data?.node === null &&
+          typeof data?.prompt_id === "string" &&
+          (data.prompt_id.startsWith("comfy-h3-") ||
+            data.prompt_id.startsWith("comfy-img-") ||
+            data.prompt_id.startsWith("comfy-music-"))
+        ) {
+          void comfyCredits.refresh();
+        }
         if (music.handleEvent("executing", data)) return;
         if (model3d.handleEvent("executing", data)) return;
         console.log("Executing event:", data);

@@ -243,6 +243,32 @@ pub struct LlmProviderState {
     pub model_tier: String,
     /// Whether opt-in Danbooru online RAG lookup is enabled.
     pub online_rag_enabled: bool,
+    /// Provider ids that currently have a saved key or sign-in session (active or stashed).
+    pub configured_providers: Vec<String>,
+}
+
+fn has_saved_credentials(cfg: &AppConfig, provider_id: &str) -> bool {
+    if super::companion::is_companion(provider_id) {
+        return super::companion::connected(provider_id);
+    }
+    if cfg.llm_provider == provider_id
+        && (!cfg.llm_external_api_key.trim().is_empty()
+            || !cfg.llm_oauth_refresh_token.trim().is_empty())
+    {
+        return true;
+    }
+    if cfg
+        .llm_provider_credentials
+        .get(provider_id)
+        .is_some_and(|c| !c.api_key.trim().is_empty() || !c.oauth_refresh_token.trim().is_empty())
+    {
+        return true;
+    }
+    provider_id == "comfy"
+        && cfg
+            .comfy_api_key
+            .as_deref()
+            .is_some_and(|k| !k.trim().is_empty())
 }
 
 /// Project the provider-relevant slice of config, minus the secret.
@@ -253,6 +279,11 @@ pub fn state_of(cfg: &AppConfig) -> LlmProviderState {
                 .comfy_api_key
                 .as_deref()
                 .is_some_and(|k| !k.trim().is_empty()));
+    let configured_providers = PROVIDERS
+        .iter()
+        .filter(|p| has_saved_credentials(cfg, p.id))
+        .map(|p| p.id.to_string())
+        .collect();
     LlmProviderState {
         provider: cfg.llm_provider.clone(),
         base_url: cfg.llm_external_base_url.clone(),
@@ -270,6 +301,7 @@ pub fn state_of(cfg: &AppConfig) -> LlmProviderState {
         xai_client_id_default: super::oauth::XAI_DEFAULT_CLIENT_ID.to_string(),
         model_tier: cfg.llm_model_tier.clone(),
         online_rag_enabled: cfg.llm_online_rag_enabled,
+        configured_providers,
     }
 }
 
@@ -291,12 +323,101 @@ where
     Ok(state_of(&cfg))
 }
 
-/// Switch provider, prefilling its API root and model.
-///
-/// Changing provider discards the stored API key: a key is issued by one
-/// provider, and sending it to another would hand a third party the user's
-/// credentials. Selecting the provider already in use is a no-op, so re-opening
-/// the dropdown never costs the user their key.
+fn snapshot_active_provider(cfg: &AppConfig) -> crate::config::LlmProviderCredential {
+    crate::config::LlmProviderCredential {
+        api_key: cfg.llm_external_api_key.clone(),
+        oauth_refresh_token: cfg.llm_oauth_refresh_token.clone(),
+        oauth_client_id: cfg.llm_oauth_client_id.clone(),
+        oauth_expires_at: cfg.llm_oauth_expires_at,
+        base_url: cfg.llm_external_base_url.clone(),
+        model: cfg.llm_external_model.clone(),
+        fallback_models: cfg.llm_fallback_models.clone(),
+        openrouter_preset: cfg.llm_openrouter_preset.clone(),
+    }
+}
+
+fn has_meaningful_stash(cred: &crate::config::LlmProviderCredential) -> bool {
+    !cred.api_key.trim().is_empty()
+        || !cred.oauth_refresh_token.trim().is_empty()
+        || !cred.oauth_client_id.trim().is_empty()
+        || cred.oauth_expires_at != 0
+        || !cred.base_url.trim().is_empty()
+        || !cred.model.trim().is_empty()
+        || !cred.fallback_models.is_empty()
+        || !cred.openrouter_preset.trim().is_empty()
+}
+
+fn stash_active_provider(cfg: &mut AppConfig) {
+    let id = cfg.llm_provider.trim();
+    if id.is_empty() {
+        return;
+    }
+    let snap = snapshot_active_provider(cfg);
+    if has_meaningful_stash(&snap) || cfg.llm_provider_credentials.contains_key(id) {
+        cfg.llm_provider_credentials.insert(id.to_string(), snap);
+    }
+}
+
+fn sync_active_provider_stash(cfg: &mut AppConfig) {
+    stash_active_provider(cfg);
+}
+
+fn apply_default_provider_models(cfg: &mut AppConfig, provider_id: &str, known: &LlmProvider) {
+    if provider_id == "openrouter" {
+        let free = super::presets::builtin_manifest().openrouter.free;
+        cfg.llm_external_model = free.primary_model.clone();
+        cfg.llm_fallback_models = fallback_list(&free.primary_model, &free.fallback_models);
+        cfg.llm_openrouter_preset = "free".to_string();
+    } else if provider_id == "comfy" {
+        cfg.llm_external_model = known.default_model.to_string();
+        let defaults: Vec<String> = super::comfy::COMFY_DEFAULT_FALLBACKS
+            .iter()
+            .map(|s| (*s).to_string())
+            .collect();
+        cfg.llm_fallback_models = fallback_list(known.default_model, &defaults);
+        cfg.llm_openrouter_preset.clear();
+    } else {
+        cfg.llm_external_model = known.default_model.to_string();
+        cfg.llm_fallback_models.clear();
+        cfg.llm_openrouter_preset.clear();
+    }
+}
+
+fn restore_provider_or_defaults(cfg: &mut AppConfig, provider_id: &str, known: &LlmProvider) {
+    cfg.llm_external_api_key.clear();
+    clear_oauth_session(cfg);
+    if let Some(stashed) = cfg.llm_provider_credentials.get(provider_id).cloned() {
+        if super::companion::is_companion(provider_id) {
+            cfg.llm_external_base_url.clear();
+            cfg.llm_external_model = stashed.model;
+            cfg.llm_fallback_models.clear();
+            cfg.llm_openrouter_preset.clear();
+            return;
+        }
+        cfg.llm_external_api_key = stashed.api_key;
+        cfg.llm_oauth_refresh_token = stashed.oauth_refresh_token;
+        cfg.llm_oauth_client_id = stashed.oauth_client_id;
+        cfg.llm_oauth_expires_at = stashed.oauth_expires_at;
+        cfg.llm_external_base_url = if known.base_url.is_empty() {
+            stashed.base_url
+        } else {
+            known.base_url.to_string()
+        };
+        if !stashed.model.trim().is_empty() {
+            cfg.llm_external_model = stashed.model;
+            cfg.llm_fallback_models = stashed.fallback_models;
+            cfg.llm_openrouter_preset = stashed.openrouter_preset;
+        } else {
+            apply_default_provider_models(cfg, provider_id, known);
+        }
+    } else {
+        cfg.llm_external_base_url = known.base_url.to_string();
+        apply_default_provider_models(cfg, provider_id, known);
+    }
+}
+
+/// Switch provider, stashing the previous provider's key/session and restoring
+/// any saved credentials for the target provider so sign-ins survive switches.
 pub async fn select(
     config: &RwLock<AppConfig>,
     provider_id: &str,
@@ -305,29 +426,9 @@ pub async fn select(
         .ok_or_else(|| AppError::LlmError(format!("Unknown LLM provider: {provider_id}")))?;
     mutate(config, |cfg| {
         if cfg.llm_provider != provider_id {
+            stash_active_provider(cfg);
             cfg.llm_provider = provider_id.to_string();
-            cfg.llm_external_api_key = String::new();
-            clear_oauth_session(cfg);
-            cfg.llm_external_base_url = known.base_url.to_string();
-            if provider_id == "openrouter" {
-                let free = super::presets::builtin_manifest().openrouter.free;
-                cfg.llm_external_model = free.primary_model.clone();
-                cfg.llm_fallback_models = fallback_list(&free.primary_model, &free.fallback_models);
-                cfg.llm_openrouter_preset = "free".to_string();
-            } else if provider_id == "comfy" {
-                cfg.llm_external_model = known.default_model.to_string();
-                let defaults: Vec<String> = super::comfy::COMFY_DEFAULT_FALLBACKS
-                    .iter()
-                    .map(|s| (*s).to_string())
-                    .collect();
-                cfg.llm_fallback_models = fallback_list(known.default_model, &defaults);
-                cfg.llm_openrouter_preset.clear();
-            } else {
-                cfg.llm_external_model = known.default_model.to_string();
-                // Model names belong to the provider that serves them.
-                cfg.llm_fallback_models.clear();
-                cfg.llm_openrouter_preset.clear();
-            }
+            restore_provider_or_defaults(cfg, provider_id, known);
         }
     })
     .await
@@ -377,6 +478,7 @@ pub async fn store_key(
         // turns it on. Clearing the key turns it back off rather than leaving the
         // assistant pointed at a provider it can no longer authenticate to.
         cfg.llm_external_enabled = !cfg.llm_external_api_key.is_empty();
+        sync_active_provider_stash(cfg);
     })
     .await
 }
@@ -389,6 +491,8 @@ pub async fn connect_companion(
 ) -> Result<LlmProviderState, AppError> {
     let initial_provider = state.config.read().await.llm_provider.clone();
     super::companion::connect(state, provider_id).await?;
+    let known = provider(provider_id)
+        .ok_or_else(|| AppError::LlmError(format!("Unknown LLM provider: {provider_id}")))?;
     let mut cfg = state.config.write().await;
     if cfg.llm_provider != initial_provider && cfg.llm_provider != provider_id {
         return Err(AppError::LlmError(
@@ -397,16 +501,16 @@ pub async fn connect_companion(
         ));
     }
     if cfg.llm_provider != provider_id {
+        stash_active_provider(&mut cfg);
         cfg.llm_provider = provider_id.to_string();
-        cfg.llm_external_model.clear();
-        cfg.llm_fallback_models.clear();
-        cfg.llm_openrouter_preset.clear();
+        restore_provider_or_defaults(&mut cfg, provider_id, known);
     }
     cfg.llm_external_api_key.clear();
     cfg.llm_external_base_url.clear();
     clear_oauth_session(&mut cfg);
     cfg.llm_external_enabled = true;
     cfg.prompt_assistant_setup_done = true;
+    sync_active_provider_stash(&mut cfg);
     crate::config::save_config(&cfg).map_err(AppError::Other)?;
     Ok(state_of(&cfg))
 }
@@ -421,18 +525,10 @@ pub async fn store_oauth_key(
         .ok_or_else(|| AppError::LlmError(format!("Unknown LLM provider: {provider_id}")))?;
     mutate(config, move |cfg| {
         if cfg.llm_provider != provider_id {
-            if provider_id == "openrouter" {
-                let free = super::presets::builtin_manifest().openrouter.free;
-                cfg.llm_external_model = free.primary_model.clone();
-                cfg.llm_fallback_models = fallback_list(&free.primary_model, &free.fallback_models);
-                cfg.llm_openrouter_preset = "free".to_string();
-            } else {
-                cfg.llm_external_model = known.default_model.to_string();
-                cfg.llm_fallback_models.clear();
-                cfg.llm_openrouter_preset.clear();
-            }
+            stash_active_provider(cfg);
+            cfg.llm_provider = provider_id.to_string();
+            restore_provider_or_defaults(cfg, provider_id, known);
         }
-        cfg.llm_provider = provider_id.to_string();
         cfg.llm_external_base_url = known.base_url.to_string();
         cfg.llm_external_api_key = key;
         // OpenRouter's flow hands back a durable key rather than a token pair,
@@ -441,6 +537,7 @@ pub async fn store_oauth_key(
         clear_oauth_session(cfg);
         cfg.llm_external_enabled = true;
         cfg.prompt_assistant_setup_done = true;
+        sync_active_provider_stash(cfg);
     })
     .await
 }
@@ -461,11 +558,10 @@ pub async fn store_oauth_session(
         .ok_or_else(|| AppError::LlmError(format!("Unknown LLM provider: {provider_id}")))?;
     mutate(config, move |cfg| {
         if cfg.llm_provider != provider_id {
-            cfg.llm_external_model = known.default_model.to_string();
-            cfg.llm_fallback_models.clear();
-            cfg.llm_openrouter_preset.clear();
+            stash_active_provider(cfg);
+            cfg.llm_provider = provider_id.to_string();
+            restore_provider_or_defaults(cfg, provider_id, known);
         }
-        cfg.llm_provider = provider_id.to_string();
         cfg.llm_external_base_url = known.base_url.to_string();
         cfg.llm_external_api_key = session.access_token;
         cfg.llm_oauth_refresh_token = session.refresh_token;
@@ -473,6 +569,7 @@ pub async fn store_oauth_session(
         cfg.llm_oauth_expires_at = session.expires_at;
         cfg.llm_external_enabled = true;
         cfg.prompt_assistant_setup_done = true;
+        sync_active_provider_stash(cfg);
     })
     .await
 }
@@ -582,6 +679,7 @@ where
     cfg.llm_external_api_key = refreshed.access_token;
     cfg.llm_oauth_refresh_token = refreshed.refresh_token;
     cfg.llm_oauth_expires_at = refreshed.expires_at;
+    sync_active_provider_stash(&mut cfg);
     if let Err(e) = crate::config::save_config(&cfg) {
         log::warn!("Could not persist the refreshed {provider_id} token: {e}");
     }
@@ -680,6 +778,7 @@ pub async fn set_model(
         if cfg.llm_provider == "openrouter" {
             cfg.llm_openrouter_preset = "custom".to_string();
         }
+        sync_active_provider_stash(cfg);
     })
     .await
 }
@@ -699,6 +798,7 @@ pub async fn set_fallback_models(
         if cfg.llm_provider == "openrouter" {
             cfg.llm_openrouter_preset = "custom".to_string();
         }
+        sync_active_provider_stash(cfg);
     })
     .await
 }
@@ -736,6 +836,7 @@ async fn apply_openrouter_preset_from_manifest(
     cfg.llm_openrouter_preset = id.to_string();
     cfg.llm_external_enabled = true;
     cfg.prompt_assistant_setup_done = true;
+    sync_active_provider_stash(&mut cfg);
     crate::config::save_config(&cfg).map_err(AppError::Other)?;
     Ok(state_of(&cfg))
 }
@@ -778,6 +879,7 @@ pub async fn set_base_url(
         )));
     }
     apply_base_url(&mut cfg, base_url);
+    sync_active_provider_stash(&mut cfg);
     crate::config::save_config(&cfg).map_err(AppError::Other)?;
     Ok(state_of(&cfg))
 }
@@ -1167,5 +1269,91 @@ mod base_url_tests {
         let cleared = store_key(&config, "").await.unwrap();
         assert!(!cleared.api_key_configured);
         assert_eq!(config.read().await.comfy_api_key, None);
+    }
+
+    #[tokio::test]
+    async fn switching_providers_preserves_each_providers_credentials_without_cross_leaks() {
+        let config = RwLock::new(AppConfig::default());
+
+        store_oauth_session(
+            &config,
+            "xai-oauth",
+            crate::prompt_assistant::oauth::OauthSession {
+                access_token: "xai-access-1".into(),
+                refresh_token: "xai-refresh-1".into(),
+                client_id: "xai-cid-1".into(),
+                expires_at: 2_000_000_000,
+            },
+        )
+        .await
+        .unwrap();
+        set_model(&config, "grok-4.20").await.unwrap();
+
+        let comfy = select(&config, "comfy").await.unwrap();
+        assert_eq!(comfy.provider, "comfy");
+        assert!(
+            !comfy.api_key_configured,
+            "switching must not leak xAI tokens into comfy"
+        );
+        assert!(comfy
+            .configured_providers
+            .contains(&"xai-oauth".to_string()));
+        store_key(&config, "comfyui-test-key").await.unwrap();
+
+        let or = store_oauth_key(&config, "openrouter", "sk-or-test".into())
+            .await
+            .unwrap();
+        assert_eq!(or.provider, "openrouter");
+        assert!(or.configured_providers.contains(&"xai-oauth".to_string()));
+        assert!(or.configured_providers.contains(&"comfy".to_string()));
+        assert!(or.configured_providers.contains(&"openrouter".to_string()));
+
+        let restored_xai = select(&config, "xai-oauth").await.unwrap();
+        assert!(restored_xai.api_key_configured);
+        assert_eq!(restored_xai.model, "grok-4.20");
+        {
+            let cfg = config.read().await;
+            assert_eq!(cfg.llm_external_api_key, "xai-access-1");
+            assert_eq!(cfg.llm_oauth_refresh_token, "xai-refresh-1");
+            assert_eq!(cfg.llm_oauth_client_id, "xai-cid-1");
+            assert_eq!(cfg.llm_oauth_expires_at, 2_000_000_000);
+        }
+
+        // Clearing the active provider's key must also clear its stash so it cannot resurrect.
+        let cleared_xai = store_key(&config, "").await.unwrap();
+        assert!(!cleared_xai.api_key_configured);
+        assert!(!cleared_xai
+            .configured_providers
+            .contains(&"xai-oauth".to_string()));
+        select(&config, "openrouter").await.unwrap();
+        let after_roundtrip = select(&config, "xai-oauth").await.unwrap();
+        assert!(!after_roundtrip.api_key_configured);
+    }
+
+    #[tokio::test]
+    async fn refresh_updates_stashed_session_across_switches() {
+        let config = RwLock::new(AppConfig {
+            llm_provider: "nous".into(),
+            llm_external_api_key: "old-nous".into(),
+            llm_oauth_refresh_token: "nous-rt-1".into(),
+            llm_oauth_client_id: "nous-cid".into(),
+            llm_oauth_expires_at: chrono::Utc::now().timestamp() + 10,
+            ..Default::default()
+        });
+        ensure_fresh_token_with(&config, |_, _, _| async {
+            Some(Ok(crate::prompt_assistant::oauth::OauthSession {
+                access_token: "new-nous".into(),
+                refresh_token: "nous-rt-2".into(),
+                client_id: "nous-cid".into(),
+                expires_at: chrono::Utc::now().timestamp() + 3600,
+            }))
+        })
+        .await;
+
+        select(&config, "openai").await.unwrap();
+        select(&config, "nous").await.unwrap();
+        let cfg = config.read().await;
+        assert_eq!(cfg.llm_external_api_key, "new-nous");
+        assert_eq!(cfg.llm_oauth_refresh_token, "nous-rt-2");
     }
 }

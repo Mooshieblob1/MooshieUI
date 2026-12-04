@@ -1318,6 +1318,7 @@ export interface LlmProviderState {
   xai_client_id_default: string;
   model_tier?: string;
   online_rag_enabled?: boolean;
+  configured_providers?: string[];
 }
 
 /** The one-time code the xAI device sign-in wants typed on xAI's page. */

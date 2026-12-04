@@ -370,7 +370,7 @@ pub async fn submit(
         .await
         .ok_or_else(|| {
             AppError::Other(
-                "No Comfy Credits API key configured. Add your ck_... key in Settings > Cloud Providers."
+                "No Comfy Credits API key configured. Add your Comfy API key in Settings > Cloud voice and video."
                     .into(),
             )
         })?;

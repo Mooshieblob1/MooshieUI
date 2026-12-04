@@ -26,6 +26,7 @@ import {
   lookupPromptRag,
 } from "../utils/api.js";
 import { ipcListen } from "../utils/ipc.js";
+import { comfyCredits } from "./comfyCredits.svelte.js";
 import { enhancerSessions } from "./enhancerSessions.svelte.js";
 import { CHAT_CLAUSE, splitReply } from "../utils/enhanceChat.js";
 import {
@@ -243,6 +244,9 @@ class PromptAssistantStore {
   provider = $state<LlmProviderState | null>(null);
   /** Model ids from the provider's `/models` endpoint, empty until fetched. */
   externalModels = $state<string[]>([]);
+  externalModelsLoading = $state(false);
+  externalModelsLoaded = $state(false);
+  externalModelsError = $state<string | null>(null);
   /** A provider mutation or model listing is in flight. */
   providerBusy = $state(false);
   oauthBusy = $state(false);
@@ -509,9 +513,11 @@ class PromptAssistantStore {
     cb?.();
   }
 
-  /** Switching providers clears the stored key server-side; drop the stale list. */
+  /** Switching providers stashes the old credentials server-side; drop the stale model list. */
   async selectProvider(id: string): Promise<void> {
     this.externalModels = [];
+    this.externalModelsLoaded = false;
+    this.externalModelsError = null;
     this.openrouterStatus = null;
     this.openrouterStatusError = null;
     await this.mutateProvider(() => setLlmProvider(id));
@@ -519,6 +525,9 @@ class PromptAssistantStore {
 
   /** An empty key clears it and disables the external path. */
   async saveApiKey(apiKey: string): Promise<void> {
+    this.externalModels = [];
+    this.externalModelsLoaded = false;
+    this.externalModelsError = null;
     await this.mutateProvider(() => setLlmApiKey(apiKey));
     if (!apiKey.trim()) {
       this.openrouterStatus = null;
@@ -538,6 +547,8 @@ class PromptAssistantStore {
 
   async saveBaseUrl(baseUrl: string): Promise<void> {
     this.externalModels = [];
+    this.externalModelsLoaded = false;
+    this.externalModelsError = null;
     await this.mutateProvider(() => setLlmBaseUrl(baseUrl));
   }
 
@@ -597,6 +608,9 @@ class PromptAssistantStore {
       this.deviceCode = event.payload as LlmDeviceCode;
     });
     this.oauthBusy = true;
+    this.externalModels = [];
+    this.externalModelsLoaded = false;
+    this.externalModelsError = null;
     try {
       await this.mutateProvider(() => connectLlmOauth(id));
       await this.refreshStatus();
@@ -621,17 +635,25 @@ class PromptAssistantStore {
     await this.mutateProvider(() => setLlmXaiClient(clientId, scope));
   }
 
-  /** Turns the model field into a picker. Silent on failure — many self-hosted
-   *  endpoints implement chat completions without `/models`. */
-  async refreshExternalModels(): Promise<void> {
-    this.providerBusy = true;
+  /** Fetch the active provider's available models and surface errors unless quiet. */
+  async refreshExternalModels(options?: { quiet?: boolean }): Promise<string[]> {
+    this.externalModelsLoading = true;
+    this.externalModelsError = null;
     try {
-      this.externalModels = [...(await listExternalLlmModels())];
+      const next = [...(await listExternalLlmModels())];
+      this.externalModels = next;
+      this.externalModelsLoaded = true;
+      return next;
     } catch (e) {
       console.warn("[promptAssistant] model listing failed", e);
       this.externalModels = [];
+      this.externalModelsLoaded = true;
+      if (!options?.quiet) {
+        this.externalModelsError = e instanceof Error ? e.message : String(e);
+      }
+      return [];
     } finally {
-      this.providerBusy = false;
+      this.externalModelsLoading = false;
     }
   }
 
@@ -644,6 +666,9 @@ class PromptAssistantStore {
     } finally {
       unlisten();
       this.stage = null;
+      if (this.provider?.enabled && this.provider?.provider === "comfy") {
+        void comfyCredits.refresh();
+      }
     }
   }
 
