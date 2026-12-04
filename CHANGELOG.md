@@ -1,5 +1,25 @@
 # Changelog
 
+## What's New in v2.4.23
+
+### Model Picker & Comfy Credits UI
+- **Tabbed Model Picker**: replaced the checkpoint dropdown with a full **Model** picker modal organized into **All**, **Local**, **Download**, **Comfy**, and **NovelAI** tabs with live counts, multi-token search, **Local** folder chips (**All folders**), a **Pinned** / **Recent** strip, badges (**Split**, **Edit**, **Beta**), and keyboard navigation.
+- **Always-visible Comfy Credits bar**: added a live **Comfy Credits** balance bar with **Refresh Comfy Credits balance** and **Top up** actions alongside the Generate button (and on the Music page) whenever any Comfy Credits image, video, music, or Prompt Assistant service is active, auto-refreshing after each Comfy request.
+
+### Prompt Assistant & Provider Credentials
+- **Persistent provider logins and API keys**: switching between Prompt Assistant providers now keeps each provider's saved API key, OAuth sign-in session (including refresh-token updates), custom base URL, and model/fallback list intact instead of clearing them on switch, with a connected indicator in the provider dropdown.
+- **Searchable external model combobox**: replaced the broken external LLM model `<datalist>` with a searchable combobox so clicking **Load models** or **Show available models** always displays the full model list even when a model ID is already filled in, with loading status, result counts, and empty/error feedback.
+
+### Fixes & Security
+- **MiniMax H3 Video & Image payloads**: fixed MiniMax H3 Video under **Comfy Cloud (Partner Nodes)** sending the required `content` array (prompt text plus typed first-frame, last-frame, and reference-image entries), fixed MiniMax H3 Image parameters (`MiniMax-H3-Image`, uppercase `2K`/`4K`, `auto` aspect ratio), and improved missing-key messaging for Partner music.
+- **Windows `env:` Comfy key lookup & UI polish**: added a Windows Registry (`HKCU` / `HKLM`) environment variable fallback when `env:NAME` is not yet visible to the running process, updated Comfy API key placeholders to `comfyui-...`, and added a manual refresh button plus automatic mount-time balance refresh in **Settings > Cloud voice and video**.
+- **Broken local ComfyUI setup recovery**: when local ComfyUI's folder (`comfyui/main.py`) is missing or deleted, MooshieUI now clears stale `.setup_complete` markers automatically and reopens the Setup Wizard cleanly.
+- **Anima model detection & startup retry**: expanded Anima GGUF and safetensors architecture detection (`anima`, `model.` prefix fallback, `llm_adapter.`) and retried metadata detection once ComfyUI connects so Anima `@artist` autocomplete works without manual architecture overrides.
+- **Live preview flush & LoRA trigger order**: starting a new generation now clears the previous finished image immediately into the generating spinner until live preview frames arrive (while preserving the last output on cancel/error), and LoRA trigger words are now prepended at the start of the prompt in left-to-right order instead of appended at the end.
+- **Dependency security update**: updated frontend packages including `dompurify` `3.5.0` (`GHSA-hrxw-jjj6-2g2j`).
+
+---
+
 ## What's New in v2.4.22
 
 ### Comfy Credits Partner Nodes (Image, Video & Music)
