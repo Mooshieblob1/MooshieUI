@@ -2692,44 +2692,68 @@ fn recommended_vram_mode(vram_mb: u64) -> &'static str {
 
 // ─── Tauri commands ─────────────────────────────────────────────────────────
 
+/// Evaluate whether first-run setup is genuinely complete.
+///
+/// Remote mode trusts `.setup_complete` (or `cfg.setup_complete`) when a
+/// server URL is set. Local mode requires a runnable `comfyui/main.py` at
+/// `cfg.comfyui_path` or `<dir>/comfyui`: if the user deleted/broke their
+/// `comfyui` folder while `.setup_complete` remained on disk, remove the stale
+/// marker so the Setup Wizard opens cleanly instead of leaving the app stuck.
+fn resolve_setup_complete(dir: &Path, cfg: &config::AppConfig) -> bool {
+    let marker = dir.join(".setup_complete");
+    let is_remote =
+        matches!(cfg.server_mode, config::ServerMode::Remote) && !cfg.server_url.trim().is_empty();
+    if is_remote {
+        if marker.exists() {
+            return true;
+        }
+        if cfg.setup_complete {
+            let _ = std::fs::create_dir_all(dir);
+            let _ = std::fs::write(&marker, "");
+            log::info!(
+                "Recovered setup state for remote ComfyUI at {}",
+                cfg.server_url
+            );
+            return true;
+        }
+        return false;
+    }
+
+    let configured_main = !cfg.comfyui_path.trim().is_empty()
+        && Path::new(&cfg.comfyui_path).join("main.py").exists();
+    let default_main = dir.join("comfyui").join("main.py").exists();
+    if configured_main || default_main {
+        if !marker.exists() {
+            let _ = std::fs::create_dir_all(dir);
+            let _ = std::fs::write(&marker, "");
+            log::info!(
+                "Recovered setup state: ComfyUI found at {}",
+                if configured_main {
+                    cfg.comfyui_path.as_str()
+                } else {
+                    "default data directory"
+                }
+            );
+        }
+        return true;
+    }
+
+    if marker.exists() {
+        log::warn!(
+            "Setup marker found at {} but ComfyUI main.py is missing; reopening setup",
+            marker.display()
+        );
+        let _ = std::fs::remove_file(&marker);
+    }
+
+    false
+}
+
 #[tauri::command]
 pub async fn check_setup(app: AppHandle) -> Result<bool, AppError> {
     let dir = data_dir(&app)?;
-
-    // Fast path: setup marker exists
-    if dir.join(".setup_complete").exists() {
-        return Ok(true);
-    }
-
-    // Fallback: if the persisted config points to a valid ComfyUI installation,
-    // treat setup as complete. This handles the case where the data directory
-    // was moved or the marker file was lost.
     let cfg = config::load_persisted_config();
-    if cfg.setup_complete
-        && matches!(cfg.server_mode, config::ServerMode::Remote)
-        && !cfg.server_url.trim().is_empty()
-    {
-        let _ = std::fs::create_dir_all(&dir);
-        let _ = std::fs::write(dir.join(".setup_complete"), "");
-        log::info!(
-            "Recovered setup state for remote ComfyUI at {}",
-            cfg.server_url
-        );
-        return Ok(true);
-    }
-    let comfy_main = Path::new(&cfg.comfyui_path).join("main.py");
-    if comfy_main.exists() {
-        // Recreate the marker file so future checks are fast
-        let _ = std::fs::create_dir_all(&dir);
-        let _ = std::fs::write(dir.join(".setup_complete"), "");
-        log::info!(
-            "Recovered setup state: ComfyUI found at {}",
-            cfg.comfyui_path
-        );
-        return Ok(true);
-    }
-
-    Ok(false)
+    Ok(resolve_setup_complete(&dir, &cfg))
 }
 
 #[tauri::command]
@@ -3855,10 +3879,10 @@ mod tests {
         find_file_named, format_bytes, free_space_on, is_disk_full, is_network_failure,
         is_uv_lock_timeout, is_uv_program, parse_uv_size, parse_uv_version,
         parse_vram_from_drm_root, place_uv_binaries, pytorch_download_percent,
-        remove_dir_contents_except, uv_asset_name, uv_download, uv_download_announcement,
-        uv_setup_env_defaults, uv_written_bytes, venv_certifi_version, venv_python_version,
-        OutputFlags, ResumeCheck, UvDownloadWatch, CERTIFI_MIN, CERTIFI_REQUIREMENT, UV_ASSETS,
-        UV_VERSION,
+        remove_dir_contents_except, resolve_setup_complete, uv_asset_name, uv_download,
+        uv_download_announcement, uv_setup_env_defaults, uv_written_bytes, venv_certifi_version,
+        venv_python_version, OutputFlags, ResumeCheck, UvDownloadWatch, CERTIFI_MIN,
+        CERTIFI_REQUIREMENT, UV_ASSETS, UV_VERSION,
     };
     use std::fs;
 
@@ -4382,6 +4406,52 @@ mod tests {
         fs::create_dir_all(&root).unwrap();
         fs::write(root.join("pyvenv.cfg"), "home = /usr/bin\n").unwrap();
         assert_eq!(venv_python_version(&root), None);
+        fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn resolve_setup_complete_clears_stale_marker_when_local_comfyui_missing() {
+        let root = unique_temp_dir("setup-stale-marker");
+        let marker = root.join(".setup_complete");
+        fs::write(&marker, "1").unwrap();
+
+        let cfg = crate::config::AppConfig {
+            server_mode: crate::config::ServerMode::AutoLaunch,
+            setup_complete: true,
+            comfyui_path: root.join("missing_comfyui").to_string_lossy().to_string(),
+            ..Default::default()
+        };
+
+        assert!(!resolve_setup_complete(&root, &cfg));
+        assert!(!marker.exists());
+        fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn resolve_setup_complete_accepts_existing_local_comfyui_and_recovers_marker() {
+        let root = unique_temp_dir("setup-local-present");
+        let comfy = root.join("comfyui");
+        fs::create_dir_all(&comfy).unwrap();
+        fs::write(comfy.join("main.py"), "# entry\n").unwrap();
+
+        let cfg = crate::config::AppConfig::default();
+        assert!(resolve_setup_complete(&root, &cfg));
+        assert!(root.join(".setup_complete").exists());
+        fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn resolve_setup_complete_trusts_remote_mode_without_local_comfyui() {
+        let root = unique_temp_dir("setup-remote-mode");
+        let cfg = crate::config::AppConfig {
+            server_mode: crate::config::ServerMode::Remote,
+            server_url: "http://192.168.1.50:8188".into(),
+            setup_complete: true,
+            ..Default::default()
+        };
+
+        assert!(resolve_setup_complete(&root, &cfg));
+        assert!(root.join(".setup_complete").exists());
         fs::remove_dir_all(&root).ok();
     }
 }

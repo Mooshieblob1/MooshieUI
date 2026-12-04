@@ -5437,7 +5437,7 @@ class GenerationStore {
     }
     for (const [name, lora] of after) {
       if (before.has(name)) continue;
-      for (const word of lora.insertedWords ?? []) prompt = insertTrigger(prompt, word);
+      for (const word of [...(lora.insertedWords ?? [])].reverse()) prompt = insertTrigger(prompt, word);
       const trigger = loraTriggers.get(name);
       if (trigger) prompt = insertTrigger(prompt, trigger);
     }

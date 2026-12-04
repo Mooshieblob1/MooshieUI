@@ -69,13 +69,13 @@ export function hasTrigger(text: string, trigger: string): boolean {
   return findTrigger(text, trigger) !== null;
 }
 
-/** Append the trigger as its own piece, unless it is already in the prompt. */
+/** Prepend the trigger as its own piece, unless it is already in the prompt. */
 export function insertTrigger(text: string, trigger: string): string {
   const unit = normalizeTrigger(trigger);
   if (!unit || hasTrigger(text, unit)) return text;
-  const base = text.replace(/\s+$/, "");
+  const base = text.replace(/^\s+/, "");
   if (!base) return unit;
-  return base.endsWith(",") ? `${base} ${unit}` : `${base}, ${unit}`;
+  return base.startsWith(",") ? `${unit}${base}` : `${unit}, ${base}`;
 }
 
 /**
