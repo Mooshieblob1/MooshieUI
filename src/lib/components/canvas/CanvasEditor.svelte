@@ -67,9 +67,9 @@
 
           <div class="p-3">
             <div class="aspect-video rounded-lg border border-neutral-800 bg-neutral-900 flex items-center justify-center overflow-hidden">
-              {#if progress.displayImage}
+              {#if progress.previewImage}
                 <img
-                  src={progress.displayImage}
+                  src={progress.previewImage}
                   alt={locale.t("canvas.inpaint_preview_alt")}
                   class="w-full h-full object-contain"
                 />

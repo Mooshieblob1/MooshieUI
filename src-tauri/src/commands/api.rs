@@ -7505,6 +7505,7 @@ fn gguf_arch_to_app_arch(gguf_arch: &str) -> Option<&'static str> {
         "aura" | "auraflow" => Some("auraflow"),
         "wan" | "wan21" | "wan2.1" => Some("wan2.1"),
         "cosmos" => Some("cosmos_predict2"),
+        "anima" => Some("anima"),
         "qwen_image" | "qwenimage" | "qwen-image" => Some("qwen_image"),
         "pixart" => Some("pixart"),
         "hunyuan_dit" | "hunyuandit" => Some("hunyuandit"),
@@ -7648,6 +7649,10 @@ fn dominant_tensor_key_prefix(names: &[&str]) -> &'static str {
     // A few stray matches are noise; a real container prefix covers most of the file.
     if best_count > 5 {
         best
+    } else if names.iter().filter(|k| k.starts_with("model.")).count() > 5 {
+        // Mirror ComfyUI's `unet_prefix_from_state_dict` fallback without
+        // letting `"model."` shadow `model.diffusion_model.` / `model.model.`.
+        "model."
     } else {
         ""
     }
@@ -7751,8 +7756,17 @@ fn infer_architecture_from_key_names(names: &[&str]) -> Option<String> {
 
     // Anima: a Cosmos-Predict2 backbone plus a Qwen3 LLM adapter. Checked before
     // plain Cosmos because it shares that backbone — the adapter is what makes
-    // it Anima, and what makes it require the Qwen3-0.6B text encoder.
-    if starts_with("llm_adapter.") && contains("blocks.0.mlp.layer1.") {
+    // it Anima, and what makes it require the Qwen3-0.6B text encoder. Check
+    // both stripped (`bare`) and raw (`names`) keys with substring matching for
+    // `.llm_adapter.` so nested wrappers (`model.diffusion_model.net.*`) and
+    // mixed-prefix repacks are caught reliably.
+    let has_anima_adapter = bare
+        .iter()
+        .any(|k| k.starts_with("llm_adapter.") || k.contains(".llm_adapter."))
+        || names
+            .iter()
+            .any(|k| k.starts_with("llm_adapter.") || k.contains(".llm_adapter."));
+    if has_anima_adapter && contains("blocks.0.mlp.layer1.") {
         return Some("anima".to_string());
     }
     if starts_with("blocks.0.mlp.layer1.") {
@@ -12548,6 +12562,48 @@ first_stage_model.encoder.norm_out.weight
                 "{prefix}"
             );
         }
+    }
+
+    #[test]
+    fn anima_variants_with_model_nested_or_mixed_prefixes_are_detected() {
+        let model_prefixed: Vec<String> = (0..8)
+            .flat_map(|i| {
+                [
+                    format!("model.blocks.{i}.mlp.layer1.weight"),
+                    format!("model.llm_adapter.blocks.{i}.cross_attn.k_proj.weight"),
+                ]
+            })
+            .collect();
+        let nested_prefixed: Vec<String> = (0..8)
+            .flat_map(|i| {
+                [
+                    format!("model.diffusion_model.net.blocks.{i}.mlp.layer1.weight"),
+                    format!(
+                        "model.diffusion_model.net.llm_adapter.blocks.{i}.cross_attn.k_proj.weight"
+                    ),
+                ]
+            })
+            .collect();
+        let mixed_prefixed: Vec<String> = (0..8)
+            .map(|i| format!("net.blocks.{i}.mlp.layer1.weight"))
+            .chain(std::iter::once(
+                "llm_adapter.blocks.0.cross_attn.k_proj.weight".to_string(),
+            ))
+            .collect();
+
+        for (label, keys) in [
+            ("model.", &model_prefixed),
+            ("model.diffusion_model.net.", &nested_prefixed),
+            ("mixed net + root llm_adapter", &mixed_prefixed),
+        ] {
+            let refs: Vec<&str> = keys.iter().map(String::as_str).collect();
+            assert_eq!(
+                infer_architecture_from_key_names(&refs).as_deref(),
+                Some("anima"),
+                "{label}"
+            );
+        }
+        assert_eq!(gguf_arch_to_app_arch("anima"), Some("anima"));
     }
 
     /// Stability's own `sd3.5_large.safetensors`: the MMDiT under

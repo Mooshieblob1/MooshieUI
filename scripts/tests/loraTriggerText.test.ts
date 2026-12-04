@@ -7,19 +7,20 @@ import {
   removeTrigger,
 } from "../../src/lib/utils/loraTriggerText.ts";
 
-test("insert appends once, as its own piece", () => {
+test("insert prepends once, as its own piece", () => {
   assert.equal(insertTrigger("", "@yue"), "@yue");
-  assert.equal(insertTrigger("1girl, smile", "@yue"), "1girl, smile, @yue");
-  assert.equal(insertTrigger("1girl, smile, ", "@yue"), "1girl, smile, @yue");
+  assert.equal(insertTrigger("1girl, smile", "@yue"), "@yue, 1girl, smile");
+  assert.equal(insertTrigger(", 1girl, smile", "@yue"), "@yue, 1girl, smile");
+  assert.equal(insertTrigger("   1girl, smile", "@yue"), "@yue, 1girl, smile");
   assert.equal(insertTrigger("1girl, @yue, smile", "@yue"), "1girl, @yue, smile");
-  assert.equal(insertTrigger("1girl\n", "glowing eyes"), "1girl, glowing eyes");
+  assert.equal(insertTrigger("\n1girl", "glowing eyes"), "glowing eyes, 1girl");
 });
 
 test("a trigger with commas is one unit", () => {
   const trigger = "yae miko,  pink hair";
   assert.equal(normalizeTrigger(trigger), "yae miko, pink hair");
   const added = insertTrigger("1girl", trigger);
-  assert.equal(added, "1girl, yae miko, pink hair");
+  assert.equal(added, "yae miko, pink hair, 1girl");
   assert.equal(insertTrigger(added, trigger), added);
   assert.equal(removeTrigger(added, trigger), "1girl");
   assert.equal(removeTrigger("yae miko, pink hair, 1girl", trigger), "1girl");
@@ -45,7 +46,7 @@ test("remove keeps the rest of the prompt as written", () => {
 test("insert then remove round-trips", () => {
   for (const prompt of ["", "1girl", "1girl, smile", "masterpiece,\n1girl, smile"]) {
     for (const trigger of ["@yue", "glowing eyes", "a, b, c"]) {
-      assert.equal(removeTrigger(insertTrigger(prompt, trigger), trigger), prompt.replace(/\s+$/, ""));
+      assert.equal(removeTrigger(insertTrigger(prompt, trigger), trigger), prompt.replace(/^\s+/, ""));
     }
   }
 });

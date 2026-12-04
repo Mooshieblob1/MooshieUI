@@ -519,8 +519,12 @@
     // Physical folder when detection reclassified the model (e.g. a Flux unet
     // sitting in checkpoints/); null when the file is where it belongs.
     const sourceCategory = generation.modelSourceCategory;
-    // Read eagerly: clearing a manual override must re-trigger detection, and
-    // the async body below runs after the tracking window has closed.
+    // Track connection & model list updates so detection retries once ComfyUI
+    // finishes starting/connecting if the initial lookup occurred too early, and
+    // re-run when a manual override is cleared. No-op once `modelFamily !== "unknown"`.
+    void connection.connected;
+    void models.checkpoints;
+    void models.diffusionModels;
     void generation.modelFamilyOverrides;
 
     if (useSplitModel && diffusionModel) {

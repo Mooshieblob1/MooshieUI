@@ -52,8 +52,16 @@
   // A loaded image or video reports its own size; before that (empty,
   // generating with no preview yet) the requested size stands in.
   let mediaAspect = $state<number | null>(null);
+  const activeGenTabId = $derived(
+    progress.activePrompt?.tabId ?? progress.pendingPrompts[0]?.tabId ?? null,
+  );
+  const isActiveTabGenerating = $derived(
+    progress.isGenerating && (!activeGenTabId || activeGenTabId === generationTabs.activeId),
+  );
   const hasMedia = $derived(
-    !!progress.lastOutputVideo || (!progress.lastUnsavedVideoPath && !!progress.displayImage),
+    isActiveTabGenerating
+      ? !!progress.previewImage
+      : !!progress.lastOutputVideo || (!progress.lastUnsavedVideoPath && !!progress.displayImage),
   );
   const boxAspect = $derived.by(() => {
     if (hasMedia && mediaAspect) return mediaAspect;
@@ -725,7 +733,29 @@
   onloadcapture={handleMediaLoad}
   onloadedmetadatacapture={handleMediaLoad}
   class="relative shrink-0 bg-white dark:bg-neutral-900 rounded-xl border border-neutral-200 dark:border-neutral-800 flex items-center justify-center overflow-hidden group">
-  {#if progress.lastOutputVideo}
+  {#if isActiveTabGenerating}
+    {#if progress.previewImage}
+      <button
+        class="w-full h-full flex items-center justify-center cursor-pointer"
+        onclick={openPreviewLightbox}
+        oncontextmenu={openPreviewContextMenu}
+        ondragenter={suppressPreviewOpenOnFileDrop}
+        ondragover={suppressPreviewOpenOnFileDrop}
+        ondrop={suppressPreviewOpenOnFileDrop}
+      >
+        <img
+          src={progress.previewImage}
+          alt={locale.t("preview.alt")}
+          class="max-w-full max-h-full object-contain {previewIsTransparent ? CHECKERBOARD_CLASS : ''}"
+        />
+      </button>
+    {:else}
+      <div class="flex flex-col items-center gap-2 text-neutral-400 dark:text-neutral-500">
+        <div class="h-5 w-5 rounded-full border-2 border-indigo-500 border-t-transparent animate-spin"></div>
+        <span class="text-sm">{progress.phaseLabel || locale.t('progress.generating')}</span>
+      </div>
+    {/if}
+  {:else if progress.lastOutputVideo}
     <!-- A finished video wins over the last sampled still frame. No context
          menu: openPreviewContextMenu is image-scoped, and the player's own
          Export button covers save and copy for video. -->
@@ -861,7 +891,10 @@
       </div>
     {/if}
   {:else if progress.isGenerating}
-    <div class="text-neutral-400 dark:text-neutral-600 text-sm">{locale.t('progress.generating')}</div>
+    <div class="flex flex-col items-center gap-2 text-neutral-400 dark:text-neutral-500">
+      <div class="h-5 w-5 rounded-full border-2 border-indigo-500 border-t-transparent animate-spin"></div>
+      <span class="text-sm">{progress.phaseLabel || locale.t('progress.generating')}</span>
+    </div>
   {:else}
     <!-- Tips Carousel -->
     <div class="flex flex-col items-center justify-center w-full h-full p-8 gap-6" onwheel={handleWheel}>
