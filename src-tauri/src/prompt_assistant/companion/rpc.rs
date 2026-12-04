@@ -208,28 +208,59 @@ impl Rpc {
     ) -> Result<String, AppError> {
         self.next_id += 1;
         let id = self.next_id;
+        let started = std::time::Instant::now();
         self.send(&json!({"jsonrpc":"2.0", "id":id, "method":"session/prompt", "params":{"sessionId":session,"prompt":prompt}})).await?;
         let mut answer = String::new();
+        let mut thought_chunks: usize = 0;
+        let mut message_chunks: usize = 0;
+        let mut tool_events: usize = 0;
         loop {
             let message = self.next().await?;
             if message["id"] == id {
                 if let Some(failure) = message.get("error") {
                     return Err(request_error("session/prompt", failure));
                 }
-                if message["result"]["stopReason"] != "end_turn" {
+                let stop_reason = match message["result"]["stopReason"].as_str() {
+                    Some("end_turn") => "end_turn",
+                    Some("max_tokens") => "max_tokens",
+                    Some("max_turn_requests") => "max_turn_requests",
+                    Some("refusal") => "refusal",
+                    Some("cancelled") => "cancelled",
+                    _ => "other",
+                };
+                log::info!(
+                    "[prompt-assistant] gemini-cli prompt finished: elapsed={}ms answer_chars={} thought_chunks={} message_chunks={} tool_events={} stop_reason={}",
+                    started.elapsed().as_millis(),
+                    answer.chars().count(),
+                    thought_chunks,
+                    message_chunks,
+                    tool_events,
+                    stop_reason
+                );
+                if stop_reason != "end_turn" {
                     return Err(error("Gemini could not finish the reply. Check your account quota and model access. No paid API fallback was used."));
                 }
                 return finished(answer);
             }
             if message["method"] == "session/update" && message["params"]["sessionId"] == session {
                 let update = &message["params"]["update"];
-                if update["sessionUpdate"] == "agent_message_chunk"
-                    && update["content"]["type"] == "text"
-                {
-                    append(
-                        &mut answer,
-                        update["content"]["text"].as_str().unwrap_or(""),
-                    )?;
+                match update["sessionUpdate"].as_str() {
+                    Some("agent_thought_chunk") => {
+                        thought_chunks += 1;
+                    }
+                    Some("agent_message_chunk") => {
+                        message_chunks += 1;
+                        if update["content"]["type"] == "text" {
+                            append(
+                                &mut answer,
+                                update["content"]["text"].as_str().unwrap_or(""),
+                            )?;
+                        }
+                    }
+                    Some("tool_call") | Some("tool_call_update") => {
+                        tool_events += 1;
+                    }
+                    _ => {}
                 }
             }
         }

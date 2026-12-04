@@ -116,6 +116,27 @@ export function resolveLlmModelTier(opts: {
 }
 
 /**
+ * Whether a model name/id already encodes a reasoning effort tier
+ * (e.g. `gemini-4-neon-low`, `Neon Low`, `Gemini 4 Neon (Extra High)`,
+ * `o3-mini-high`, `grok-4.20-0309-non-reasoning`).
+ */
+export function modelEncodesReasoningLevel(model?: string | null): boolean {
+  const m = (model ?? "").trim().toLowerCase();
+  if (!m) return false;
+  if (/\(\s*(?:none|minimal|low|med(?:ium)?|high|xhigh|extra[\s_-]?high|max)\s*\)$/.test(m)) {
+    return true;
+  }
+  if (/(?:^|[\s_\-/:])(?:minimal|low|high|xhigh|extra[\s_-]?high|non-reasoning)$/.test(m)) {
+    return true;
+  }
+  const med = m.match(/^(.*?)(?:^|[\s_\-/:])medium$/);
+  if (med && !med[1].includes("mistral")) {
+    return true;
+  }
+  return false;
+}
+
+/**
  * Whether this external provider accepts OpenAI `response_format: { type: "json_object" }`
  * (paired with a Rust 400/422 fallback if an individual server rejects it).
  * Companions and Anthropic omit `response_format` and rely on prompt contract + parser.

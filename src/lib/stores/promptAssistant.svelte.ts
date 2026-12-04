@@ -1214,6 +1214,9 @@ class PromptAssistantStore {
     const key = h3SkillKey(this.llmBackendId, ctx, hasImage);
     const cached = loadH3Skill(key);
     if (cached !== null) return cached || null;
+    // Companion providers cold-spawn a CLI process per call (~15-25 s); skip the
+    // uncached self-note turn so Enhance goes straight to the actual prompt request.
+    if (this.provider?.enabled && this.provider?.companion) return null;
     try {
       const skill = sanitizeH3Skill(
         await callExternalLlm(
@@ -1517,6 +1520,7 @@ class PromptAssistantStore {
     const key = naiSkillKey(this.llmBackendId, ctx.variant);
     const cached = loadNaiSkill(key);
     if (cached !== null) return cached || null;
+    if (this.provider?.enabled && this.provider?.companion) return null;
     try {
       const skill = sanitizeNaiSkill(
         await callExternalLlm(
@@ -1688,6 +1692,15 @@ class PromptAssistantStore {
         const problems = validateNaiResponse(first);
         if (problems.length === 0) {
           return { parsed: first, problems: [], raw: firstRaw, sessionUser, reply };
+        }
+        if (first.characters.length >= 2) {
+          const cleanedFirst = {
+            ...first,
+            base: stripRestatedBoxTagsFromBase(first.base, first.characters),
+          };
+          if (validateNaiResponse(cleanedFirst).length === 0) {
+            return { parsed: cleanedFirst, problems: [], raw: firstRaw, sessionUser, reply };
+          }
         }
 
         // The first answer goes back as a turn of its own, so the correction
@@ -1952,6 +1965,15 @@ class PromptAssistantStore {
         if (problems.length === 0) {
           const finalized = finalize(first);
           return { parsed: finalized, problems: validateNaiResponse(finalized), raw: firstRaw, reply };
+        }
+        if (first.characters.length >= 2) {
+          const cleanedFirst = finalize({
+            ...first,
+            base: stripRestatedBoxTagsFromBase(first.base, first.characters),
+          });
+          if (validateNaiResponse(cleanedFirst).length === 0) {
+            return { parsed: cleanedFirst, problems: [], raw: firstRaw, reply };
+          }
         }
 
         const secondRaw = await callExternalLlm(
