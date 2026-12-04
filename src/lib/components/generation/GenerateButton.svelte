@@ -82,6 +82,7 @@
   let repeatCancelRequested = false;
   let repeatRunToken = 0;
   let repeatMenuOpen = $state(false);
+  let queueButtonEl = $state<HTMLButtonElement | null>(null);
   /** A continuous run gives up after this many failures in a row, even when
    *  set to keep going, so a dead connection or empty Anlas balance does not
    *  loop forever. */
@@ -1238,9 +1239,12 @@
 
   {#if progress.queueCount > 0}
     <button
+      bind:this={queueButtonEl}
+      type="button"
       onclick={() => queue.togglePanel()}
       title={locale.t("queue.panel.title")}
       aria-label={locale.t("queue.panel.title")}
+      aria-expanded={queue.panelOpen}
       class="{compact ? 'py-3' : 'h-11'} px-3 rounded-xl font-semibold text-sm bg-neutral-800 hover:bg-neutral-700 text-neutral-300 hover:text-neutral-100 transition-colors relative"
     >
       <svg xmlns="http://www.w3.org/2000/svg" class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -1282,6 +1286,8 @@
     {/if}
   {/if}
 </div>
+
+<QueuePanel anchorEl={queueButtonEl} />
 
 {#if generation.isPaused && !generation.isNovelAi && !generation.isComfyPartner}
   <div class="mt-2 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-[11px] text-amber-200">

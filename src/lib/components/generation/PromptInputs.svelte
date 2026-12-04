@@ -3,6 +3,7 @@
   import { generation } from "../../stores/generation.svelte.js";
   import { locale } from "../../stores/locale.svelte.js";
   import { gallery } from "../../stores/gallery.svelte.js";
+  import { connection } from "../../stores/connection.svelte.js";
   import { artistFavourites } from "../../artist-gallery/favourites.svelte.js";
   import { detectArtistsInPrompt } from "../../artist-gallery/detection.js";
   import { styles } from "../../stores/styles.svelte.js";
@@ -115,10 +116,32 @@
   function rerollPositivePreview() { positivePreviewSeed = (Math.random() * 0x100000000) >>> 0; }
   function rerollNegativePreview() { negativePreviewSeed = (Math.random() * 0x100000000) >>> 0; }
 
+  const hasPositivePromptText = $derived(generation.positivePrompt.trim().length > 0);
+
+  // Load the artist index on idle once a non-empty image prompt exists so
+  // detected-artist heart pills render even while the bottom panel stays collapsed.
+  $effect(() => {
+    if (isVideoMode || gallery.artistIndexReady || !hasPositivePromptText) return;
+    const manifestUrl = connection.artistGalleryManifestUrl;
+    if (!manifestUrl) return;
+    const win = typeof window !== "undefined" ? window : null;
+    if (win && typeof win.requestIdleCallback === "function") {
+      const handle = win.requestIdleCallback(
+        () => {
+          void gallery.loadArtistIndex(manifestUrl);
+        },
+        { timeout: 1000 },
+      );
+      return () => win.cancelIdleCallback(handle);
+    }
+    const timer = setTimeout(() => {
+      void gallery.loadArtistIndex(manifestUrl);
+    }, 150);
+    return () => clearTimeout(timer);
+  });
+
   /** Artist tags detected in the current positive prompt. */
   const detectedArtists = $derived.by(() => {
-    // Avoid fetching the ~6 MB artist index just for prompt heart chips.
-    // If the gallery loads it elsewhere later, these chips still light up.
     if (!gallery.artistIndexReady || gallery.artistTagIndex.size === 0) return [];
     return detectArtistsInPrompt(generation.positivePrompt, gallery.artistTagIndex);
   });

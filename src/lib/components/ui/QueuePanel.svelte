@@ -1,7 +1,61 @@
 <script lang="ts">
   import { queue } from "../../stores/queue.svelte.js";
   import { locale } from "../../stores/locale.svelte.js";
+  import { portal } from "../../utils/portal.js";
   import type { QueuePanelRow } from "../../stores/queue.svelte.js";
+
+  interface Props {
+    anchorEl?: HTMLElement | null;
+  }
+
+  let { anchorEl = null }: Props = $props();
+
+  interface AnchorRect {
+    left: number;
+    right: number;
+    top: number;
+    bottom: number;
+  }
+
+  let lastAnchor = $state<AnchorRect | null>(null);
+  let viewportWidth = $state(typeof window !== "undefined" ? window.innerWidth : 1280);
+  let viewportHeight = $state(typeof window !== "undefined" ? window.innerHeight : 800);
+
+  function syncPosition() {
+    if (typeof window !== "undefined") {
+      viewportWidth = window.innerWidth;
+      viewportHeight = window.innerHeight;
+    }
+    if (anchorEl) {
+      const r = anchorEl.getBoundingClientRect();
+      if (r.width > 0 || r.height > 0) {
+        lastAnchor = { left: r.left, right: r.right, top: r.top, bottom: r.bottom };
+      }
+    }
+  }
+
+  $effect(() => {
+    if (!queue.panelOpen) return;
+    syncPosition();
+    const onUpdate = () => syncPosition();
+    window.addEventListener("resize", onUpdate);
+    window.addEventListener("scroll", onUpdate, true);
+    return () => {
+      window.removeEventListener("resize", onUpdate);
+      window.removeEventListener("scroll", onUpdate, true);
+    };
+  });
+
+  const panelStyle = $derived.by(() => {
+    const margin = 12;
+    const width = Math.min(384, Math.max(240, viewportWidth - margin * 2));
+    if (!lastAnchor) {
+      return `width: ${width}px; right: 16px; bottom: 72px;`;
+    }
+    const left = Math.max(margin, Math.min(lastAnchor.right - width, viewportWidth - width - margin));
+    const bottom = Math.max(margin, Math.min(viewportHeight - lastAnchor.top + 8, viewportHeight - margin - 120));
+    return `width: ${width}px; left: ${Math.round(left)}px; bottom: ${Math.round(bottom)}px;`;
+  });
 
   const rows = $derived(queue.rows);
   const pending = $derived(queue.pendingRows);
@@ -28,21 +82,22 @@
   }
 </script>
 
+<svelte:window onkeydown={(e) => { if (queue.panelOpen && e.key === "Escape") queue.closePanel(); }} />
+
 {#if queue.panelOpen}
-  <!-- portal-exempt: click-catcher for the anchored panel below; it must stay its sibling. -->
   <!-- svelte-ignore a11y_no_static_element_interactions -->
   <div
-    class="fixed inset-0 z-40"
-    onmousedown={() => queue.closePanel()}
-    onkeydown={(e) => { if (e.key === "Escape") queue.closePanel(); }}
-  ></div>
-
-  <!-- Panel -->
-  <div
-    class="absolute bottom-full right-0 mb-2 w-96 max-w-[calc(100vw-1.5rem)] max-h-[min(28rem,70dvh)] flex flex-col rounded-xl border border-neutral-700 bg-neutral-900 shadow-2xl z-50"
-    role="dialog"
-    aria-label={locale.t("queue.panel.title")}
+    use:portal
+    class="fixed inset-0 z-50"
+    onmousedown={(e) => { if (e.target === e.currentTarget) queue.closePanel(); }}
   >
+    <!-- Panel -->
+    <div
+      style={panelStyle}
+      class="fixed max-h-[min(28rem,70dvh)] flex flex-col rounded-xl border border-neutral-700 bg-neutral-900 shadow-2xl"
+      role="dialog"
+      aria-label={locale.t("queue.panel.title")}
+    >
     <!-- Header -->
     <div class="flex items-center justify-between px-4 py-3 border-b border-neutral-800 shrink-0">
       <h3 class="text-sm font-semibold text-neutral-100">{locale.t("queue.panel.title")}</h3>
@@ -178,6 +233,7 @@
           </div>
         {/each}
       {/if}
+    </div>
     </div>
   </div>
 {/if}
