@@ -25,6 +25,16 @@
   import { novelai } from "../../stores/novelai.svelte.js";
   import { COMFY_PARTNER_IMAGE_MODELS } from "../../utils/comfyImageModels.js";
   import { comfyCredits } from "../../stores/comfyCredits.svelte.js";
+  import ModelPickerModal from "./ModelPickerModal.svelte";
+  import {
+    MODEL_PICKER_PINS_KEY,
+    MODEL_PICKER_RECENTS_KEY,
+    formatPartnerEntryCost,
+    recordRecentKey,
+    splitModelPath,
+    togglePinnedKey,
+    type ModelPickerEntry,
+  } from "../../utils/modelPicker.js";
   import { resolveAvailableModel } from "../../utils/modelAvailability.js";
   import {
     KREA2_REFUSAL_LORA,
@@ -1122,16 +1132,42 @@
     }
   });
 
-  let checkpointSearch = $state("");
-  let showCheckpointDropdown = $state(false);
+  let showModelPicker = $state(false);
   let showLoraDropdown = $state<number | null>(null);
   let loraSearches = $state<Record<number, string>>({});
   let activeLoraDropdownListEl = $state<HTMLDivElement | null>(null);
   let downloading = $state<string | null>(null);
   let downloadError = $state("");
   let modelSelectorRootEl = $state<HTMLDivElement | null>(null);
-  let checkpointDropdownListEl = $state<HTMLDivElement | null>(null);
   let architecturePickerEl = $state<HTMLDivElement | null>(null);
+
+  function readKeyList(storageKey: string): string[] {
+    try {
+      const raw = JSON.parse(localStorage.getItem(storageKey) ?? "[]");
+      return Array.isArray(raw) ? raw.filter((v): v is string => typeof v === "string") : [];
+    } catch {
+      return [];
+    }
+  }
+
+  let pinnedModelKeys = $state<string[]>(readKeyList(MODEL_PICKER_PINS_KEY));
+  let recentModelKeys = $state<string[]>(readKeyList(MODEL_PICKER_RECENTS_KEY));
+
+  function persistKeyList(storageKey: string, list: string[]) {
+    try {
+      localStorage.setItem(storageKey, JSON.stringify(list));
+    } catch {}
+  }
+
+  function handleToggleModelPin(key: string) {
+    pinnedModelKeys = togglePinnedKey(pinnedModelKeys, key);
+    persistKeyList(MODEL_PICKER_PINS_KEY, pinnedModelKeys);
+  }
+
+  function recordRecentSelection(key: string) {
+    recentModelKeys = recordRecentKey(recentModelKeys, key);
+    persistKeyList(MODEL_PICKER_RECENTS_KEY, recentModelKeys);
+  }
 
   /**
    * Detected NVIDIA compute capability. `null` until probed; remains `null`
@@ -1489,14 +1525,12 @@
       showArchitecturePicker = false;
     }
     if (modelSelectorRootEl?.contains(target)) return;
-    showCheckpointDropdown = false;
     showLoraDropdown = null;
   }
 
   function handleDocumentKeydown(event: KeyboardEvent) {
     if (event.key !== "Escape") return;
     showArchitecturePicker = false;
-    showCheckpointDropdown = false;
     showLoraDropdown = null;
   }
 
@@ -1671,19 +1705,9 @@
     );
   });
 
-  interface DropdownItem {
-    type: "checkpoint" | "recommended" | "diffusion" | "novelai" | "comfy_partner";
-    label: string;
-    adult?: boolean;
-    beta?: boolean;
-    value: string;
-    rec?: RecommendedModel;
-    installed: boolean;
-    localOnly?: boolean;
-    size?: string;
-    gateHint?: string;
-    noticeKey?: string;
-  }
+  const recByLabel = $derived(
+    new Map(recommendedModels.map((rec) => [rec.label, rec])),
+  );
 
   function matchesRecommendedModel(rec: RecommendedModel): boolean {
     if (rec.splitModel) {
@@ -1701,141 +1725,125 @@
     return false;
   }
 
-  function isDropdownItemSelected(item: DropdownItem): boolean {
-    if (item.type === "recommended" && item.rec) {
-      return matchesRecommendedModel(item.rec);
+  const selectedPickerKey = $derived.by((): string | null => {
+    if (generation.isNovelAi && generation.checkpoint) {
+      return `novelai:${generation.checkpoint}`;
     }
-    if (item.type === "diffusion") {
-      return generation.useSplitModel && generation.diffusionModel === item.value;
+    if (generation.isComfyPartner && generation.checkpoint) {
+      return `comfy:${generation.checkpoint}`;
     }
-    return !generation.useSplitModel && generation.checkpoint === item.value;
-  }
+    if (generation.useSplitModel && generation.diffusionModel) {
+      const match = recommendedModels.find((r) => r.splitModel && matchesRecommendedModel(r));
+      return match ? `rec:${match.label}` : `diff:${generation.diffusionModel}`;
+    }
+    const recMatch = recommendedModels.find((r) => r.checkpoint && matchesRecommendedModel(r));
+    if (recMatch) return `rec:${recMatch.label}`;
+    return generation.checkpoint ? `ckpt:${generation.checkpoint}` : null;
+  });
 
-  /** Combine installed checkpoints + recommended models into a single filtered list */
-  const filteredItems = $derived(() => {
-    const q = checkpointSearch.toLowerCase();
-    const items: DropdownItem[] = [];
+  const pickerEntries = $derived.by((): ModelPickerEntry[] => {
+    const items: ModelPickerEntry[] = [];
 
-    // NovelAI models first: they are remote, so they are always usable and
-    // never need a download. Hidden until a key is stored, because selecting
-    // one without a key could only ever produce an error.
-    if (novelai.apiKeyConfigured) {
+    if (novelai.apiKeyConfigured || generation.isNovelAi) {
       for (const m of NOVELAI_MODELS) {
-        if (!q || m.label.toLowerCase().includes(q)) {
-          items.push({
-            type: "novelai",
-            label: m.label,
-            value: m.id,
-            adult: m.adult,
-            installed: true,
-          });
-        }
+        items.push({
+          key: `novelai:${m.id}`,
+          source: "novelai",
+          kind: "novelai",
+          label: m.label,
+          value: m.id,
+          adult: m.adult,
+          installed: true,
+        });
       }
     }
 
     if (comfyCredits.eligible || generation.isComfyPartner) {
+      const gpuSecLabel = locale.t("generation.video.comfy_cost_gpu_sec");
       for (const m of COMFY_PARTNER_IMAGE_MODELS) {
-        if (!q || m.label.toLowerCase().includes(q)) {
-          items.push({
-            type: "comfy_partner",
-            label: m.label,
-            value: m.id,
-            beta: m.beta,
-            installed: true,
-          });
-        }
+        items.push({
+          key: `comfy:${m.id}`,
+          source: "comfy",
+          kind: "comfy_partner",
+          label: m.label,
+          value: m.id,
+          beta: m.beta,
+          supportsEdit: m.supportsEdit,
+          costLabel: formatPartnerEntryCost(m, gpuSecLabel),
+          installed: true,
+        });
       }
     }
 
-    // Add recommended models first
     for (const rec of recommendedModels) {
       const installed = isRecommendedInstalled(rec);
       const localOnly = !installed && recommendedLocalOnly(rec);
-      // Hide entries gated behind a compute-capability we haven't met unless
-      // all split/checkpoint components already exist locally. That keeps
-      // retired or hardware-specific models visible for users who have them,
-      // without advertising them as fresh downloads.
       if (rec.minComputeCapability !== undefined && !installed) {
         if (computeCapability === null || computeCapability < rec.minComputeCapability) continue;
       }
-      // Detection-only entries are hidden until every component without a
-      // download URL is present on disk — otherwise the user would see an
-      // entry they can't action. Components that do carry a URL (Z-Image's
-      // encoder and VAE) are fetched on selection.
       if (rec.detectionOnly && !installed && !localOnly && !detectedLocally(rec)) continue;
-      if (!q || rec.label.toLowerCase().includes(q)) {
-        items.push({
-          type: "recommended",
-          label: installed || localOnly || models.remote || waitingForComfyUi ? rec.label : `⬇ ${rec.label}`,
-          value: rec.label,
-          rec,
-          installed,
-          localOnly,
-          size: rec.sizeKey ? locale.t(rec.sizeKey) : rec.size,
-          gateHint: rec.gateHint,
-          noticeKey: rec.noticeKey,
-        });
-      }
+      items.push({
+        key: `rec:${rec.label}`,
+        source: installed ? "local" : "download",
+        kind: "recommended",
+        label: rec.label,
+        value: rec.label,
+        installed,
+        localOnly,
+        size: rec.sizeKey ? locale.t(rec.sizeKey) : rec.size,
+        gateHint: rec.gateHint,
+        noticeKey: rec.noticeKey,
+        isDiffusion: Boolean(rec.splitModel),
+        isCurated: true,
+      });
     }
 
-    // Add regular checkpoints (skip ones that match a recommended model by filename or hash)
     const excluded = recommendedFilenames();
     for (const ckpt of models.checkpoints) {
       if (excluded.has(ckpt)) continue;
-      if (!q || ckpt.toLowerCase().includes(q)) {
-        items.push({
-          type: "checkpoint",
-          label: ckpt,
-          value: ckpt,
-          installed: true,
-        });
-      }
+      const { name, folder } = splitModelPath(ckpt);
+      items.push({
+        key: `ckpt:${ckpt}`,
+        source: "local",
+        kind: "checkpoint",
+        label: name,
+        folder,
+        value: ckpt,
+        installed: true,
+      });
     }
 
-    // Locally installed diffusion weights not in the curated list (e.g. custom Anima fine-tunes)
     const excludedDiffusion = recommendedDiffusionFilenames();
     for (const dm of models.diffusionModels) {
       if (excludedDiffusion.has(dm)) continue;
-      if (!q || dm.toLowerCase().includes(q)) {
-        items.push({
-          type: "diffusion",
-          label: dm,
-          value: dm,
-          installed: true,
-        });
-      }
+      const { name, folder } = splitModelPath(dm);
+      items.push({
+        key: `diff:${dm}`,
+        source: "local",
+        kind: "diffusion",
+        label: name,
+        folder,
+        value: dm,
+        installed: true,
+        isDiffusion: true,
+      });
     }
 
     return items;
   });
 
-  // Model dropdown controls. On open, scroll the list to the selected item
-  async function openCheckpointDropdown() {
+  function openModelPicker() {
     showLoraDropdown = null;
-    showCheckpointDropdown = true;
-    await tick();
-    const container = checkpointDropdownListEl;
-    const selectedRow = container?.querySelector<HTMLElement>('[data-selected="true"]');
-    if (!container || !selectedRow) return;
+    showArchitecturePicker = false;
+    showModelPicker = true;
+  }
 
-    const containerRect = container.getBoundingClientRect();
-    const rowRect = selectedRow.getBoundingClientRect();
-    const rowTop = rowRect.top - containerRect.top + container.scrollTop;
-    container.scrollTop = Math.max(0, rowTop - 8);
-  }
-  function closeCheckpointDropdown() {
-    showCheckpointDropdown = false;
-  }
-  function toggleCheckpointDropdown() {
-    if (showCheckpointDropdown) {
-      closeCheckpointDropdown();
-      return;
-    }
-    void openCheckpointDropdown();
+  function closeModelPicker() {
+    showModelPicker = false;
   }
 
   async function openLoraDropdown(index: number) {
-    showCheckpointDropdown = false;
+    showModelPicker = false;
     showLoraDropdown = index;
     await tick();
     const container = activeLoraDropdownListEl;
@@ -1866,15 +1874,13 @@
   function selectNovelAiModel(id: string) {
     downloadError = "";
     generation.selectNovelAiModel(id);
-    checkpointSearch = "";
-    closeCheckpointDropdown();
+    closeModelPicker();
   }
 
   function selectComfyPartnerModel(id: string) {
     downloadError = "";
     generation.selectComfyPartnerModel(id);
-    checkpointSearch = "";
-    closeCheckpointDropdown();
+    closeModelPicker();
   }
 
   function selectCheckpoint(name: string) {
@@ -1901,15 +1907,13 @@
       modelRecommendedClipType: null,
     });
     generation.applyModelSpecificPreset();
-    checkpointSearch = "";
-    closeCheckpointDropdown();
+    closeModelPicker();
   }
 
   /** Use a diffusion model file discovered on disk (not in the curated recommended list). */
   async function selectCustomDiffusion(filename: string) {
     downloadError = "";
-    closeCheckpointDropdown();
-    checkpointSearch = "";
+    closeModelPicker();
     generation.useSplitModel = true;
     generation.diffusionModel = filename;
     generation.checkpoint = filename;
@@ -1920,8 +1924,7 @@
 
   async function selectRecommended(rec: RecommendedModel) {
     downloadError = "";
-    closeCheckpointDropdown();
-    checkpointSearch = "";
+    closeModelPicker();
 
     // Without ComfyUI's list every file reads as missing, and downloading now
     // would fetch gigabytes that are most likely already on disk.
@@ -2084,6 +2087,28 @@
     if (recMatch) return recMatch.label;
     return generation.checkpoint || locale.t('generation.model.select_checkpoint');
   });
+
+  function handleSelectPickerEntry(entry: ModelPickerEntry) {
+    recordRecentSelection(entry.key);
+    if (entry.kind === "novelai") {
+      selectNovelAiModel(entry.value);
+      return;
+    }
+    if (entry.kind === "comfy_partner") {
+      selectComfyPartnerModel(entry.value);
+      return;
+    }
+    if (entry.kind === "recommended") {
+      const rec = recByLabel.get(entry.value);
+      if (rec) void selectRecommended(rec);
+      return;
+    }
+    if (entry.kind === "diffusion") {
+      void selectCustomDiffusion(entry.value);
+      return;
+    }
+    selectCheckpoint(entry.value);
+  }
 </script>
 
 {#snippet loraStrengthRow(label: string, tip: string, value: number, set: (v: number) => void)}
@@ -2163,14 +2188,36 @@
       {/if}
     </div>
     <button
-      class="w-full bg-neutral-800 border border-neutral-700 rounded-lg px-3 py-2 text-sm text-left text-neutral-100 hover:border-neutral-600 focus:outline-none focus:border-indigo-500 transition-colors truncate flex items-center gap-2"
-      onclick={toggleCheckpointDropdown}
+      class="w-full bg-neutral-800 border border-neutral-700 rounded-lg px-3 py-2 text-sm text-left text-neutral-100 hover:border-neutral-600 focus:outline-none focus:border-indigo-500 transition-colors flex items-center gap-2 cursor-pointer"
+      onclick={openModelPicker}
       disabled={downloading !== null}
     >
-      <span class="truncate">{displayCheckpoint()}</span>
+      <span class="min-w-0 flex-1 truncate">{displayCheckpoint()}</span>
       {#if generation.novelAiModel?.adult}
         {@render adultPill()}
       {/if}
+      {#if generation.isNovelAi}
+        <span class="shrink-0 rounded border border-teal-500/40 bg-teal-500/10 px-1 py-0.5 text-[9px] uppercase tracking-wide text-teal-300">
+          {locale.t("generation.model.cloud_badge")}
+        </span>
+      {:else if generation.isComfyPartner}
+        <span class="shrink-0 rounded border border-indigo-500/40 bg-indigo-500/10 px-1 py-0.5 text-[9px] uppercase tracking-wide text-indigo-300">
+          {locale.t("generation.comfy_partner.badge")}
+        </span>
+      {/if}
+      <svg
+        xmlns="http://www.w3.org/2000/svg"
+        class="h-3.5 w-3.5 shrink-0 text-neutral-400"
+        viewBox="0 0 20 20"
+        fill="currentColor"
+        aria-hidden="true"
+      >
+        <path
+          fill-rule="evenodd"
+          d="M5.23 7.21a.75.75 0 011.06.02L10 11.168l3.71-3.938a.75.75 0 111.08 1.04l-4.25 4.5a.75.75 0 01-1.08 0l-4.25-4.5a.75.75 0 01.02-1.06z"
+          clip-rule="evenodd"
+        />
+      </svg>
     </button>
     {#if waitingForComfyUi && !generation.isNovelAi && !generation.isComfyPartner}
       <p class="mt-2 text-[11px] text-neutral-400">{locale.t("generation.model.waiting_comfyui")}</p>
@@ -2247,86 +2294,19 @@
         {locale.t('generation.model.nvfp4_warning')}
       </div>
     {/if}
-    {#if showCheckpointDropdown}
-      <div
-        class="absolute z-50 mt-1 w-full bg-neutral-800 border border-neutral-700 rounded-lg shadow-xl max-h-60 overflow-hidden"
-      >
-        <input
-          type="text"
-          bind:value={checkpointSearch}
-          placeholder={locale.t('generation.model.search_placeholder')}
-          class="w-full bg-neutral-750 border-b border-neutral-700 px-3 py-2 text-sm text-neutral-100 placeholder-neutral-500 focus:outline-none"
-        />
-        <div bind:this={checkpointDropdownListEl} class="overflow-y-auto max-h-48">
-          {#each filteredItems() as item}
-            {#if item.type === "recommended"}
-              <button
-                data-selected={isDropdownItemSelected(item) ? "true" : undefined}
-                class="w-full text-left px-3 py-1.5 flex items-center justify-between gap-2 transition-colors {isDropdownItemSelected(item) ? 'bg-indigo-500/15 ring-1 ring-inset ring-indigo-500/40' : 'hover:bg-neutral-700'} {item.installed ? 'text-indigo-300' : 'text-indigo-400'}"
-                onclick={() => item.rec && selectRecommended(item.rec)}
-                title={item.label}
-              >
-                <span class="min-w-0 flex-1 text-sm whitespace-normal break-words leading-snug">
-                  {item.label}
-                  {#if item.gateHint}
-                    <span class="ml-1 rounded border border-emerald-500/40 bg-emerald-500/10 px-1 py-0.5 align-middle text-[9px] uppercase tracking-wide text-emerald-300">{item.gateHint}</span>
-                  {/if}
-                  <span class="block text-[10px] {item.localOnly ? 'text-amber-300' : 'text-neutral-500'}">
-                    {locale.t(item.installed ? "generation.model.available_server" : item.localOnly ? "generation.model.local_unavailable" : waitingForComfyUi ? "generation.model.waiting_comfyui_short" : models.remote ? "generation.model.unavailable_server" : "generation.model.auto_download")}
-                  </span>
-                  {#if item.noticeKey}
-                    <span class="block text-[10px] text-amber-300/90">{locale.t(item.noticeKey)}</span>
-                  {/if}
-                </span>
-                {#if item.size}
-                  <span class="text-[10px] text-neutral-500 shrink-0">{item.size}</span>
-                {/if}
-              </button>
-            {:else if item.type === "novelai"}
-              <button
-                data-selected={isDropdownItemSelected(item) ? "true" : undefined}
-                class="w-full text-left px-3 py-1.5 flex items-center justify-between gap-2 text-sm whitespace-normal break-words leading-snug transition-colors {isDropdownItemSelected(item) ? 'bg-indigo-500/15 ring-1 ring-inset ring-indigo-500/40 text-indigo-200' : 'text-neutral-200 hover:bg-neutral-700'}"
-                onclick={() => selectNovelAiModel(item.value)}
-                title={item.label}
-              >
-                <span class="min-w-0 flex-1">{item.label}</span>
-                {#if item.adult}
-                  {@render adultPill()}
-                {/if}
-                <span class="shrink-0 rounded border border-teal-500/40 bg-teal-500/10 px-1 py-0.5 text-[9px] uppercase tracking-wide text-teal-300">{locale.t('generation.model.cloud_badge')}</span>
-              </button>
-            {:else if item.type === "comfy_partner"}
-              <button
-                data-selected={isDropdownItemSelected(item) ? "true" : undefined}
-                class="w-full text-left px-3 py-1.5 flex items-center justify-between gap-2 text-sm whitespace-normal break-words leading-snug transition-colors {isDropdownItemSelected(item) ? 'bg-indigo-500/15 ring-1 ring-inset ring-indigo-500/40 text-indigo-200' : 'text-neutral-200 hover:bg-neutral-700'}"
-                onclick={() => selectComfyPartnerModel(item.value)}
-                title={item.label}
-              >
-                <span class="min-w-0 flex-1">{item.label}</span>
-                <span class="shrink-0 rounded border border-indigo-500/40 bg-indigo-500/10 px-1 py-0.5 text-[9px] uppercase tracking-wide text-indigo-300">{locale.t('generation.comfy_partner.badge')}</span>
-              </button>
-            {:else if item.type === "diffusion"}
-              <button
-                data-selected={isDropdownItemSelected(item) ? "true" : undefined}
-                class="w-full text-left px-3 py-1.5 text-sm whitespace-normal break-words leading-snug transition-colors {isDropdownItemSelected(item) ? 'bg-indigo-500/15 ring-1 ring-inset ring-indigo-500/40 text-indigo-200' : 'text-neutral-200 hover:bg-neutral-700'}"
-                onclick={() => selectCustomDiffusion(item.value)}
-                title={item.label}
-              >
-                {item.label}
-              </button>
-            {:else}
-              <button
-                data-selected={isDropdownItemSelected(item) ? "true" : undefined}
-                class="w-full text-left px-3 py-1.5 text-sm whitespace-normal break-words leading-snug transition-colors {isDropdownItemSelected(item) ? 'bg-indigo-500/15 ring-1 ring-inset ring-indigo-500/40 text-indigo-200' : 'text-neutral-200 hover:bg-neutral-700'}"
-                onclick={() => selectCheckpoint(item.value)}
-                title={item.label}
-              >
-                {item.label}
-              </button>
-            {/if}
-          {/each}
-        </div>
-      </div>
+    {#if showModelPicker}
+      <ModelPickerModal
+        entries={pickerEntries}
+        selectedKey={selectedPickerKey}
+        pinnedKeys={pinnedModelKeys}
+        recentKeys={recentModelKeys}
+        comfyBalanceUsd={comfyCredits.eligible ? (comfyCredits.status?.effective_balance_usd ?? 0) : null}
+        {waitingForComfyUi}
+        remoteServer={models.remote}
+        onselect={handleSelectPickerEntry}
+        ontogglepin={handleToggleModelPin}
+        onclose={closeModelPicker}
+      />
     {/if}
 
     <!-- ModelSpec info -->

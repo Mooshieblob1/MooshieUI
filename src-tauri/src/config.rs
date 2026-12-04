@@ -352,6 +352,11 @@ pub struct AppConfig {
     /// client id was issued for a narrower or wider grant can override it.
     #[serde(default)]
     pub llm_xai_scope: String,
+    /// Saved credentials and per-provider model settings, keyed by provider id,
+    /// so switching between providers keeps sign-ins and API keys intact.
+    /// Never sent to any client, admin included.
+    #[serde(default)]
+    pub llm_provider_credentials: std::collections::BTreeMap<String, LlmProviderCredential>,
     /// Report proxy endpoint (Cloudflare Tunnel URL). When set, in-app error
     /// reports POST here instead of opening a prefilled GitHub issue. Defaults to
     /// the hosted proxy; set to null/empty to fall back to prefilled issues.
@@ -412,6 +417,21 @@ pub enum ServerMode {
 /// The owner's keys as they are used. Any key field may hold `env:NAME`
 /// instead of the key (see [`crate::key_source`]), so code that sends a key
 /// reads it through these rather than the raw field.
+/// Saved credential + settings snapshot for a single LLM provider id.
+/// Never serialized to any client or included in backups.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct LlmProviderCredential {
+    pub api_key: String,
+    pub oauth_refresh_token: String,
+    pub oauth_client_id: String,
+    pub oauth_expires_at: i64,
+    pub base_url: String,
+    pub model: String,
+    pub fallback_models: Vec<String>,
+    pub openrouter_preset: String,
+}
+
 impl AppConfig {
     pub fn civitai_key(&self) -> Option<String> {
         crate::key_source::resolve(self.civitai_api_key.as_deref())
@@ -519,6 +539,7 @@ impl Default for AppConfig {
             llm_oauth_expires_at: 0,
             llm_xai_client_id: String::new(),
             llm_xai_scope: String::new(),
+            llm_provider_credentials: std::collections::BTreeMap::new(),
             report_endpoint: default_report_endpoint(),
             gallery_never_expire: false,
             manual_save_mode: false,
@@ -596,6 +617,7 @@ pub fn config_to_client_json(
     redacted.llm_external_api_key.clear();
     redacted.llm_oauth_refresh_token.clear();
     redacted.llm_oauth_client_id.clear();
+    redacted.llm_provider_credentials.clear();
 
     let mut configured_flags: Vec<(&'static str, bool)> = Vec::new();
     for (name, field) in cloud_secrets_mut(&mut redacted) {
@@ -1043,6 +1065,9 @@ fn keep_llm_provider_row(incoming: &mut AppConfig, current: &AppConfig) {
         .llm_xai_client_id
         .clone_from(&current.llm_xai_client_id);
     incoming.llm_xai_scope.clone_from(&current.llm_xai_scope);
+    incoming
+        .llm_provider_credentials
+        .clone_from(&current.llm_provider_credentials);
 }
 
 /// Carry forward secrets and server-owned assistant fields a full-config save
@@ -1489,6 +1514,41 @@ mod secret_handling_tests {
         let view = config_to_client_json(&AppConfig::default(), true).unwrap();
         assert_eq!(view["fal_api_key_configured"], serde_json::json!(false));
         assert_eq!(view["comfy_api_key_configured"], serde_json::json!(false));
+    }
+
+    #[test]
+    fn stashed_llm_provider_credentials_never_reach_clients_and_survive_autosave() {
+        let mut current = owner_config();
+        current.llm_provider_credentials.insert(
+            "xai-oauth".into(),
+            LlmProviderCredential {
+                api_key: "stashed-xai-access".into(),
+                oauth_refresh_token: "stashed-xai-refresh".into(),
+                oauth_client_id: "stashed-xai-client".into(),
+                oauth_expires_at: 1_950_000_000,
+                base_url: "https://api.x.ai/v1".into(),
+                model: "grok-4.5".into(),
+                fallback_models: vec![],
+                openrouter_preset: String::new(),
+            },
+        );
+        for include_secrets in [false, true] {
+            let view = config_to_client_json(&current, include_secrets).unwrap();
+            let text = view.to_string();
+            for secret in [
+                "stashed-xai-access",
+                "stashed-xai-refresh",
+                "stashed-xai-client",
+            ] {
+                assert!(!text.contains(secret), "{secret} leaked to client");
+            }
+        }
+        let mut incoming = echo(config_to_client_json(&current, true).unwrap());
+        preserve_secrets(&mut incoming, &current);
+        assert_eq!(
+            incoming.llm_provider_credentials,
+            current.llm_provider_credentials
+        );
     }
 
     #[test]

@@ -57,10 +57,94 @@ pub fn check(stored: &str) -> Result<(), String> {
     }
 }
 
+/// Look up a single environment variable, checking the live process first and
+/// falling back to the Windows User/Machine Registry blocks when the app was
+/// spawned by an older parent process (e.g. Explorer before an env var edit).
+fn lookup_env_var(name: &str) -> Option<String> {
+    if let Ok(val) = std::env::var(name) {
+        if !val.trim().is_empty() {
+            return Some(val);
+        }
+    }
+    #[cfg(windows)]
+    {
+        lookup_windows_registry_env(name)
+    }
+    #[cfg(not(windows))]
+    {
+        None
+    }
+}
+
+#[cfg(windows)]
+fn lookup_windows_registry_env(name: &str) -> Option<String> {
+    use windows_sys::Win32::Foundation::ERROR_SUCCESS;
+    use windows_sys::Win32::System::Registry::{
+        RegGetValueW, HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, RRF_NOEXPAND,
+        RRF_RT_REG_EXPAND_SZ, RRF_RT_REG_SZ,
+    };
+
+    const MAX_ENV_BYTES: u32 = 64 * 1024;
+    let to_wide = |s: &str| -> Vec<u16> { s.encode_utf16().chain(std::iter::once(0)).collect() };
+    let name_w = to_wide(name);
+    let flags = RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ | RRF_NOEXPAND;
+
+    let read_from_root = |root: HKEY, subkey: &str| -> Option<String> {
+        let subkey_w = to_wide(subkey);
+        let mut byte_len: u32 = 0;
+        // SAFETY: `subkey_w` and `name_w` are NUL-terminated UTF-16 buffers valid for the call;
+        // `pvData` is null so Windows only writes the required byte length into `byte_len`.
+        let status = unsafe {
+            RegGetValueW(
+                root,
+                subkey_w.as_ptr(),
+                name_w.as_ptr(),
+                flags,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                &mut byte_len,
+            )
+        };
+        if status != ERROR_SUCCESS || byte_len == 0 || byte_len > MAX_ENV_BYTES {
+            return None;
+        }
+        let mut buf = vec![0u16; (byte_len as usize).div_ceil(2)];
+        let mut actual_len = (buf.len() * 2) as u32;
+        // SAFETY: `buf` is a mutable UTF-16 buffer of `actual_len` bytes, matching `pvData`/`pcbData`.
+        let status2 = unsafe {
+            RegGetValueW(
+                root,
+                subkey_w.as_ptr(),
+                name_w.as_ptr(),
+                flags,
+                std::ptr::null_mut(),
+                buf.as_mut_ptr().cast(),
+                &mut actual_len,
+            )
+        };
+        if status2 != ERROR_SUCCESS {
+            return None;
+        }
+        let mut len = (actual_len as usize / 2).min(buf.len());
+        while len > 0 && buf[len - 1] == 0 {
+            len -= 1;
+        }
+        let val = String::from_utf16(&buf[..len]).ok()?;
+        (!val.trim().is_empty()).then_some(val)
+    };
+
+    read_from_root(HKEY_CURRENT_USER, "Environment").or_else(|| {
+        read_from_root(
+            HKEY_LOCAL_MACHINE,
+            r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment",
+        )
+    })
+}
+
 /// The key a stored owner value stands for: the value itself, or the named
 /// variable's value. `None` when nothing usable is there.
 pub fn resolve(stored: Option<&str>) -> Option<String> {
-    resolve_with(stored, |name| std::env::var(name).ok())
+    resolve_with(stored, lookup_env_var)
 }
 
 fn resolve_with(
@@ -219,5 +303,16 @@ mod tests {
         );
         let json = serde_json::to_string(&status).unwrap();
         assert!(!json.contains("civitai-plain"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_registry_env_fallback_reads_system_var_and_ignores_missing() {
+        let comspec = lookup_windows_registry_env("ComSpec");
+        assert!(comspec.as_deref().is_some_and(|v| !v.trim().is_empty()));
+        assert_eq!(
+            lookup_windows_registry_env("MOOSHIEUI_SURELY_MISSING_ENV_VAR_9F2A"),
+            None
+        );
     }
 }

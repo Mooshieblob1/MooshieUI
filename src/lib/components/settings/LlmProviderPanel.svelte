@@ -7,6 +7,7 @@
   import { keyEnv, toStoredKey } from "../../stores/keyEnv.svelte.js";
   import { comfyCredits } from "../../stores/comfyCredits.svelte.js";
   import KeyEnvToggle from "./KeyEnvToggle.svelte";
+  import ExternalModelCombobox from "./ExternalModelCombobox.svelte";
   import OpenRouterRecoveryActions from "../generation/OpenRouterRecoveryActions.svelte";
   import {
     COMFY_API_KEYS_URL,
@@ -124,9 +125,9 @@
       loadedComfyModels = false;
       return;
     }
-    if (!loadedComfyModels && !promptAssistant.providerBusy) {
+    if (!loadedComfyModels && !promptAssistant.providerBusy && !promptAssistant.externalModelsLoading) {
       loadedComfyModels = true;
-      void promptAssistant.refreshExternalModels();
+      void promptAssistant.refreshExternalModels({ quiet: true });
     }
   });
 
@@ -145,6 +146,12 @@
 
   function providerLabel(id: string): string {
     return locale.t(`settings.prompt_assistant.provider_${id}`);
+  }
+
+  function providerOptionLabel(id: string): string {
+    const base = providerLabel(id);
+    const hasSaved = provider?.configured_providers?.includes(id) ?? false;
+    return hasSaved ? `${base} ✓` : base;
   }
 
   const deviceCodeHref = $derived(
@@ -282,7 +289,7 @@
         class="w-full bg-neutral-800 border border-neutral-700 rounded-lg px-2 py-1.5 text-xs text-neutral-100 focus:outline-none focus:border-indigo-500 transition-colors disabled:opacity-50"
       >
         {#each visibleProviderIds as id (id)}
-          <option value={id}>{providerLabel(id)}</option>
+          <option value={id}>{providerOptionLabel(id)}</option>
         {/each}
       </select>
     </div>
@@ -484,32 +491,19 @@
             </div>
 
             <div>
-              <div class="flex items-center justify-between gap-2 mb-1">
-                <label for="llm-model" class="text-xs text-neutral-400">{locale.t('settings.prompt_assistant.external_model')}</label>
-                <button
-                  type="button"
-                  class="rounded border border-neutral-700 px-1.5 py-0.5 text-[10px] text-neutral-400 hover:bg-neutral-800 disabled:opacity-40"
-                  disabled={promptAssistant.providerBusy}
-                  onclick={() => run(() => promptAssistant.refreshExternalModels())}
-                >
-                  {locale.t('settings.prompt_assistant.load_models')}
-                </button>
-              </div>
-              <input
+              <ExternalModelCombobox
                 id="llm-model"
-                type="text"
-                list="llm-model-options"
+                label={locale.t('settings.prompt_assistant.external_model')}
                 value={provider?.model ?? ""}
+                models={promptAssistant.externalModels}
+                loading={promptAssistant.externalModelsLoading}
+                loaded={promptAssistant.externalModelsLoaded}
+                error={promptAssistant.externalModelsError}
                 disabled={promptAssistant.providerBusy}
-                onchange={(e) => run(() => promptAssistant.saveModel(e.currentTarget.value))}
                 placeholder="deepseek/deepseek-v4.1-flash"
-                class="w-full bg-neutral-800 border border-neutral-700 rounded-lg px-2 py-1.5 text-xs text-neutral-100 focus:outline-none focus:border-indigo-500 transition-colors disabled:opacity-50"
+                onsave={(model) => run(() => promptAssistant.saveModel(model))}
+                onload={() => promptAssistant.refreshExternalModels()}
               />
-              <datalist id="llm-model-options">
-                {#each promptAssistant.externalModels as model (model)}
-                  <option value={model}></option>
-                {/each}
-              </datalist>
               <p class="text-[10px] text-neutral-500 mt-1">{locale.t('settings.prompt_assistant.model_hint')}</p>
             </div>
 
@@ -664,7 +658,7 @@
               : provider?.api_key_configured
                 ? locale.t('settings.prompt_assistant.key_replace_placeholder')
                 : isComfy
-                  ? 'ck_...'
+                  ? 'comfyui-...'
                   : 'sk-...'}
             autocomplete="off"
             spellcheck="false"
@@ -736,36 +730,23 @@
       {/if}
 
       <div>
-        <div class="flex items-center justify-between gap-2 mb-1">
-          <label for="llm-model" class="text-xs text-neutral-400">{locale.t('settings.prompt_assistant.external_model')}</label>
-          <button
-            type="button"
-            class="rounded border border-neutral-700 px-1.5 py-0.5 text-[10px] text-neutral-400 hover:bg-neutral-800 disabled:opacity-40"
-            disabled={promptAssistant.providerBusy}
-            onclick={() => run(() => promptAssistant.refreshExternalModels())}
-          >
-            {locale.t('settings.prompt_assistant.load_models')}
-          </button>
-        </div>
-        <input
+        <ExternalModelCombobox
           id="llm-model"
-          type="text"
-          list="llm-model-options"
+          label={locale.t('settings.prompt_assistant.external_model')}
           value={provider?.model ?? ""}
+          models={promptAssistant.externalModels}
+          loading={promptAssistant.externalModelsLoading}
+          loaded={promptAssistant.externalModelsLoaded}
+          error={promptAssistant.externalModelsError}
           disabled={promptAssistant.providerBusy}
-          onchange={(e) => run(() => promptAssistant.saveModel(e.currentTarget.value))}
           placeholder={isCompanion
             ? locale.t('settings.prompt_assistant.companion_auto_model')
             : isComfy
               ? 'google/gemini-3.5-flash'
               : 'gpt-4o-mini'}
-          class="w-full bg-neutral-800 border border-neutral-700 rounded-lg px-2 py-1.5 text-xs text-neutral-100 focus:outline-none focus:border-indigo-500 transition-colors disabled:opacity-50"
+          onsave={(model) => run(() => promptAssistant.saveModel(model))}
+          onload={() => promptAssistant.refreshExternalModels()}
         />
-        <datalist id="llm-model-options">
-          {#each promptAssistant.externalModels as model (model)}
-            <option value={model}></option>
-          {/each}
-        </datalist>
         <p class="text-[10px] text-neutral-500 mt-1">{locale.t(isCompanion ? 'settings.prompt_assistant.companion_model_hint' : 'settings.prompt_assistant.model_hint')}</p>
       </div>
 
