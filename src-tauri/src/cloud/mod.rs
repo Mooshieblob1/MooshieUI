@@ -209,10 +209,14 @@ pub async fn set_api_key(
             // cannot land in between and be overwritten by an older copy.
             let mut config = state.config.write().await;
             *provider.owner_key_mut(&mut config) = value.map(str::to_string);
-            if provider == CloudProvider::Comfy && value.is_none() && config.llm_provider == "comfy"
-            {
-                config.llm_external_api_key.clear();
-                config.llm_external_enabled = false;
+            if provider == CloudProvider::Comfy && value.is_none() {
+                if let Some(entry) = config.llm_provider_credentials.get_mut("comfy") {
+                    entry.api_key.clear();
+                }
+                if config.llm_provider == "comfy" {
+                    config.llm_external_api_key.clear();
+                    config.llm_external_enabled = false;
+                }
             }
             crate::config::save_config(&config).map_err(AppError::Other)?;
         }
@@ -235,6 +239,11 @@ pub async fn resolve_comfy_api_key(
         if cfg.llm_provider == "comfy" {
             let key = cfg.llm_api_key();
             if !key.trim().is_empty() {
+                return Some(key);
+            }
+        }
+        if let Some(stashed) = cfg.llm_provider_credentials.get("comfy") {
+            if let Some(key) = crate::key_source::resolve(Some(&stashed.api_key)) {
                 return Some(key);
             }
         }

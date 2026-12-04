@@ -457,13 +457,18 @@ fn build_grok_image_body(plan: &ImagePlan, ref_data_uris: &[String]) -> (&'stati
 }
 
 fn build_minimax_image_body(plan: &ImagePlan, ref_urls: &[String]) -> (&'static str, Value) {
-    let area = if plan.resolution == "4k" { "4k" } else { "2k" };
-    let ratio = explicit_ratio(&plan.aspect_ratio, "1:1");
+    let area = if plan.resolution == "4k" { "4K" } else { "2K" };
+    let ratio =
+        if plan.aspect_ratio.trim().is_empty() || plan.aspect_ratio.eq_ignore_ascii_case("auto") {
+            "auto"
+        } else {
+            plan.aspect_ratio.as_str()
+        };
     if ref_urls.is_empty() {
         (
             MINIMAX_IMAGE_GENERATIONS_PATH,
             json!({
-                "model": "minimax-h3-image",
+                "model": "MiniMax-H3-Image",
                 "prompt": plan.prompt,
                 "area": area,
                 "aspect_ratio": ratio,
@@ -475,7 +480,7 @@ fn build_minimax_image_body(plan: &ImagePlan, ref_urls: &[String]) -> (&'static 
         (
             MINIMAX_IMAGE_EDITS_PATH,
             json!({
-                "model": "minimax-h3-image",
+                "model": "MiniMax-H3-Image",
                 "prompt": plan.prompt,
                 "images": ref_urls.iter().map(|url| json!({ "image_url": url })).collect::<Vec<_>>(),
                 "area": area,
@@ -1114,7 +1119,7 @@ pub async fn start(
         .await
         .ok_or_else(|| {
             AppError::Other(
-                "No Comfy Credits API key configured. Add your ck_... key in Settings > Cloud Providers."
+                "No Comfy Credits API key configured. Add your Comfy API key in Settings > Cloud voice and video."
                     .into(),
             )
         })?;
@@ -1257,8 +1262,20 @@ mod tests {
         mm_p.edit_reference_images = vec!["a.png".into()];
         let mm = build_plan(&mm_p, 17).unwrap();
         assert_eq!(mm.prompt, "Image 1 standing");
-        let (mm_path, _) = build_minimax_image_body(&mm, &["https://c/a.png".into()]);
+        let (mm_path, mm_body) = build_minimax_image_body(&mm, &["https://c/a.png".into()]);
         assert_eq!(mm_path, MINIMAX_IMAGE_EDITS_PATH);
+        assert_eq!(mm_body["model"], "MiniMax-H3-Image");
+        assert_eq!(mm_body["area"], "2K");
+
+        let mut mm_auto_p = image_params("comfy-partner:minimax-h3-image");
+        mm_auto_p.comfy_partner_aspect_ratio = "auto".into();
+        mm_auto_p.comfy_partner_resolution = "4k".into();
+        let mm_auto = build_plan(&mm_auto_p, 17).unwrap();
+        let (mm_gen_path, mm_gen_body) = build_minimax_image_body(&mm_auto, &[]);
+        assert_eq!(mm_gen_path, MINIMAX_IMAGE_GENERATIONS_PATH);
+        assert_eq!(mm_gen_body["model"], "MiniMax-H3-Image");
+        assert_eq!(mm_gen_body["area"], "4K");
+        assert_eq!(mm_gen_body["aspect_ratio"], "auto");
 
         let mut qwen_p = image_params("comfy-partner:qwen-image-3-pro");
         qwen_p.positive_prompt = "@Image1 smiling".into();

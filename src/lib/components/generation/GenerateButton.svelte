@@ -18,6 +18,7 @@
   import { shortcuts } from "../../stores/shortcuts.svelte.js";
   import ActivePreciseRefsStrip from "./ActivePreciseRefsStrip.svelte";
   import NovelAiUsage from "./NovelAiUsage.svelte";
+  import ComfyCreditsUsage from "./ComfyCreditsUsage.svelte";
   import { novelai } from "../../stores/novelai.svelte.js";
   import { comfyCredits } from "../../stores/comfyCredits.svelte.js";
   import { estimateComfyH3CostUsd } from "../../utils/comfyVideo.js";
@@ -994,6 +995,8 @@
 {#if generation.showNovelaiUsage}
   <NovelAiUsage />
 {/if}
+
+<ComfyCreditsUsage />
 
 <ActivePreciseRefsStrip {compact} onJumpToPreciseRef={onOpenPreciseReferences} />
 

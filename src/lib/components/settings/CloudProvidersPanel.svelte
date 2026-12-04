@@ -47,11 +47,21 @@
 
   async function refresh() {
     try {
-      status = await cloudKeyStatus();
+      const next = await cloudKeyStatus();
+      status = next;
       loadError = null;
+      if (next.comfy && !comfyCredits.configured) {
+        void comfyCredits.refresh();
+      } else {
+        void comfyCredits.ensureLoaded();
+      }
     } catch (e) {
       loadError = e instanceof Error ? e.message : String(e);
     }
+  }
+
+  async function refreshComfy() {
+    await Promise.all([refresh(), keyEnv.refresh(), comfyCredits.refresh()]);
   }
 
   $effect(() => {
@@ -113,7 +123,7 @@
               : status[provider.id]
                 ? locale.t('settings.cloud.key_set')
                 : provider.id === 'comfy'
-                  ? 'ck_...'
+                  ? 'comfyui-...'
                   : locale.t('settings.cloud.key_placeholder', { provider: provider.name })}
             class="flex-1 min-w-0 bg-neutral-800 border border-neutral-700 rounded-lg px-3 py-2 text-sm text-neutral-100 placeholder-neutral-500 focus:outline-none focus:border-indigo-500 transition-colors font-mono"
           />
@@ -174,6 +184,15 @@
             >
               {locale.t('prompt_assistant.comfy_buy_credits')}
             </a>
+            <span class="text-neutral-600" aria-hidden="true">·</span>
+            <button
+              type="button"
+              disabled={comfyCredits.loading || saving !== null}
+              onclick={() => void refreshComfy()}
+              class="rounded border border-neutral-700 px-1.5 py-0.5 text-[10px] text-neutral-300 hover:bg-neutral-800 disabled:opacity-40 cursor-pointer"
+            >
+              {locale.t('common.refresh')}
+            </button>
           </div>
         {/if}
         {#if isOwner}

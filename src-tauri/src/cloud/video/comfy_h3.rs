@@ -425,33 +425,51 @@ fn build_minimax_h3_body(
     last_url: Option<&str>,
     ref_urls: &[String],
 ) -> Value {
+    let mut content = vec![json!({
+        "type": "text",
+        "text": plan.prompt,
+    })];
+    let ratio: Option<String> = if plan.variant == "ref2va" {
+        for url in ref_urls {
+            content.push(json!({
+                "type": "image_url",
+                "image_url": { "url": url },
+                "role": "reference_image",
+            }));
+        }
+        Some(if plan.aspect_ratio == "auto" {
+            "adaptive".to_string()
+        } else {
+            plan.aspect_ratio.clone()
+        })
+    } else if let Some(first) = first_url {
+        content.push(json!({
+            "type": "image_url",
+            "image_url": { "url": first },
+            "role": "first_frame",
+        }));
+        if let Some(last) = last_url {
+            content.push(json!({
+                "type": "image_url",
+                "image_url": { "url": last },
+                "role": "last_frame",
+            }));
+        }
+        None
+    } else {
+        Some(explicit_ratio_or_default(&plan.aspect_ratio, "16:9"))
+    };
+
     let mut body = json!({
         "model": "MiniMax-H3",
-        "prompt": plan.prompt,
-        "duration": plan.duration,
+        "content": content,
         "resolution": plan.resolution,
-        "prompt_optimizer": true,
+        "duration": plan.duration,
+        "seed": plan.seed_u32,
+        "aigc_watermark": false,
     });
-    if plan.variant == "ref2va" {
-        body["subject_reference"] = json!([
-            {
-                "type": "character",
-                "image": ref_urls,
-            }
-        ]);
-        if plan.aspect_ratio != "auto" {
-            body["ratio"] = json!(explicit_ratio_or_default(&plan.aspect_ratio, "16:9"));
-        }
-    } else if let Some(first) = first_url {
-        body["first_frame_image"] = json!(first);
-        if let Some(last) = last_url {
-            body["last_frame_image"] = json!(last);
-        }
-        if plan.aspect_ratio != "auto" && plan.aspect_ratio != "adaptive" {
-            body["ratio"] = json!(plan.aspect_ratio);
-        }
-    } else {
-        body["ratio"] = json!(explicit_ratio_or_default(&plan.aspect_ratio, "16:9"));
+    if let Some(r) = ratio {
+        body["ratio"] = json!(r);
     }
     body
 }
@@ -1529,7 +1547,7 @@ pub async fn start(
         .await
         .ok_or_else(|| {
             AppError::Other(
-                "No Comfy Credits API key configured. Add your ck_... key in Settings > Cloud Providers."
+                "No Comfy Credits API key configured. Add your Comfy API key in Settings > Cloud voice and video."
                     .into(),
             )
         })?;
@@ -1682,8 +1700,38 @@ mod tests {
         let h3_plan = build_plan(&video_params("minimax_h3", "fl2va"), 99).unwrap();
         let h3_body = build_minimax_h3_body(&h3_plan, None, None, &[]);
         assert_eq!(h3_body["model"], "MiniMax-H3");
+        assert_eq!(h3_body["content"][0]["type"], "text");
+        assert_eq!(
+            h3_body["content"][0]["text"],
+            "A girl walking under cherry blossoms"
+        );
         assert_eq!(h3_body["resolution"], "768P");
         assert_eq!(h3_body["ratio"], "16:9");
+        assert_eq!(h3_body["seed"], 99);
+        assert_eq!(h3_body["aigc_watermark"], false);
+
+        let h3_fl_body = build_minimax_h3_body(
+            &h3_plan,
+            Some("https://cdn.example/first.png"),
+            Some("https://cdn.example/last.png"),
+            &[],
+        );
+        assert!(h3_fl_body.get("ratio").is_none());
+        assert_eq!(h3_fl_body["content"][1]["role"], "first_frame");
+        assert_eq!(h3_fl_body["content"][2]["role"], "last_frame");
+
+        let mut h3_ref_params = video_params("minimax_h3", "ref2va");
+        h3_ref_params.video_aspect_ratio = "auto".into();
+        h3_ref_params.video_ref_images = vec!["ref.png".into()];
+        let h3_ref_plan = build_plan(&h3_ref_params, 17).unwrap();
+        let h3_ref_body = build_minimax_h3_body(
+            &h3_ref_plan,
+            None,
+            None,
+            &["https://cdn.example/ref.png".into()],
+        );
+        assert_eq!(h3_ref_body["ratio"], "adaptive");
+        assert_eq!(h3_ref_body["content"][1]["role"], "reference_image");
 
         let mut max_params = video_params("minimax_h3_max", "ref2va");
         max_params.positive_prompt = "@Image1 walks".into();
