@@ -527,13 +527,68 @@ pub fn codex(setting: Setting, models: &Value, model: &str) -> Option<String> {
     pick(setting, &efforts)
 }
 
-/// The ACP config option and value that set the thinking level for a Gemini
-/// (Antigravity) session, when the session offers one.
-///
-/// ACP marks such an option with the `thought_level` category; its values can
-/// be listed flat or in groups. Values are matched case-insensitively and the
-/// option's own spelling is what goes back.
-pub fn acp_thought_level(setting: Setting, options: &Value) -> Option<(String, String)> {
+/// Extract a reasoning effort baked directly into a model id or display name
+/// (e.g., `gemini-4-neon-low`, `Neon Low`, `Gemini 4 Neon (Extra High)`).
+/// Returns `None` for models that do not specify a level in their name.
+pub fn model_reasoning_level(model: &str) -> Option<&'static str> {
+    let m = model.trim().to_ascii_lowercase();
+    if m.is_empty() {
+        return None;
+    }
+    if let Some(inner) = m
+        .strip_suffix(')')
+        .and_then(|s| s.rsplit_once('('))
+        .map(|(_, i)| i)
+    {
+        let normalized: String = inner
+            .split(|c: char| c.is_ascii_whitespace() || c == '-' || c == '_')
+            .filter(|p| !p.is_empty())
+            .collect::<Vec<_>>()
+            .join(" ");
+        return match normalized.as_str() {
+            "none" => Some("none"),
+            "minimal" => Some("minimal"),
+            "low" => Some("low"),
+            "med" | "medium" => Some("medium"),
+            "high" => Some("high"),
+            "xhigh" | "extra high" => Some("xhigh"),
+            "max" => Some("max"),
+            _ => None,
+        };
+    }
+    for (suffix, level) in [
+        ("extra-high", "xhigh"),
+        ("extra_high", "xhigh"),
+        ("extra high", "xhigh"),
+        ("xhigh", "xhigh"),
+        ("high", "high"),
+        ("medium", "medium"),
+        ("minimal", "minimal"),
+        ("low", "low"),
+    ] {
+        if let Some(prefix) = m.strip_suffix(suffix) {
+            let delimited = prefix.is_empty()
+                || prefix.ends_with(|c: char| {
+                    c.is_ascii_whitespace() || matches!(c, '-' | '_' | '/' | ':')
+                });
+            if delimited {
+                if level == "medium" && prefix.contains("mistral") {
+                    return None;
+                }
+                return Some(level);
+            }
+        }
+    }
+    None
+}
+
+struct AcpThoughtOption<'a> {
+    id: String,
+    current: Option<&'a str>,
+    values: Vec<&'a str>,
+}
+
+fn parse_acp_thought_option(options: &Value) -> Option<AcpThoughtOption<'_>> {
     let option = options
         .as_array()?
         .iter()
@@ -546,17 +601,81 @@ pub fn acp_thought_level(setting: Setting, options: &Value) -> Option<(String, S
             None => values.extend(item["value"].as_str()),
         }
     }
+    Some(AcpThoughtOption {
+        id,
+        current: option["currentValue"].as_str(),
+        values,
+    })
+}
+
+fn pick_target_level<'a>(target: &str, values: &[&'a str]) -> Option<&'a str> {
+    let lower = |s: &str| s.trim().to_ascii_lowercase();
+    if let Some(exact) = values.iter().find(|v| lower(v) == target) {
+        return Some(exact);
+    }
+    let wanted = rank(target)?;
+    let allow_none = target == "none";
+    let usable: Vec<(usize, &str)> = values
+        .iter()
+        .filter_map(|&v| {
+            rank(&lower(v))
+                .filter(|&r| allow_none || r > 0)
+                .map(|r| (r, v))
+        })
+        .collect();
+    let below = usable
+        .iter()
+        .filter(|(r, _)| *r < wanted)
+        .max_by_key(|(r, _)| *r);
+    let above = usable
+        .iter()
+        .filter(|(r, _)| *r > wanted)
+        .min_by_key(|(r, _)| *r);
+    below.or(above).map(|(_, v)| *v)
+}
+
+/// The ACP config option and value that set the thinking level for a Gemini
+/// (Antigravity) session, when the session offers one.
+///
+/// ACP marks such an option with the `thought_level` category; its values can
+/// be listed flat or in groups. Values are matched case-insensitively and the
+/// option's own spelling is what goes back.
+pub fn acp_thought_level(setting: Setting, options: &Value) -> Option<(String, String)> {
+    let opt = parse_acp_thought_option(options)?;
     let lower = |s: &str| s.trim().to_ascii_lowercase();
     let efforts = ModelEfforts {
-        supported: values.iter().map(|v| lower(v)).collect(),
-        default: option["currentValue"].as_str().map(lower),
+        supported: opt.values.iter().map(|v| lower(v)).collect(),
+        default: opt.current.map(lower),
     };
     let chosen = pick(setting, &efforts)?;
-    let value = values.into_iter().find(|v| lower(v) == chosen)?;
-    if option["currentValue"].as_str() == Some(value) {
+    let value = opt.values.into_iter().find(|v| lower(v) == chosen)?;
+    if opt.current == Some(value) {
         return None;
     }
-    Some((id, value.to_string()))
+    Some((opt.id, value.to_string()))
+}
+
+/// Resolve the ACP `thought_level` option for a specific model name.
+///
+/// When `model` itself encodes a reasoning tier (such as `gemini-4-neon-low` or
+/// `Neon Low`), that tier is honored directly and `setting` (the global dropdown)
+/// is never allowed to override or raise it. Otherwise delegates to
+/// [`acp_thought_level`].
+pub fn acp_thought_level_for_model(
+    setting: Setting,
+    model: &str,
+    options: &Value,
+) -> Option<(String, String)> {
+    let Some(baked) = model_reasoning_level(model) else {
+        return acp_thought_level(setting, options);
+    };
+    let opt = parse_acp_thought_option(options)?;
+    let value = pick_target_level(baked, &opt.values)?;
+    let lower = |s: &str| s.trim().to_ascii_lowercase();
+    if opt.current.is_some_and(|c| lower(c) == lower(value)) {
+        return None;
+    }
+    Some((opt.id, value.to_string()))
 }
 
 #[cfg(test)]
@@ -740,6 +859,82 @@ mod tests {
         );
         assert_eq!(acp_thought_level(Setting::Low, &json!([])), None);
         assert_eq!(acp_thought_level(Setting::Low, &Value::Null), None);
+    }
+
+    #[test]
+    fn model_reasoning_level_spots_baked_in_tiers() {
+        for (model, expected) in [
+            ("gemini-4-neon-low", Some("low")),
+            ("gemini-4-neon-medium", Some("medium")),
+            ("gemini-4-neon-high", Some("high")),
+            ("gemini-4-neon-xhigh", Some("xhigh")),
+            ("gemini-4-neon-extra-high", Some("xhigh")),
+            ("Gemini 4 Neon (Low)", Some("low")),
+            ("Gemini 4 Neon (Extra High)", Some("xhigh")),
+            ("Neon Low", Some("low")),
+            ("o3-mini-high", Some("high")),
+            ("gemini-3-pro-high", Some("high")),
+            ("google/gemini-4-neon", None),
+            ("claude-sonnet-5", None),
+            ("grok-4.7", None),
+            ("mistralai/mistral-medium", None),
+            ("qwen/qwen3-max", None),
+            ("minimax/minimax-m1", None),
+            ("", None),
+        ] {
+            assert_eq!(model_reasoning_level(model), expected, "{model}");
+        }
+    }
+
+    #[test]
+    fn acp_thought_level_for_model_respects_baked_in_tier() {
+        let options = json!([
+            { "id": "model", "category": "model", "currentValue": "gemini-4-neon", "options": [] },
+            { "id": "thought_level", "category": "thought_level", "currentValue": "HIGH",
+              "options": [{ "value": "LOW" }, { "value": "MEDIUM" }, { "value": "HIGH" }] }
+        ]);
+        // Baked-in Low overrides Setting::High and aligns HIGH -> LOW.
+        assert_eq!(
+            acp_thought_level_for_model(Setting::High, "Neon Low", &options),
+            Some(("thought_level".into(), "LOW".into()))
+        );
+        // Baked-in High is never downgraded by Setting::Low, and already-matching currentValue is None.
+        assert_eq!(
+            acp_thought_level_for_model(Setting::Low, "gemini-4-neon-high", &options),
+            None
+        );
+        // Case-insensitive currentValue check avoids redundant RPC calls.
+        let already_low = json!([
+            { "id": "thought_level", "category": "thought_level", "currentValue": "low",
+              "options": [{ "value": "LOW" }, { "value": "HIGH" }] }
+        ]);
+        assert_eq!(
+            acp_thought_level_for_model(Setting::High, "gemini-4-neon-low", &already_low),
+            None
+        );
+        // Snapping xhigh when ACP only exposes LOW/MEDIUM/HIGH snaps to HIGH.
+        let low_current = json!([
+            { "id": "thought_level", "category": "thought_level", "currentValue": "LOW",
+              "options": [{ "value": "LOW" }, { "value": "MEDIUM" }, { "value": "HIGH" }] }
+        ]);
+        assert_eq!(
+            acp_thought_level_for_model(Setting::Low, "gemini-4-neon-xhigh", &low_current),
+            Some(("thought_level".into(), "HIGH".into()))
+        );
+        // Without a thought_level option, nothing is returned.
+        assert_eq!(
+            acp_thought_level_for_model(Setting::High, "Neon Low", &json!([])),
+            None
+        );
+        // Models without a baked-in tier still follow the dropdown setting.
+        assert_eq!(
+            acp_thought_level_for_model(Setting::Low, "gemini-4-neon", &options),
+            Some(("thought_level".into(), "LOW".into()))
+        );
+        assert_eq!(
+            acp_thought_level_for_model(Setting::Low, "", &options),
+            Some(("thought_level".into(), "LOW".into()))
+        );
     }
 
     #[test]

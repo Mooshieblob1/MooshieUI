@@ -409,6 +409,51 @@ pub async fn disconnect(provider: &str) -> Result<(), AppError> {
     Ok(())
 }
 
+fn gemini_models_from_session(session: &Value) -> Vec<String> {
+    let available: Vec<String> = session["models"]["availableModels"]
+        .as_array()
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|m| m["modelId"].as_str().map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default();
+    if !available.is_empty() {
+        return available;
+    }
+    let Some(options) = session["configOptions"].as_array() else {
+        return Vec::new();
+    };
+    let Some(model_opt) = options.iter().find(|o| o["category"] == "model") else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    if let Some(items) = model_opt["options"].as_array() {
+        for item in items {
+            if let Some(group) = item["options"].as_array() {
+                out.extend(
+                    group
+                        .iter()
+                        .filter_map(|v| v["value"].as_str().map(str::to_string)),
+                );
+            } else if let Some(val) = item["value"].as_str() {
+                out.push(val.to_string());
+            }
+        }
+    }
+    out
+}
+
+fn acp_model_config_id(options: &Value) -> &str {
+    options
+        .as_array()
+        .and_then(|items| items.iter().find(|o| o["category"] == "model"))
+        .and_then(|o| o["id"].as_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or("model")
+}
+
 pub async fn models(provider: &str) -> Result<Vec<String>, AppError> {
     bounded(120, None, async {
         require_connected(provider)?;
@@ -416,34 +461,27 @@ pub async fn models(provider: &str) -> Result<Vec<String>, AppError> {
         require_connected(provider)?;
         let cwd = Scratch::new(&root(provider)?, "models")?;
         let (mut rpc, _) = initialize(provider, &account_path(provider)?, &cwd.0, guard).await?;
-        let result = if provider == "chatgpt" {
+        if provider == "chatgpt" {
             validate_chatgpt_account(
                 &rpc.call("account/read", json!({"refreshToken":false}))
                     .await?,
             )?;
-            rpc.call("model/list", json!({})).await?["data"].clone()
+            let result = rpc.call("model/list", json!({})).await?["data"].clone();
+            Ok(result
+                .as_array()
+                .map(|items| {
+                    items
+                        .iter()
+                        .filter_map(|m| m["model"].as_str().map(str::to_string))
+                        .collect()
+                })
+                .unwrap_or_default())
         } else {
-            rpc.call("session/new", json!({"cwd":cwd.0,"mcpServers":[]}))
-                .await?["models"]["availableModels"]
-                .clone()
-        };
-        Ok(result
-            .as_array()
-            .map(|items| {
-                items
-                    .iter()
-                    .filter_map(|m| {
-                        m[if provider == "chatgpt" {
-                            "model"
-                        } else {
-                            "modelId"
-                        }]
-                        .as_str()
-                        .map(str::to_string)
-                    })
-                    .collect()
-            })
-            .unwrap_or_default())
+            let session = rpc
+                .call("session/new", json!({"cwd":cwd.0,"mcpServers":[]}))
+                .await?;
+            Ok(gemini_models_from_session(&session))
+        }
     })
     .await
 }
@@ -517,7 +555,9 @@ pub async fn chat(
         require_connected(provider)?;
         let account = account_path(provider)?;
         let cwd = Scratch::new(&root(provider)?, "request")?;
+        let init_started = std::time::Instant::now();
         let (mut rpc, capabilities) = initialize(provider, &account, &cwd.0, guard).await?;
+        let init_ms = init_started.elapsed().as_millis();
         if provider == "chatgpt" {
             if audio.is_some() { return Err(error("ChatGPT subscription sign-in does not support music audio analysis. Choose Gemini sign-in or an audio-capable API provider.")); }
             validate_chatgpt_account(&rpc.call("account/read", json!({"refreshToken":false})).await?)?;
@@ -539,21 +579,65 @@ pub async fn chat(
             if !images.is_empty() && capabilities["agentCapabilities"]["promptCapabilities"]["image"] != true {
                 return Err(error("This Gemini companion cannot accept images."));
             }
+            let session_started = std::time::Instant::now();
             let session = rpc.call("session/new", json!({"cwd":cwd.0,"mcpServers":[]})).await?;
+            let session_ms = session_started.elapsed().as_millis();
             let id = session["sessionId"].as_str().ok_or_else(|| error("Gemini returned no session."))?;
             let mut options = session["configOptions"].clone();
-            if !model.trim().is_empty() {
-                let updated = rpc.call("session/set_config_option", json!({"sessionId":id,"configId":"model","value":model})).await?;
+            let model_started = std::time::Instant::now();
+            let model = model.trim();
+            if !model.is_empty() {
+                let config_id = acp_model_config_id(&options).to_string();
+                let updated = match rpc
+                    .call(
+                        "session/set_config_option",
+                        json!({"sessionId":id,"configId":config_id,"value":model}),
+                    )
+                    .await
+                {
+                    Ok(resp) => resp,
+                    Err(_) => {
+                        rpc.call(
+                            "session/set_model",
+                            json!({"sessionId":id,"modelId":model}),
+                        )
+                        .await?
+                    }
+                };
                 // A model switch can change which thinking levels are offered.
-                if updated["configOptions"].is_array() { options = updated["configOptions"].clone(); }
-            }
-            if let Some((option, value)) = super::reasoning::acp_thought_level(effort, &options) {
-                // Best effort: a companion that refuses still answers at its default.
-                if let Err(e) = rpc.call("session/set_config_option", json!({"sessionId":id,"configId":option,"value":value})).await {
-                    log::warn!("[prompt-assistant] Gemini kept its default thinking level: {e}");
+                if updated["configOptions"].is_array() {
+                    options = updated["configOptions"].clone();
                 }
             }
-            let mut prompt = vec![json!({"type":"text","text":format!("{system}\n\n{user}\n\nReturn only the requested answer. Do not use tools.")})];
+            let model_set_ms = if model.is_empty() {
+                0
+            } else {
+                model_started.elapsed().as_millis()
+            };
+            let thought_status = if let Some((option, value)) =
+                super::reasoning::acp_thought_level_for_model(effort, model, &options)
+            {
+                let level_label = value.to_ascii_lowercase();
+                // Best effort: a companion that refuses still answers at its default.
+                if let Err(e) = rpc
+                    .call(
+                        "session/set_config_option",
+                        json!({"sessionId":id,"configId":option,"value":value}),
+                    )
+                    .await
+                {
+                    log::warn!("[prompt-assistant] Gemini kept its default thinking level: {e}");
+                    "failed".to_string()
+                } else {
+                    format!("set:{level_label}")
+                }
+            } else {
+                "unchanged".to_string()
+            };
+            log::info!(
+                "[prompt-assistant] gemini-cli ready: init={init_ms}ms session={session_ms}ms model_set={model_set_ms}ms thought_level={thought_status}"
+            );
+            let mut prompt = vec![json!({"type":"text","text":format!("Reply-only text request. Do not use tools, inspect files, or run commands; return only the requested text.\n\n{system}\n\n{user}\n\nReturn only the requested answer. Do not use tools.")})];
             for image in images { prompt.push(json!({"type":"image","mimeType":image.media_type,"data":image.base64})); }
             if let Some(audio) = audio { prompt.push(json!({"type":"audio","mimeType":"audio/mpeg","data":STANDARD.encode(audio)})); }
             rpc.gemini_prompt(id, json!(prompt)).await
@@ -646,6 +730,48 @@ mod tests {
         ] {
             assert!(!valid_openai_login_url(url));
         }
+    }
+
+    #[test]
+    fn gemini_models_and_config_id_fall_back_to_config_options() {
+        let primary = json!({
+            "models": {
+                "availableModels": [
+                    { "modelId": "gemini-4-neon-low" },
+                    { "modelId": "gemini-4-neon-high" }
+                ]
+            },
+            "configOptions": [
+                { "id": "selected_model", "category": "model", "options": [{ "value": "fallback-m" }] }
+            ]
+        });
+        assert_eq!(
+            gemini_models_from_session(&primary),
+            vec!["gemini-4-neon-low", "gemini-4-neon-high"]
+        );
+        assert_eq!(
+            acp_model_config_id(&primary["configOptions"]),
+            "selected_model"
+        );
+
+        let fallback = json!({
+            "models": { "availableModels": [] },
+            "configOptions": [
+                {
+                    "id": "model",
+                    "category": "model",
+                    "options": [
+                        { "value": "gemini-4-neon-low" },
+                        { "group": "pro", "options": [{ "value": "gemini-4-neon-high" }] }
+                    ]
+                }
+            ]
+        });
+        assert_eq!(
+            gemini_models_from_session(&fallback),
+            vec!["gemini-4-neon-low", "gemini-4-neon-high"]
+        );
+        assert_eq!(acp_model_config_id(&Value::Null), "model");
     }
 
     #[tokio::test]

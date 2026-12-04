@@ -10,7 +10,11 @@ import {
 } from "../../src/lib/utils/characterMemory.ts";
 import { isProviderRefusal, isTextRefusal } from "../../src/lib/utils/contentSafety.ts";
 import { h3RewriteSystemPrompt } from "../../src/lib/utils/h3Prompt.ts";
-import { resolveLlmModelTier, supportsExternalJsonMode } from "../../src/lib/utils/llmTier.ts";
+import {
+  modelEncodesReasoningLevel,
+  resolveLlmModelTier,
+  supportsExternalJsonMode,
+} from "../../src/lib/utils/llmTier.ts";
 import {
   classifyOpenRouterError,
   formatUsd,
@@ -261,4 +265,32 @@ test("openrouterUi classifies 402/429 errors, resolves active preset, and format
     resolveActiveOpenRouterPreset({ provider: "openrouter", openrouter_preset: "custom", model: "b/bal" }, manifest),
     "custom",
   );
+});
+
+test("modelEncodesReasoningLevel detects models with baked-in reasoning effort", () => {
+  for (const m of [
+    "gemini-4-neon-low",
+    "gemini-4-neon-medium",
+    "gemini-4-neon-high",
+    "gemini-4-neon-xhigh",
+    "Gemini 4 Neon (Low)",
+    "Gemini 4 Neon (Extra High)",
+    "Neon Low",
+    "grok-4.20-0309-non-reasoning",
+    "o3-mini-high",
+  ]) {
+    assert.equal(modelEncodesReasoningLevel(m), true, `expected encoded level: ${m}`);
+  }
+  for (const m of [
+    "google/gemini-4-neon",
+    "claude-sonnet-5",
+    "grok-4.7",
+    "mistralai/mistral-medium",
+    "qwen/qwen3-max",
+    "minimax/minimax-m1",
+    "",
+    null,
+  ]) {
+    assert.equal(modelEncodesReasoningLevel(m), false, `expected no encoded level: ${m}`);
+  }
 });

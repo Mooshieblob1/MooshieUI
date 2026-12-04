@@ -18,6 +18,7 @@
     resolveActiveOpenRouterPreset,
     safeXaiUrl,
   } from "../../utils/openrouterUi.js";
+  import { modelEncodesReasoningLevel } from "../../utils/llmTier.js";
 
   /**
    * Provider picker and auth row for the external LLM path.
@@ -108,6 +109,9 @@
   );
   const visibleProviderIds = $derived(
     PROVIDER_IDS.filter((id) => id !== "comfy" || comfyCredits.eligible || providerId === "comfy"),
+  );
+  const showReasoningEffort = $derived(
+    EFFORT_PROVIDERS.includes(providerId) && !modelEncodesReasoningLevel(provider?.model),
   );
 
   $effect(() => {
@@ -787,7 +791,7 @@
       </label>
     {/if}
 
-    {#if EFFORT_PROVIDERS.includes(providerId)}
+    {#if showReasoningEffort}
       <div>
         <label for="llm-reasoning-effort" class="text-xs text-neutral-400 block mb-1">{locale.t('settings.prompt_assistant.reasoning_effort')}</label>
         <select

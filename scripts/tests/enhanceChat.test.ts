@@ -19,7 +19,11 @@ import {
 } from "../../src/lib/utils/enhancerSession.ts";
 import { isEmptyPlaceholder, stripEmptyPlaceholder } from "../../src/lib/utils/emptyPlaceholder.ts";
 import { h3LivePromptBlock } from "../../src/lib/utils/h3Prompt.ts";
-import { parseNaiEnvelope, parseNaiResponse } from "../../src/lib/utils/naiParse.ts";
+import {
+  normalizeNaiResponse,
+  parseNaiEnvelope,
+  parseNaiResponse,
+} from "../../src/lib/utils/naiParse.ts";
 
 test("a reply before the prompt is split off", () => {
   assert.deepEqual(splitReply("<reply>Made it rainy.</reply>\n1girl, rain, night"), {
@@ -238,4 +242,43 @@ test("parseNaiResponse and parseNaiEnvelope strip placeholders from base UC, cha
   assert.equal(jsonEnv.parsed.note, "");
   assert.deepEqual(jsonEnv.parsed.canon, ["Canon hair is longer"]);
   assert.deepEqual(jsonEnv.parsed.memory, []);
+});
+
+test("parseNaiResponse and normalizeNaiResponse handle Gemini markdown headings, bold labels, thought blocks, and Text headers", () => {
+  const boldColonInside = parseNaiResponse(
+    `**BASE:** 1girl, solo, cafe\n\nShe sips coffee.\n\n**UC:**\n\n**CHAR 1:** girl, red hair\n\n**CHAR 1 UC:** blue jacket\n\n**NOTE:** None`,
+  );
+  assert.equal(boldColonInside.base, "1girl, solo, cafe\n\nShe sips coffee.");
+  assert.equal(boldColonInside.uc, "");
+  assert.deepEqual(boldColonInside.characters, ["girl, red hair"]);
+  assert.deepEqual(boldColonInside.characterUcs, ["blue jacket"]);
+  assert.equal(boldColonInside.note, "");
+
+  const markdownHeadings = parseNaiResponse(
+    `### BASE\n1girl, park\n\n### UC\n\n### CHAR 1:\ngirl, blue eyes\n\n## CHAR 2\nboy, green eyes`,
+  );
+  assert.equal(markdownHeadings.base, "1girl, park");
+  assert.equal(markdownHeadings.uc, "");
+  assert.deepEqual(markdownHeadings.characters, ["girl, blue eyes", "boy, green eyes"]);
+
+  const standaloneBold = parseNaiResponse(
+    `**BASE**\n1girl, sunlit room\n\n**UC**\n(empty)`,
+  );
+  assert.equal(standaloneBold.base, "1girl, sunlit room");
+  assert.equal(standaloneBold.uc, "");
+
+  const ordinaryProse = parseNaiResponse(
+    `<thought>internal chain</thought>\nBase of the cliff, sunset\nNote in her hand\nMemory lane, warm light`,
+  );
+  assert.equal(ordinaryProse.base, "Base of the cliff, sunset\nNote in her hand\nMemory lane, warm light");
+  assert.equal(ordinaryProse.note, "");
+  assert.deepEqual(ordinaryProse.memory, []);
+
+  const textSubheadings = normalizeNaiResponse(
+    parseNaiResponse(
+      `BASE:\n1girl, cafe, speech bubble, english text\n\nShe waves.\n\n**Text:**\nWAIT UP\n\nUC:\n\n### Text: Hello`,
+    ),
+  );
+  assert.equal(textSubheadings.base, "1girl, cafe, speech bubble, english text\n\nShe waves.\n\nText:\nWAIT UP");
+  assert.equal(textSubheadings.uc, "Text: Hello");
 });

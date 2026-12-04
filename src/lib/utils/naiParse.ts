@@ -83,18 +83,80 @@ export function serializeNaiFields(fields: {
 const LONG_DASHES = /[–—]/;
 
 const FENCE_LINE = /^\s*```/;
-const LABEL_BASE = /^\s*(?:\*\*)?base(?:\s*prompt)?(?:\*\*)?\s*:\s*/i;
-const LABEL_UC =
-  /^\s*(?:\*\*)?(?:uc|undesired(?:\s*content)?|negative(?:\s*prompt)?)(?:\*\*)?\s*:\s*/i;
-const LABEL_CHAR = /^\s*(?:\*\*)?char(?:acter)?\s*\d*(?:\*\*)?\s*:\s*/i;
-/** A box's own undesired content: `CHAR 2 UC:`. Checked before `LABEL_CHAR`. */
-const LABEL_CHAR_UC =
-  /^\s*(?:\*\*)?char(?:acter)?\s*(\d*)\s*(?:uc|undesired(?:\s*content)?|negative(?:\s*prompt)?)(?:\*\*)?\s*:\s*/i;
-const LABEL_NOTE = /^\s*(?:\*\*)?note(?:\*\*)?\s*:\s*/i;
-const LABEL_CANON = /^\s*(?:\*\*)?canon(?:\s*conflicts?)?(?:\*\*)?\s*:\s*/i;
-const LABEL_MEMORY = /^\s*(?:\*\*)?memory(?:\*\*)?\s*:\s*/i;
 
 type Field = "base" | "uc" | "char" | "charUc" | "note" | "canon" | "memory" | null;
+
+function compileFieldMatchers(
+  field: Exclude<Field, null>,
+  bodyPattern: string,
+): { field: Exclude<Field, null>; patterns: [RegExp, RegExp, RegExp] } {
+  return {
+    field,
+    patterns: [
+      new RegExp(
+        `^\\s*(?:#{1,6}\\s+)?(?:\\*\\*)?(?:${bodyPattern})(?:\\*\\*)?\\s*:\\s*(?:\\*\\*\\s*)?`,
+        "i",
+      ),
+      new RegExp(
+        `^\\s*#{1,6}\\s+(?:\\*\\*)?(?:${bodyPattern})(?:\\*\\*)?\\s*$`,
+        "i",
+      ),
+      new RegExp(`^\\s*\\*\\*(?:${bodyPattern})\\*\\*\\s*$`, "i"),
+    ],
+  };
+}
+
+/** `CHAR n UC:` must stay ahead of `CHAR n:` so its suffix is not swallowed. */
+const FIELD_MATCHERS = [
+  compileFieldMatchers("base", String.raw`base(?:\s*prompt)?`),
+  compileFieldMatchers("uc", String.raw`(?:uc|undesired(?:\s*content)?|negative(?:\s*prompt)?)`),
+  compileFieldMatchers(
+    "charUc",
+    String.raw`char(?:acter)?\s*(\d*)\s*(?:uc|undesired(?:\s*content)?|negative(?:\s*prompt)?)`,
+  ),
+  compileFieldMatchers("char", String.raw`char(?:acter)?\s*\d*`),
+  compileFieldMatchers("note", String.raw`note`),
+  compileFieldMatchers("canon", String.raw`canon(?:\s*conflicts?)?`),
+  compileFieldMatchers("memory", String.raw`memory`),
+] as const;
+
+function parseLabelLine(
+  line: string,
+): { field: Exclude<Field, null>; charNum: string; rest: string } | null {
+  for (const matcher of FIELD_MATCHERS) {
+    for (let i = 0; i < matcher.patterns.length; i++) {
+      const m = line.match(matcher.patterns[i]);
+      if (m) {
+        return {
+          field: matcher.field,
+          charNum: m[1] ?? "",
+          rest: i === 0 ? line.slice(m[0].length) : "",
+        };
+      }
+    }
+  }
+  return null;
+}
+
+/**
+ * Normalize Markdown-formatted `Text:` sub-block headings inside `BASE`
+ * (e.g. `**Text:**`, `### Text:`) back to plain `Text:` so `splitTextBlock`
+ * and `validateNaiResponse` treat them consistently.
+ */
+function normalizeTextSubheading(text: string): string {
+  if (!text) return text;
+  return text
+    .split("\n")
+    .map((line) => {
+      const m = line.match(
+        /^\s*(?:#{1,6}\s+(?:\*\*)?text(?:\*\*)?(?:\s*:\s*(?:\*\*)?|\s*$)|\*\*\s*text(?:\*\*)?\s*:\s*(?:\*\*)?|\*\*text\*\*\s*$)(.*)$/i,
+      );
+      if (!m) return line;
+      const rest = (m[1] ?? "").trim();
+      return rest ? `Text: ${rest}` : "Text:";
+    })
+    .join("\n");
+}
 
 /**
  * Pull the labelled fields out of a raw completion.
@@ -107,7 +169,7 @@ type Field = "base" | "uc" | "char" | "charUc" | "note" | "canon" | "memory" | n
  * label anywhere is treated as a bare base prompt, because that is what a model
  * that ignored the output contract almost always produced.
  */
-const THINK_BLOCK = /<think>[\s\S]*?<\/think>/gi;
+const THINK_BLOCK = /<(?:think|thought)>[\s\S]*?<\/(?:think|thought)>/gi;
 
 function stripThinkBlocks(raw: string): string {
   return (raw ?? "").replace(THINK_BLOCK, "").trim();
@@ -261,61 +323,39 @@ export function parseNaiResponse(raw: string): NaiParsedResponse {
   for (const line of lines) {
     if (FENCE_LINE.test(line)) continue;
 
-    if (LABEL_BASE.test(line)) {
-      field = "base";
+    const label = parseLabelLine(line);
+    if (label) {
+      field = label.field;
       sawLabel = true;
-      sawBaseLabel = true;
-      const rest = line.replace(LABEL_BASE, "");
-      if (rest.trim()) base.push(rest);
-      continue;
-    }
-    if (LABEL_UC.test(line)) {
-      field = "uc";
-      sawLabel = true;
-      const rest = line.replace(LABEL_UC, "");
-      if (rest.trim()) uc.push(rest);
-      continue;
-    }
-    const charUc = line.match(LABEL_CHAR_UC);
-    if (charUc) {
-      field = "charUc";
-      sawLabel = true;
-      const n = Number.parseInt(charUc[1], 10);
-      ucTarget = Number.isFinite(n) && n > 0 ? n - 1 : chars.length - 1;
-      if (!charUcs.has(ucTarget)) charUcs.set(ucTarget, []);
-      const rest = line.replace(LABEL_CHAR_UC, "");
-      if (rest.trim()) charUcs.get(ucTarget)!.push(rest);
-      continue;
-    }
-    if (LABEL_CHAR.test(line)) {
-      field = "char";
-      sawLabel = true;
-      chars.push([]);
-      const rest = line.replace(LABEL_CHAR, "");
-      if (rest.trim()) chars[chars.length - 1].push(rest);
-      continue;
-    }
-    if (LABEL_NOTE.test(line)) {
-      field = "note";
-      sawLabel = true;
-      const rest = line.replace(LABEL_NOTE, "");
-      if (rest.trim()) note.push(rest);
-      continue;
-    }
-
-    if (LABEL_CANON.test(line)) {
-      field = "canon";
-      sawLabel = true;
-      const rest = line.replace(LABEL_CANON, "");
-      if (rest.trim()) canon.push(rest);
-      continue;
-    }
-
-    if (LABEL_MEMORY.test(line)) {
-      field = "memory";
-      sawLabel = true;
-      const rest = line.replace(LABEL_MEMORY, "");
-      if (rest.trim()) memory.push(rest);
+      switch (label.field) {
+        case "base":
+          sawBaseLabel = true;
+          if (label.rest.trim()) base.push(label.rest);
+          break;
+        case "uc":
+          if (label.rest.trim()) uc.push(label.rest);
+          break;
+        case "charUc": {
+          const n = Number.parseInt(label.charNum, 10);
+          ucTarget = Number.isFinite(n) && n > 0 ? n - 1 : chars.length - 1;
+          if (!charUcs.has(ucTarget)) charUcs.set(ucTarget, []);
+          if (label.rest.trim()) charUcs.get(ucTarget)!.push(label.rest);
+          break;
+        }
+        case "char":
+          chars.push([]);
+          if (label.rest.trim()) chars[chars.length - 1].push(label.rest);
+          break;
+        case "note":
+          if (label.rest.trim()) note.push(label.rest);
+          break;
+        case "canon":
+          if (label.rest.trim()) canon.push(label.rest);
+          break;
+        case "memory":
+          if (label.rest.trim()) memory.push(label.rest);
+          break;
+      }
       continue;
     }
 
@@ -351,9 +391,9 @@ export function parseNaiResponse(raw: string): NaiParsedResponse {
   }
 
   if (!sawLabel) {
-    const bare = (raw ?? "").replace(/^\s*```[^\n]*\n?|```\s*$/g, "").trim();
+    const bare = clean.replace(/^\s*```[^\n]*\n?|```\s*$/g, "").trim();
     return {
-      base: stripEmptyPlaceholder(bare),
+      base: normalizeTextSubheading(stripEmptyPlaceholder(bare)),
       uc: "",
       characters: [],
       characterUcs: [],
@@ -373,7 +413,9 @@ export function parseNaiResponse(raw: string): NaiParsedResponse {
   return {
     // The preamble is the base prompt whenever the model never labelled one:
     // it wrote the scene body first and started labelling at CHAR 1.
-    base: stripEmptyPlaceholder(joinedBase || (sawBaseLabel ? "" : joinField(stripLeadIn(preamble)))),
+    base: normalizeTextSubheading(
+      stripEmptyPlaceholder(joinedBase || (sawBaseLabel ? "" : joinField(stripLeadIn(preamble)))),
+    ),
     uc: stripEmptyPlaceholder(joinField(uc)),
     characters: boxes.map((c) => c.prompt),
     characterUcs: boxes.map((c) => c.uc),
@@ -648,7 +690,7 @@ export function stripRestatedBoxTagsFromBase(base: string, boxes: readonly strin
 function normalizeField(text: string, extraTags: readonly string[] = []): string {
   return normalizeNumericSpans(
     balanceEmphasisBrackets(
-      stripListedTags(normalizeWeightSpans(replaceLongDashes(text)), [
+      stripListedTags(normalizeWeightSpans(replaceLongDashes(normalizeTextSubheading(text))), [
         ...NAI_QUALITY_FILLER,
         ...extraTags,
       ]),
