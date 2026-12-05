@@ -112,3 +112,35 @@ test("NativeInfillingRequest reads inpaint strength without touching add_origina
   assert.equal(meta.mooshie_novelai_inpaint_strength, "0.65");
   assert.equal(meta.mooshie_novelai_add_original_image, undefined);
 });
+
+test("skip_cfg_above_sigma maps null to false, numbers to true, and leaves absent key undefined", async () => {
+  const withNull = await readPngMetadataClientSide(
+    png([
+      ["Software", "NovelAI"],
+      ["Source", "NovelAI Diffusion V4.5 4BDE2A90"],
+      ["Comment", JSON.stringify({ prompt: "1girl", skip_cfg_above_sigma: null })],
+    ]),
+  );
+  assert.ok(withNull);
+  assert.equal(withNull.mooshie_novelai_variety_plus, "false");
+
+  const withNum = await readPngMetadataClientSide(
+    png([
+      ["Software", "NovelAI"],
+      ["Source", "NovelAI Diffusion V4.5 4BDE2A90"],
+      ["Comment", JSON.stringify({ prompt: "1girl", skip_cfg_above_sigma: 58.0 })],
+    ]),
+  );
+  assert.ok(withNum);
+  assert.equal(withNum.mooshie_novelai_variety_plus, "true");
+
+  const absent = await readPngMetadataClientSide(
+    png([
+      ["Software", "NovelAI"],
+      ["Source", "NovelAI Diffusion V5 0ADF9AB7"],
+      ["Comment", JSON.stringify({ prompt: "1girl" })],
+    ]),
+  );
+  assert.ok(absent);
+  assert.equal(absent.mooshie_novelai_variety_plus, undefined);
+});

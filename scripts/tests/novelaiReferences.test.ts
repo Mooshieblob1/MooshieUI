@@ -40,6 +40,7 @@ test("NOVELAI_MODELS capability flags match V5, V4.5, and V4 Precise Reference r
     assert.equal(model.preciseReferenceStrengthMax, 5);
     assert.equal(model.outfitReferences, true);
     assert.equal(model.vibeTransfer, false);
+    assert.equal(model.varietyPlus, false);
   }
 
   const v45 = findNovelAiModel("nai-diffusion-4-5-full");
@@ -50,6 +51,7 @@ test("NOVELAI_MODELS capability flags match V5, V4.5, and V4 Precise Reference r
   assert.equal(v45.preciseReferenceStrengthMax, 1);
   assert.equal(v45.outfitReferences, false);
   assert.equal(v45.vibeTransfer, true);
+  assert.equal(v45.varietyPlus, true);
 
   const v4 = findNovelAiModel("nai-diffusion-4-full");
   assert.ok(v4);
@@ -59,6 +61,7 @@ test("NOVELAI_MODELS capability flags match V5, V4.5, and V4 Precise Reference r
   assert.equal(v4.preciseReferenceStrengthMax, 1);
   assert.equal(v4.outfitReferences, false);
   assert.equal(v4.vibeTransfer, true);
+  assert.equal(v4.varietyPlus, true);
 });
 
 test("Precise Reference description helpers handle all six wire strings", () => {
@@ -198,6 +201,7 @@ test("effectiveNovelAiModelForAction narrows V5 Curated to V4.5 capabilities dur
   assert.equal(infillModel.maxCharacters, 6);
   assert.equal(infillModel.lightQuality, false);
   assert.equal(infillModel.preciseReferenceInpainting, false);
+  assert.equal(infillModel.varietyPlus, true);
 
   const v5Full = findNovelAiModel("nai-diffusion-5-full");
   assert.equal(effectiveNovelAiModelForAction(v5Full, true), v5Full);

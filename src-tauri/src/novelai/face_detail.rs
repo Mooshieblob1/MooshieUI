@@ -1175,17 +1175,31 @@ mod tests {
 
     #[test]
     fn face_effort_and_disable_variety_plus_controls_apply_to_crop() {
+        // V5 Full medium effort swaps to the distilled checkpoint and keeps
+        // Variety+ disabled even when disable_variety_plus is false.
+        let mut v5_base = params();
+        v5_base.checkpoint = "nai-diffusion-5-full".into();
+        let v5_nai = v5_base.novelai.as_mut().unwrap();
+        v5_nai.variety_plus = true;
+        v5_nai.face_detail.effort = "medium".into();
+        v5_nai.face_detail.disable_variety_plus = false;
+
+        let out_v5 = crop_request(&v5_base, &plan(), "portrait", "AAAA".into(), 0);
+        let body_v5 = build_request(&out_v5).expect("valid medium crop");
+        assert_eq!(body_v5["model"], "nai-diffusion-5-full-medium");
+        assert_eq!(body_v5["parameters"]["steps"], 14);
+        assert!(body_v5["parameters"]["skip_cfg_above_sigma"].is_null());
+
+        // On V4.5 Full (which supports Variety+), disable_variety_plus controls
+        // whether skip_cfg_above_sigma is cleared on the crop request.
         let mut base = params();
-        base.checkpoint = "nai-diffusion-5-full".into();
+        base.checkpoint = "nai-diffusion-4-5-full".into();
         let nai = base.novelai.as_mut().unwrap();
         nai.variety_plus = true;
-        nai.face_detail.effort = "medium".into();
         nai.face_detail.disable_variety_plus = true;
 
         let out = crop_request(&base, &plan(), "portrait", "AAAA".into(), 0);
-        let body = build_request(&out).expect("valid medium crop");
-        assert_eq!(body["model"], "nai-diffusion-5-full-medium");
-        assert_eq!(body["parameters"]["steps"], 14);
+        let body = build_request(&out).expect("valid v4.5 crop");
         assert!(body["parameters"]["skip_cfg_above_sigma"].is_null());
 
         base.novelai

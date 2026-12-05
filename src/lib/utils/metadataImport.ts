@@ -17,7 +17,10 @@ import {
   isNovelAiModel,
 } from "./novelaiModels.js";
 import { novelaiImport } from "../stores/novelaiImport.svelte.js";
-import { NAI_QUALITY_FILLER } from "./naiPrompt.js";
+import {
+  cleanNovelAiNegativePrompt,
+  cleanNovelAiPositivePrompt,
+} from "./novelaiImportClean.js";
 import type { ModelFamily } from "./modelFamily.js";
 import { autoQualityTagsForImport, inferQualityFamilyFromModelName } from "./promptQualityStrip.js";
 import type {
@@ -174,45 +177,68 @@ function applyPositivePrompt(
   meta: Record<string, string>,
   clean = true,
   familyOverride?: ModelFamily,
-): boolean {
-  if (meta.positive_prompt === undefined) return false;
-  // A NovelAI image carries its quality stack folded into the prompt; the
-  // panel's quality toggle puts it back at send time, so it comes out here.
-  const extraTags = isNovelAiMeta(meta) ? NAI_QUALITY_FILLER : [];
-  generation.positivePrompt = promptForImport(
-    meta.positive_prompt,
-    clean,
-    "positive",
-    extraTags,
-    familyOverride,
-  );
+): { applied: boolean; matchedQuality: { toggle: true; preset: number } | null } {
+  if (meta.positive_prompt === undefined) {
+    return { applied: false, matchedQuality: null };
+  }
+  let matchedQuality: { toggle: true; preset: number } | null = null;
+  if (isNovelAiMeta(meta)) {
+    if (clean) {
+      const cleaned = cleanNovelAiPositivePrompt(meta.positive_prompt, meta);
+      generation.positivePrompt = cleaned.prompt;
+      matchedQuality = cleaned.matchedQuality;
+    } else {
+      generation.positivePrompt = meta.positive_prompt.trim();
+    }
+  } else {
+    generation.positivePrompt = promptForImport(
+      meta.positive_prompt,
+      clean,
+      "positive",
+      [],
+      familyOverride,
+    );
+  }
   generation.extraPositiveBoxes = [];
   // The imported prompt already carries any generated camera tags.
   generation.animaCameraEnabled = false;
-  return true;
+  return { applied: true, matchedQuality };
 }
 
 function applyNegativePrompt(
   meta: Record<string, string>,
   clean = true,
   familyOverride?: ModelFamily,
-): boolean {
-  if (meta.negative_prompt === undefined) return false;
-  generation.negativePrompt = promptForImport(
-    meta.negative_prompt,
-    clean,
-    "negative",
-    [],
-    familyOverride,
-  );
+): { applied: boolean; matchedUcPreset: number | null } {
+  if (meta.negative_prompt === undefined) {
+    return { applied: false, matchedUcPreset: null };
+  }
+  let matchedUcPreset: number | null = null;
+  if (isNovelAiMeta(meta)) {
+    if (clean) {
+      const cleaned = cleanNovelAiNegativePrompt(meta.negative_prompt, meta);
+      generation.negativePrompt = cleaned.negative;
+      matchedUcPreset = cleaned.matchedUcPreset;
+    } else {
+      generation.negativePrompt = meta.negative_prompt.trim();
+    }
+  } else {
+    generation.negativePrompt = promptForImport(
+      meta.negative_prompt,
+      clean,
+      "negative",
+      [],
+      familyOverride,
+    );
+  }
   generation.extraNegativeBoxes = [];
-  return true;
+  return { applied: true, matchedUcPreset };
 }
 
 function applyPrompts(meta: Record<string, string>, familyOverride?: ModelFamily): boolean {
   // Both sides are applied: `||` would short-circuit past the negative.
-  const positive = applyPositivePrompt(meta, true, familyOverride);
-  const negative = applyNegativePrompt(meta, true, familyOverride);
+  const positive = applyPositivePrompt(meta, true, familyOverride).applied;
+  const negative = applyNegativePrompt(meta, true, familyOverride).applied;
   return positive || negative;
 }
 
@@ -619,17 +645,45 @@ export function applyNovelAiSelection(
     charactersChanged = true;
   }
   if (charactersChanged) applied.push("characters");
-  if (selection.prompt && applyPositivePrompt(meta, selection.clean)) applied.push("prompt");
-  if (selection.undesired && applyNegativePrompt(meta, selection.clean)) {
-    applied.push("undesired");
-  }
-  // An un-clean import keeps NovelAI's quality stack and preset text exactly
-  // as the image carries them, so the toggles that would append a second copy
-  // go off for it. Every other combination leaves the panel's own choice alone.
+  const posResult = selection.prompt ? applyPositivePrompt(meta, selection.clean) : null;
+  if (posResult?.applied) applied.push("prompt");
+  const negResult = selection.undesired ? applyNegativePrompt(meta, selection.clean) : null;
+  if (negResult?.applied) applied.push("undesired");
+
   if (!selection.clean) {
+    // An un-clean import keeps NovelAI's quality stack and preset text exactly
+    // as the image carries them, so the toggles that would append a second copy
+    // go off for it.
     const patch: Partial<NovelAiSettings> = {};
     if (selection.prompt && meta.positive_prompt !== undefined) patch.quality_toggle = false;
     if (selection.undesired && meta.negative_prompt !== undefined) patch.uc_preset = 3;
+    if (Object.keys(patch).length > 0) generation.updateNovelAiSettings(patch);
+  } else {
+    // When importing prompt/UC cleanly without Settings (or when the image had
+    // no tag_hint_* fields), keep the toggles in sync with what was stripped
+    // or explicitly off so regeneration matches the source image.
+    const patch: Partial<NovelAiSettings> = {};
+    if (selection.prompt && meta.positive_prompt !== undefined) {
+      const hasExplicitQt = meta.mooshie_novelai_quality_toggle !== undefined;
+      if (!selection.settings || !hasExplicitQt) {
+        if (posResult?.matchedQuality) {
+          patch.quality_toggle = true;
+          patch.quality_preset = posResult.matchedQuality.preset;
+        } else if (meta.mooshie_novelai_quality_toggle === "false") {
+          patch.quality_toggle = false;
+        }
+      }
+    }
+    if (selection.undesired && meta.negative_prompt !== undefined) {
+      const hasExplicitUc = meta.mooshie_novelai_uc_preset !== undefined;
+      if (!selection.settings || !hasExplicitUc) {
+        if (negResult && negResult.matchedUcPreset !== null) {
+          patch.uc_preset = negResult.matchedUcPreset;
+        } else if (meta.mooshie_novelai_uc_preset === "3") {
+          patch.uc_preset = 3;
+        }
+      }
+    }
     if (Object.keys(patch).length > 0) generation.updateNovelAiSettings(patch);
   }
   if (selection.seed && applySeed(meta)) applied.push("seed");

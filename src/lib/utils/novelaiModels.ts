@@ -60,6 +60,8 @@ export interface NovelAiModelInfo {
    * `models::MediumEffort`.
    */
   mediumEffort: boolean;
+  /** Supports Variety+ (`skip_cfg_above_sigma`). V4 and V4.5 only; V5 omits it. */
+  varietyPlus: boolean;
 }
 
 /** Stored `uc_preset` values (MooshieUI's numbering, not NovelAI's). */
@@ -132,6 +134,7 @@ export const NOVELAI_MODELS: readonly NovelAiModelInfo[] = [
     lightQuality: true,
     ucPresets: ALL_UC_PRESETS,
     mediumEffort: true,
+    varietyPlus: false,
   },
   {
     id: "nai-diffusion-5-curated",
@@ -155,6 +158,7 @@ export const NOVELAI_MODELS: readonly NovelAiModelInfo[] = [
     lightQuality: true,
     ucPresets: ALL_UC_PRESETS,
     mediumEffort: false,
+    varietyPlus: false,
   },
   {
     id: "nai-diffusion-4-5-full",
@@ -175,6 +179,7 @@ export const NOVELAI_MODELS: readonly NovelAiModelInfo[] = [
     lightQuality: false,
     ucPresets: ALL_UC_PRESETS,
     mediumEffort: false,
+    varietyPlus: true,
   },
   {
     id: "nai-diffusion-4-full",
@@ -196,6 +201,7 @@ export const NOVELAI_MODELS: readonly NovelAiModelInfo[] = [
     // No focus presets on V4 Full.
     ucPresets: [NAI_UC_HEAVY, NAI_UC_LIGHT, NAI_UC_NONE],
     mediumEffort: false,
+    varietyPlus: true,
   },
 ] as const;
 
@@ -229,6 +235,7 @@ export function effectiveNovelAiModelForAction(
       autoText: false,
       maxCharacters: 6,
       lightQuality: false,
+      varietyPlus: true,
     };
   }
   return model;

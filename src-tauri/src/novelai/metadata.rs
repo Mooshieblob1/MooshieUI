@@ -168,11 +168,12 @@ pub fn parse_chunks(chunks: &HashMap<String, String>) -> Option<HashMap<String, 
 
         // Variety+ is not stored as a boolean: NovelAI records the sigma it
         // starts skipping CFG above, and the feature is off when that is null.
-        if comment
-            .get("skip_cfg_above_sigma")
-            .is_some_and(|v| !v.is_null())
-        {
-            params.insert("mooshie_novelai_variety_plus".into(), "true".into());
+        // Absent key leaves the panel's setting alone.
+        if let Some(sigma) = comment.get("skip_cfg_above_sigma") {
+            params.insert(
+                "mooshie_novelai_variety_plus".into(),
+                if sigma.is_null() { "false" } else { "true" }.into(),
+            );
         }
 
         if let Some(use_coords) = comment
@@ -529,8 +530,8 @@ mod tests {
         );
         assert_eq!(params.get("mooshie_novelai_cfg_rescale").unwrap(), "0.4");
         assert_eq!(params.get("mooshie_novelai_use_coords").unwrap(), "true");
-        // Variety+ was off, so no flag is written at all.
-        assert!(!params.contains_key("mooshie_novelai_variety_plus"));
+        // Variety+ was explicitly null, so it resets the panel flag to false.
+        assert_eq!(params.get("mooshie_novelai_variety_plus").unwrap(), "false");
     }
 
     #[test]
@@ -665,6 +666,20 @@ mod tests {
         let map = chunks(&[("Software", "NovelAI"), ("Comment", &comment)]);
         let params = parse_chunks(&map).expect("novelai chunks");
         assert_eq!(params.get("mooshie_novelai_variety_plus").unwrap(), "true");
+
+        let null_comment =
+            serde_json::json!({ "skip_cfg_above_sigma": serde_json::Value::Null }).to_string();
+        let null_map = chunks(&[("Software", "NovelAI"), ("Comment", &null_comment)]);
+        let null_params = parse_chunks(&null_map).expect("novelai chunks");
+        assert_eq!(
+            null_params.get("mooshie_novelai_variety_plus").unwrap(),
+            "false"
+        );
+
+        let absent_comment = serde_json::json!({ "prompt": "1girl" }).to_string();
+        let absent_map = chunks(&[("Software", "NovelAI"), ("Comment", &absent_comment)]);
+        let absent_params = parse_chunks(&absent_map).expect("novelai chunks");
+        assert!(!absent_params.contains_key("mooshie_novelai_variety_plus"));
     }
 
     #[test]
