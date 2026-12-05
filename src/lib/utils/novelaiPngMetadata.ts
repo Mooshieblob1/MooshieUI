@@ -201,8 +201,12 @@ export function parseNovelAiChunks(chunks: Record<string, string>): Record<strin
 
     // Variety+ is not stored as a boolean: NovelAI records the sigma above
     // which it starts skipping CFG, and the feature is off when that is null.
-    if (comment.skip_cfg_above_sigma !== null && comment.skip_cfg_above_sigma !== undefined) {
-      params.mooshie_novelai_variety_plus = "true";
+    // Absent key leaves the panel's setting alone.
+    if ("skip_cfg_above_sigma" in comment) {
+      params.mooshie_novelai_variety_plus =
+        comment.skip_cfg_above_sigma !== null && comment.skip_cfg_above_sigma !== undefined
+          ? "true"
+          : "false";
     }
 
     // Preserve inpainting strength for round-trip parity without touching

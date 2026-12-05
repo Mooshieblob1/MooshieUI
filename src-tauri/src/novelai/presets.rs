@@ -139,11 +139,12 @@ pub const QUALITY_HINT_NONE: u8 = HINT_NONE;
 
 const V5_QUALITY: &str = "very aesthetic, masterpiece, no text";
 const V5_QUALITY_LIGHT: &str = "very aesthetic, amazing quality, no text";
-/// V4.5 Full's own stack per docs.novelai.net/en/image/qualitytags: V5's plus
-/// a leading `location`.
-const V45_QUALITY: &str = "location, very aesthetic, masterpiece, no text";
-/// V4.5 Curated's own stack per docs.novelai.net/en/image/qualitytags.
-const V45_CURATED_QUALITY: &str = "location, masterpiece, no text, -0.8::feet::, rating:general";
+/// V4.5 Full's live stack from novelai.net (the older docs listed a leading
+/// `location` that the web client no longer appends).
+const V45_QUALITY: &str = "very aesthetic, masterpiece, no text";
+/// V4.5 Curated's live stack from novelai.net.
+const V45_CURATED_QUALITY: &str =
+    "very aesthetic, masterpiece, no text, -0.8::feet::, rating:general";
 const V4_QUALITY: &str = "no text, best quality, very aesthetic, absurdres";
 
 const V5_HEAVY: &str = "lowres, artistic error, film grain, scan artifacts, worst quality, bad quality, jpeg artifacts, very displeasing, chromatic aberration, dithering, halftone, screentone, multiple views, logo, too many watermarks, negative space, blank page";
@@ -337,7 +338,7 @@ mod tests {
         for (id, text) in [
             (
                 "nai-diffusion-4-5-full",
-                "location, very aesthetic, masterpiece, no text",
+                "very aesthetic, masterpiece, no text",
             ),
             (
                 "nai-diffusion-4-full",

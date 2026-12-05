@@ -251,16 +251,18 @@
       <InfoTip text={locale.t("generation.novelai.advanced.legacy_uc_desc")} />
     </label>
 
-    <label class="flex items-center gap-2 text-xs text-neutral-300">
-      <input
-        type="checkbox"
-        class="accent-indigo-500"
-        checked={nai.variety_plus}
-        onchange={(e) => generation.updateNovelAiSettings({ variety_plus: e.currentTarget.checked })}
-      />
-      {locale.t("generation.novelai.advanced.variety_plus")}
-      <InfoTip text={locale.t("generation.novelai.advanced.variety_plus_desc")} />
-    </label>
+    {#if effectiveModel?.varietyPlus}
+      <label class="flex items-center gap-2 text-xs text-neutral-300">
+        <input
+          type="checkbox"
+          class="accent-indigo-500"
+          checked={nai.variety_plus}
+          onchange={(e) => generation.updateNovelAiSettings({ variety_plus: e.currentTarget.checked })}
+        />
+        {locale.t("generation.novelai.advanced.variety_plus")}
+        <InfoTip text={locale.t("generation.novelai.advanced.variety_plus_desc")} />
+      </label>
+    {/if}
 
     <label class="flex items-center gap-2 text-xs text-neutral-300">
       <input

@@ -111,13 +111,13 @@ pub fn build(
     parameters.insert("negative_prompt".into(), json!(negative_prompt));
 
     // "Variety+" disables CFG for the earliest, highest-noise steps. NovelAI
-    // derives the cutoff from the pixel count rather than exposing a slider.
+    // derives the cutoff from the pixel count rather than exposing a slider,
+    // and omits it on V5.
     parameters.insert(
         "skip_cfg_above_sigma".into(),
-        if nai.variety_plus {
-            json!(variety_plus_sigma(input.width, input.height))
-        } else {
-            Value::Null
+        match (nai.variety_plus, model.variety_plus_sigma) {
+            (true, Some(base)) => json!(variety_plus_sigma(base, input.width, input.height)),
+            _ => Value::Null,
         },
     );
 
@@ -519,12 +519,12 @@ fn extract_quoted(prompt: &str) -> Vec<String> {
     pieces
 }
 
-/// NovelAI scales the Variety+ cutoff with the diagonal of the latent, so a
-/// larger canvas keeps CFG suppressed for longer.
-fn variety_plus_sigma(width: u32, height: u32) -> f64 {
+/// NovelAI scales the Variety+ cutoff against the 832x1216 (104x152 latent)
+/// reference area, so a larger canvas keeps CFG suppressed for longer.
+fn variety_plus_sigma(base: f64, width: u32, height: u32) -> f64 {
     let w = (width.max(1) / 8) as f64;
     let h = (height.max(1) / 8) as f64;
-    19.0 * ((w * h) / (128.0 * 128.0)).sqrt()
+    base * ((w * h) / (104.0 * 152.0)).sqrt()
 }
 
 fn apply_vibes(parameters: &mut Map<String, Value>, nai: &NovelAiParams, model: &NovelAiModel) {
@@ -1210,14 +1210,39 @@ mod tests {
     }
 
     #[test]
-    fn variety_plus_sets_a_sigma_only_when_enabled() {
+    fn variety_plus_sets_a_sigma_only_when_enabled_and_supported() {
         let body = build(&input(), &nai(), v45()).unwrap();
         assert!(body["parameters"]["skip_cfg_above_sigma"].is_null());
 
         let mut n = nai();
         n.variety_plus = true;
         let body = build(&input(), &n, v45()).unwrap();
-        assert!(body["parameters"]["skip_cfg_above_sigma"].as_f64().unwrap() > 0.0);
+        let sigma_v45 = body["parameters"]["skip_cfg_above_sigma"].as_f64().unwrap();
+        assert!((sigma_v45 - 58.0).abs() < 1e-9);
+
+        let v4 = models::find("nai-diffusion-4-full").unwrap();
+        let body_v4 = build(&input(), &n, v4).unwrap();
+        let sigma_v4 = body_v4["parameters"]["skip_cfg_above_sigma"]
+            .as_f64()
+            .unwrap();
+        assert!((sigma_v4 - 19.0).abs() < 1e-9);
+
+        let mut square = input();
+        square.width = 1024;
+        square.height = 1024;
+        let body_sq = build(&square, &n, v45()).unwrap();
+        let expected_sq = 58.0 * ((128.0_f64 * 128.0) / (104.0 * 152.0)).sqrt();
+        assert!(
+            (body_sq["parameters"]["skip_cfg_above_sigma"]
+                .as_f64()
+                .unwrap()
+                - expected_sq)
+                .abs()
+                < 1e-9
+        );
+
+        let body_v5 = build(&input(), &n, v5()).unwrap();
+        assert!(body_v5["parameters"]["skip_cfg_above_sigma"].is_null());
     }
 
     fn v5() -> &'static NovelAiModel {
@@ -1600,7 +1625,7 @@ mod tests {
         let body = build(&input(), &n, v45()).unwrap();
         assert_eq!(
             body["input"],
-            "1girl, solo, location, very aesthetic, masterpiece, no text"
+            "1girl, solo, very aesthetic, masterpiece, no text"
         );
         // The hint names the stack that was actually written.
         assert_eq!(body["parameters"]["tag_hint_qt"], 1);
@@ -1685,11 +1710,11 @@ mod tests {
         );
         assert_eq!(body["parameters"]["tag_hint_qt"], 3);
 
-        // V4.5 Full drops trailing `no text` while keeping `location`.
+        // V4.5 Full drops trailing `no text`.
         let body = build(&i, &presets_on(3), v45()).unwrap();
         assert_eq!(
             body["input"],
-            "1girl, sign, location, very aesthetic, masterpiece\nText: OPEN"
+            "1girl, sign, very aesthetic, masterpiece\nText: OPEN"
         );
         assert_eq!(body["parameters"]["tag_hint_qt"], 1);
 
@@ -1790,7 +1815,7 @@ mod tests {
         let body = build(&i, &presets_on(1), v45()).unwrap();
         assert_eq!(
             body["input"],
-            "1girl, solo, location, very aesthetic, masterpiece, no text"
+            "1girl, solo, very aesthetic, masterpiece, no text"
         );
         assert_eq!(
             body["parameters"]["negative_prompt"],
@@ -2217,9 +2242,8 @@ mod tests {
         let prompt_str = infill_body["input"].as_str().unwrap();
         assert!(!prompt_str.contains("transparent background"));
         assert!(!prompt_str.contains("\nText:"));
-        assert!(
-            prompt_str.ends_with("location, masterpiece, no text, -0.8::feet::, rating:general")
-        );
+        assert!(prompt_str
+            .ends_with("very aesthetic, masterpiece, no text, -0.8::feet::, rating:general"));
         let uc_str = ip["negative_prompt"].as_str().unwrap();
         assert!(uc_str.starts_with("blurry, lowres, upscaled"));
         assert!(!uc_str.contains("nsfw,"));

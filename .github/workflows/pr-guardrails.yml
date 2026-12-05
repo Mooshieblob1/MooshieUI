@@ -288,6 +288,11 @@ jobs:
           npx esbuild scripts/tests/novelaiReferences.test.ts --bundle --platform=node --format=esm --outfile="$RUNNER_TEMP/novelaiReferences.test.mjs" --log-level=warning
           node --test "$RUNNER_TEMP/novelaiReferences.test.mjs"
 
+      - name: NovelAI clean import tests
+        run: |
+          npx esbuild scripts/tests/novelaiImportClean.test.ts --bundle --platform=node --format=esm --outfile="$RUNNER_TEMP/novelaiImportClean.test.mjs" --log-level=warning
+          node --test "$RUNNER_TEMP/novelaiImportClean.test.mjs"
+
       - name: Character Precise Reference tests
         run: |
           npx esbuild scripts/tests/characterPreciseRef.test.ts --bundle --platform=node --format=esm --outfile="$RUNNER_TEMP/characterPreciseRef.test.mjs" --log-level=warning

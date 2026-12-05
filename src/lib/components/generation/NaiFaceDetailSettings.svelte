@@ -404,15 +404,17 @@
           </div>
         {/if}
 
-        <div class="flex items-center justify-between">
-          <span class="text-xs text-neutral-400">{locale.t('generation.nai_face_detail.disable_variety_plus')}<InfoTip text={locale.t('generation.nai_face_detail.disable_variety_plus_tip')} /></span>
-          <input
-            type="checkbox"
-            class="accent-indigo-500"
-            checked={face.disable_variety_plus}
-            onchange={(e) => generation.updateNovelAiFaceDetail({ disable_variety_plus: e.currentTarget.checked })}
-          />
-        </div>
+        {#if activeModel?.varietyPlus}
+          <div class="flex items-center justify-between">
+            <span class="text-xs text-neutral-400">{locale.t('generation.nai_face_detail.disable_variety_plus')}<InfoTip text={locale.t('generation.nai_face_detail.disable_variety_plus_tip')} /></span>
+            <input
+              type="checkbox"
+              class="accent-indigo-500"
+              checked={face.disable_variety_plus}
+              onchange={(e) => generation.updateNovelAiFaceDetail({ disable_variety_plus: e.currentTarget.checked })}
+            />
+          </div>
+        {/if}
 
         {#if activeModel?.preciseReference}
           <div class="flex items-center justify-between">

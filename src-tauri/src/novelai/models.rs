@@ -67,6 +67,10 @@ pub struct NovelAiModel {
     /// (per NovelAI's OpenAPI schema, mirrored by every V5-updated reference
     /// client); V4/V4.5 stay on 3.
     pub params_version: u8,
+    /// Base `skip_cfg_above_sigma` cutoff for Variety+ at the 832x1216
+    /// reference area, or `None` when the model has no Variety+ support
+    /// (V5 omits `cfgDelay` in novelai.net).
+    pub variety_plus_sigma: Option<f64>,
 }
 
 /// The model ids behind a model's Medium effort.
@@ -117,6 +121,7 @@ pub const MODELS: &[NovelAiModel] = &[
             inpainting_id: "nai-diffusion-5-full-medium-inpainting",
         }),
         params_version: 4,
+        variety_plus_sigma: None,
     },
     NovelAiModel {
         id: "nai-diffusion-5-curated",
@@ -139,6 +144,7 @@ pub const MODELS: &[NovelAiModel] = &[
         max_characters: 22,
         medium_effort: None,
         params_version: 4,
+        variety_plus_sigma: None,
     },
     NovelAiModel {
         id: "nai-diffusion-4-5-full",
@@ -158,6 +164,7 @@ pub const MODELS: &[NovelAiModel] = &[
         max_characters: 6,
         medium_effort: None,
         params_version: 3,
+        variety_plus_sigma: Some(58.0),
     },
     NovelAiModel {
         id: "nai-diffusion-4-full",
@@ -177,6 +184,7 @@ pub const MODELS: &[NovelAiModel] = &[
         max_characters: 6,
         medium_effort: None,
         params_version: 3,
+        variety_plus_sigma: Some(19.0),
     },
 ];
 
@@ -201,6 +209,7 @@ pub const V45_CURATED_INPAINTING: NovelAiModel = NovelAiModel {
     max_characters: 6,
     medium_effort: None,
     params_version: 3,
+    variety_plus_sigma: Some(58.0),
 };
 
 /// Return the effective model specification for `action`.
@@ -421,6 +430,7 @@ mod tests {
         assert!(!infill_spec.auto_text);
         assert!(!infill_spec.precise_reference_inpainting);
         assert!(!infill_spec.vibe_transfer);
+        assert_eq!(infill_spec.variety_plus_sigma, Some(58.0));
 
         let v5_full = find("nai-diffusion-5-full").unwrap();
         assert_eq!(
@@ -428,5 +438,29 @@ mod tests {
             "nai-diffusion-5-full"
         );
         assert_eq!(effective_for_action(v5_full, "infill").params_version, 4);
+        assert_eq!(
+            effective_for_action(v5_full, "infill").variety_plus_sigma,
+            None
+        );
+    }
+
+    #[test]
+    fn variety_plus_sigma_matches_novelai_per_model() {
+        assert_eq!(
+            find("nai-diffusion-5-full").unwrap().variety_plus_sigma,
+            None
+        );
+        assert_eq!(
+            find("nai-diffusion-5-curated").unwrap().variety_plus_sigma,
+            None
+        );
+        assert_eq!(
+            find("nai-diffusion-4-5-full").unwrap().variety_plus_sigma,
+            Some(58.0)
+        );
+        assert_eq!(
+            find("nai-diffusion-4-full").unwrap().variety_plus_sigma,
+            Some(19.0)
+        );
     }
 }
