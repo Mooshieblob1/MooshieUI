@@ -43,7 +43,8 @@
   --theme-surface-950: var(--theme-background);
   --theme-surface-900: color-mix(in srgb, var(--theme-background) 84%, var(--theme-sub) 16%);
   --theme-surface-800: color-mix(in srgb, var(--theme-background) 72%, var(--theme-sub) 28%);
-  --theme-border-700: color-mix(in srgb, var(--theme-background) 65%, var(--theme-sub) 35%);
+  --theme-border-700: var(--theme-sub);
+  --theme-border-800: color-mix(in srgb, var(--theme-background) 32%, var(--theme-sub) 68%);
 
   /* Remap existing indigo/purple utility usage to the active palette. */
   --color-indigo-50: var(--theme-accent-50);
@@ -232,9 +233,12 @@ html, body, #app {
   background-color: var(--theme-surface-800) !important;
 }
 
-[class~="border-neutral-700"],
-[class~="border-neutral-800"] {
+[class~="border-neutral-700"] {
   border-color: var(--theme-border-700) !important;
+}
+
+[class~="border-neutral-800"] {
+  border-color: var(--theme-border-800) !important;
 }
 
 /* ─── Brand typeface: Hanken Grotesk (self-hosted variable woff2) ─── */
@@ -301,7 +305,7 @@ option {
 }
 
 select {
-  border-color: var(--color-neutral-700) !important;
+  border-color: var(--theme-border-700) !important;
 }
 
 select:focus,
@@ -333,12 +337,85 @@ option:checked {
   height: 0;
 }
 
-/* Prevent WebKitGTK from intercepting range-slider drags as OS drag-drop gestures. */
-input[type="range"] {
+/* Custom slim filled-rail sliders; base layer preserves component height utilities
+   (e.g. MusicPlayer h-full / MusicBottomPlayer h-11), and -webkit-user-drag: none
+   stops WebKitGTK from turning range drags into OS drag-drop gestures. */
+@layer base {
+  input[type="range"] {
+    -webkit-appearance: none;
+    appearance: none;
+    background: transparent;
+    cursor: pointer;
+    height: 1.125rem;
+    -webkit-user-drag: none;
+  }
+  input[type="range"]:disabled {
+    cursor: not-allowed;
+  }
+}
+
+input[type="range"]:focus-visible {
+  outline: none;
+}
+
+input[type="range"]::-webkit-slider-runnable-track {
+  height: 4px;
+  border-radius: 9999px;
+  background: linear-gradient(
+    to right,
+    var(--theme-accent-500) 0%,
+    var(--theme-accent-500) var(--range-progress, 0%),
+    var(--theme-border-700) var(--range-progress, 0%),
+    var(--theme-border-700) 100%
+  );
+}
+
+input[type="range"]::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 13px;
+  height: 13px;
+  border-radius: 9999px;
+  background: var(--theme-accent-500);
+  border: 2px solid var(--theme-surface-900);
+  box-shadow: 0 0 0 1px var(--theme-border-700), 0 1px 2px rgba(0, 0, 0, 0.35);
+  margin-top: -4.5px;
+  transition: transform 0.12s ease, box-shadow 0.12s ease;
   -webkit-user-drag: none;
 }
-input[type="range"]::-webkit-slider-thumb {
-  -webkit-user-drag: none;
+
+input[type="range"]:not(:disabled):hover::-webkit-slider-thumb,
+input[type="range"]:not(:disabled):focus-visible::-webkit-slider-thumb {
+  transform: scale(1.14);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--theme-accent-500) 35%, transparent), 0 1px 4px rgba(0, 0, 0, 0.45);
+}
+
+input[type="range"]::-moz-range-track {
+  height: 4px;
+  border-radius: 9999px;
+  background: var(--theme-border-700);
+}
+
+input[type="range"]::-moz-range-progress {
+  height: 4px;
+  border-radius: 9999px;
+  background: var(--theme-accent-500);
+}
+
+input[type="range"]::-moz-range-thumb {
+  width: 13px;
+  height: 13px;
+  border-radius: 9999px;
+  background: var(--theme-accent-500);
+  border: 2px solid var(--theme-surface-900);
+  box-shadow: 0 0 0 1px var(--theme-border-700), 0 1px 2px rgba(0, 0, 0, 0.35);
+  transition: transform 0.12s ease, box-shadow 0.12s ease;
+}
+
+input[type="range"]:not(:disabled):hover::-moz-range-thumb,
+input[type="range"]:not(:disabled):focus-visible::-moz-range-thumb {
+  transform: scale(1.14);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--theme-accent-500) 35%, transparent), 0 1px 4px rgba(0, 0, 0, 0.45);
 }
 
 /* ─── Scroll-capture glow ─── */

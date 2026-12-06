@@ -32,7 +32,7 @@
 <button
   type="button"
   onclick={addBox}
-  class="mt-2 flex w-full items-center justify-center gap-1.5 rounded-lg border border-dashed border-neutral-700 py-1.5 text-xs text-neutral-400 transition-colors hover:border-indigo-500/60 hover:text-indigo-200"
+  class="mt-1 inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] text-neutral-500 transition-colors hover:bg-neutral-800 hover:text-neutral-200"
 >
   <span class="text-sm leading-none">+</span>
   {locale.t("generation.prompts.extra_box_add")}

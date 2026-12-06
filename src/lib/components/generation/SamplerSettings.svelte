@@ -45,6 +45,24 @@
   }
   let { showBatchSize = true, showSeed = true }: Props = $props();
 
+  const OUTPUT_OPEN_KEY = "mooshieui.sampler.outputOpen.v1";
+  let outputOpen = $state(typeof window !== "undefined" && localStorage.getItem(OUTPUT_OPEN_KEY) === "true");
+  $effect(() => {
+    try { localStorage.setItem(OUTPUT_OPEN_KEY, String(outputOpen)); } catch {}
+  });
+  const formatSummary = $derived(
+    generation.outputFormat === "png"
+      ? locale.t('generation.sampler.format_png')
+      : generation.outputFormat === "jxl"
+        ? locale.t('generation.sampler.format_jxl')
+        : locale.t('generation.sampler.format_webp')
+  );
+  const bitDepthSummary = $derived(
+    generation.outputBitDepth === "8bit"
+      ? locale.t('generation.sampler.bit_8')
+      : locale.t('generation.sampler.bit_16')
+  );
+
   const RDBT_ANIMA_FILENAME = "rdbt_v1.0_anima_b1_16-step.safetensors";
   const RDBT_ANIMA_URL =
     "https://huggingface.co/Kutches/Anim4/resolve/main/rdbt_v1.0_anima_b1_16-step.safetensors";
@@ -408,19 +426,19 @@
   {/if}
 
   {#if hasAnimaRecommendation}
-    <div class="rounded-lg border border-indigo-700/50 bg-indigo-900/15 overflow-hidden">
+    <div class="rounded-lg border border-neutral-700 bg-neutral-900/60 overflow-hidden">
       <button
         class="w-full flex items-center justify-between px-2.5 py-2 text-left"
         onclick={() => (animaRecOpen = !animaRecOpen)}
       >
-        <p class="text-xs text-indigo-300 font-medium">{locale.t('generation.sampler.anima_recommended')}</p>
-        <svg class="w-3 h-3 text-indigo-400 shrink-0 transition-transform {animaRecOpen ? '' : '-rotate-90'}" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>
+        <p class="text-xs text-neutral-200 font-medium">{locale.t('generation.sampler.anima_recommended')}</p>
+        <svg class="w-3 h-3 text-neutral-400 shrink-0 transition-transform {animaRecOpen ? '' : '-rotate-90'}" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>
       </button>
       {#if animaRecOpen}
         <div class="flex items-start justify-between gap-2 px-2.5 pb-2.5">
           <p class="text-[11px] text-neutral-300">{locale.t('generation.sampler.anima_hint')}</p>
           <button
-            class="shrink-0 px-2 py-1 text-[10px] rounded border border-indigo-500/70 text-indigo-200 hover:border-indigo-400 hover:text-indigo-100 transition-colors"
+            class="shrink-0 px-2 py-1 text-[10px] rounded border border-neutral-600 text-neutral-200 hover:border-neutral-400 hover:text-white transition-colors"
             onclick={applyAnimaRecommendation}
           >
             {locale.t('common.apply')}
@@ -517,19 +535,19 @@
   {/if}
 
   {#if hasNanosaurRecommendation}
-    <div class="rounded-lg border border-emerald-700/50 bg-emerald-900/15 overflow-hidden">
+    <div class="rounded-lg border border-neutral-700 bg-neutral-900/60 overflow-hidden">
       <button
         class="w-full flex items-center justify-between px-2.5 py-2 text-left"
         onclick={() => (nanosaurRecOpen = !nanosaurRecOpen)}
       >
-        <p class="text-xs text-emerald-300 font-medium">{locale.t('generation.sampler.nanosaur_recommended')}</p>
-        <svg class="w-3 h-3 text-emerald-500 shrink-0 transition-transform {nanosaurRecOpen ? '' : '-rotate-90'}" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>
+        <p class="text-xs text-neutral-200 font-medium">{locale.t('generation.sampler.nanosaur_recommended')}</p>
+        <svg class="w-3 h-3 text-neutral-400 shrink-0 transition-transform {nanosaurRecOpen ? '' : '-rotate-90'}" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>
       </button>
       {#if nanosaurRecOpen}
         <div class="flex items-start justify-between gap-2 px-2.5 pb-2.5">
           <p class="text-[11px] text-neutral-300">{locale.t('generation.sampler.nanosaur_hint')}</p>
           <button
-            class="shrink-0 px-2 py-1 text-[10px] rounded border border-emerald-500/70 text-emerald-200 hover:border-emerald-400 hover:text-emerald-100 transition-colors"
+            class="shrink-0 px-2 py-1 text-[10px] rounded border border-neutral-600 text-neutral-200 hover:border-neutral-400 hover:text-white transition-colors"
             onclick={applyNanosaurRecommendation}
           >
             {locale.t('common.apply')}
@@ -540,13 +558,13 @@
   {/if}
 
   {#if !generation.isNovelAi && isKreaTurbo}
-    <div class="rounded-lg border border-sky-700/50 bg-sky-900/15 overflow-hidden">
+    <div class="rounded-lg border border-neutral-700 bg-neutral-900/60 overflow-hidden">
       <button
         class="w-full flex items-center justify-between px-2.5 py-2 text-left"
         onclick={() => (kreaRecOpen = !kreaRecOpen)}
       >
-        <p class="text-xs text-sky-300 font-medium">{locale.t('generation.sampler.krea_steps_title')}</p>
-        <svg class="w-3 h-3 text-sky-400 shrink-0 transition-transform {kreaRecOpen ? '' : '-rotate-90'}" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>
+        <p class="text-xs text-neutral-200 font-medium">{locale.t('generation.sampler.krea_steps_title')}</p>
+        <svg class="w-3 h-3 text-neutral-400 shrink-0 transition-transform {kreaRecOpen ? '' : '-rotate-90'}" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>
       </button>
       {#if kreaRecOpen}
         <div class="px-2.5 pb-2.5 space-y-2">
@@ -557,7 +575,7 @@
                 role="radio"
                 aria-checked={kreaSteps === option}
                 class="px-2 py-1 text-[11px] rounded border transition-colors {kreaSteps === option
-                  ? 'border-sky-400 bg-sky-600/30 text-sky-100'
+                  ? 'border-neutral-500 bg-neutral-700 text-neutral-50'
                   : 'border-neutral-700 text-neutral-300 hover:border-neutral-500'}"
                 disabled={kreaDownloadingFile !== null}
                 onclick={() => setKreaSteps(option)}
@@ -578,9 +596,9 @@
             </div>
             <div class="w-full bg-neutral-700 rounded-full h-1.5 overflow-hidden">
               {#if kreaDlTotal > 0}
-                <div class="bg-sky-400 h-full rounded-full transition-[width] duration-300 ease-out" style="width: {kreaDlPercent}%"></div>
+                <div class="bg-indigo-400 h-full rounded-full transition-[width] duration-300 ease-out" style="width: {kreaDlPercent}%"></div>
               {:else}
-                <div class="bg-sky-400 h-full rounded-full w-1/3 animate-pulse"></div>
+                <div class="bg-indigo-400 h-full rounded-full w-1/3 animate-pulse"></div>
               {/if}
             </div>
           </div>
@@ -593,13 +611,13 @@
   {/if}
 
   {#if !generation.isNovelAi && generation.isSdxlLike}
-    <div class="rounded-lg border border-amber-700/50 bg-amber-900/15 overflow-hidden">
+    <div class="rounded-lg border border-neutral-700 bg-neutral-900/60 overflow-hidden">
       <button
         class="w-full flex items-center justify-between px-2.5 py-2 text-left"
         onclick={() => (dmd2RecOpen = !dmd2RecOpen)}
       >
-        <p class="text-xs text-amber-300 font-medium">{locale.t('generation.sampler.dmd2_title')}</p>
-        <svg class="w-3 h-3 text-amber-400 shrink-0 transition-transform {dmd2RecOpen ? '' : '-rotate-90'}" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>
+        <p class="text-xs text-neutral-200 font-medium">{locale.t('generation.sampler.dmd2_title')}</p>
+        <svg class="w-3 h-3 text-neutral-400 shrink-0 transition-transform {dmd2RecOpen ? '' : '-rotate-90'}" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>
       </button>
       {#if dmd2RecOpen}
         <div class="flex items-center justify-between gap-2 px-2.5 pb-2.5">
@@ -608,7 +626,7 @@
           </label>
           <button
             class="relative w-10 h-5 rounded-full transition-colors shrink-0 {dmd2Enabled
-              ? 'bg-amber-600'
+              ? 'bg-indigo-600'
               : 'bg-neutral-700'}"
             onclick={toggleDmd2}
             disabled={dmd2Downloading}
@@ -633,9 +651,9 @@
             </div>
             <div class="w-full bg-neutral-700 rounded-full h-1.5 overflow-hidden">
               {#if dmd2DlTotal > 0}
-                <div class="bg-amber-400 h-full rounded-full transition-[width] duration-300 ease-out" style="width: {dmd2DlPercent}%"></div>
+                <div class="bg-indigo-400 h-full rounded-full transition-[width] duration-300 ease-out" style="width: {dmd2DlPercent}%"></div>
               {:else}
-                <div class="bg-amber-400 h-full rounded-full w-1/3 animate-pulse"></div>
+                <div class="bg-indigo-400 h-full rounded-full w-1/3 animate-pulse"></div>
               {/if}
             </div>
           </div>
@@ -648,19 +666,19 @@
   {/if}
 
   {#if generation.isNovelAi}
-    <div class="rounded-lg border border-teal-700/50 bg-teal-900/15 overflow-hidden">
+    <div class="rounded-lg border border-neutral-700 bg-neutral-900/60 overflow-hidden">
       <button
         class="w-full flex items-center justify-between px-2.5 py-2 text-left"
         onclick={() => (novelaiRecOpen = !novelaiRecOpen)}
       >
-        <p class="text-xs text-teal-300 font-medium">{locale.t('generation.sampler.novelai_recommended')}</p>
-        <svg class="w-3 h-3 text-teal-400 shrink-0 transition-transform {novelaiRecOpen ? '' : '-rotate-90'}" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>
+        <p class="text-xs text-neutral-200 font-medium">{locale.t('generation.sampler.novelai_recommended')}</p>
+        <svg class="w-3 h-3 text-neutral-400 shrink-0 transition-transform {novelaiRecOpen ? '' : '-rotate-90'}" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>
       </button>
       {#if novelaiRecOpen}
         <div class="flex items-start justify-between gap-2 px-2.5 pb-2.5">
           <p class="text-[11px] text-neutral-300">{locale.t('generation.sampler.novelai_hint')}</p>
           <button
-            class="shrink-0 px-2 py-1 text-[10px] rounded border border-teal-500/70 text-teal-200 hover:border-teal-400 hover:text-teal-100 transition-colors"
+            class="shrink-0 px-2 py-1 text-[10px] rounded border border-neutral-600 text-neutral-200 hover:border-neutral-400 hover:text-white transition-colors"
             onclick={applyNovelAiRecommendation}
           >
             {locale.t('common.apply')}
@@ -835,7 +853,7 @@
         <div class="flex items-center gap-1">
           {#if progress.lastCompletedSeed != null}
             <button
-              class="text-[10px] px-1.5 py-0.5 rounded bg-neutral-700 text-neutral-300 hover:bg-neutral-600 transition-colors"
+              class="text-[10px] px-1.5 py-0.5 rounded text-neutral-400 hover:bg-neutral-800 hover:text-neutral-200 transition-colors"
               onclick={() => (generation.seed = progress.lastCompletedSeed!)}
               title={locale.t('generation.sampler.seed_use_last_tip')}
             >
@@ -844,8 +862,8 @@
           {/if}
           <button
             class="text-[10px] px-1.5 py-0.5 rounded {randomSeed
-              ? 'bg-neutral-700 text-neutral-50'
-              : 'bg-neutral-700 text-neutral-300'} transition-colors"
+              ? 'text-neutral-100 font-medium bg-neutral-800'
+              : 'text-neutral-400 hover:bg-neutral-800 hover:text-neutral-200'} transition-colors"
             onclick={() => (generation.seed = randomSeed ? (progress.lastCompletedSeed ?? "0") : "-1")}
           >
             {locale.t('generation.sampler.seed_random')}
@@ -888,67 +906,84 @@
   </div>
   {/if}
 
-  <!-- Bit Depth + Metadata -->
-  <div class="grid grid-cols-2 gap-2">
-    <div>
-      <label class="block text-xs text-neutral-400 mb-1">{locale.t('generation.sampler.bit_depth')}<InfoTip text={locale.t('generation.sampler.bit_depth_tip')} /></label>
-      <div class="flex gap-1">
-        {#each ["8bit", "16bit"] as depth}
-          {@const depthLocked = depth === "16bit" && generation.outputFormat === "webp"}
-          <button
-            disabled={depthLocked}
-            title={depthLocked ? locale.t('generation.sampler.bit_16_webp_disabled') : undefined}
-            class="flex-1 py-1 text-[11px] rounded-lg border transition-colors {generation.outputBitDepth === depth
-              ? 'bg-neutral-700 border-neutral-500 text-neutral-50'
-              : 'bg-neutral-800/50 border-neutral-700 text-neutral-400 hover:border-neutral-600'} {depthLocked ? 'opacity-40 cursor-not-allowed hover:border-neutral-700' : ''}"
-            onclick={() => generation.outputBitDepth = depth as "8bit" | "16bit"}
-          >
-            {depth === "8bit" ? locale.t('generation.sampler.bit_8') : locale.t('generation.sampler.bit_16')}
-          </button>
-        {/each}
+  <!-- Collapsible Output summary row (Format · Bit Depth · Watermark) -->
+  <div>
+    <button
+      type="button"
+      onclick={() => (outputOpen = !outputOpen)}
+      aria-expanded={outputOpen}
+      class="w-full flex items-center justify-between rounded-lg border border-neutral-700 bg-neutral-800/60 px-2.5 py-1.5 text-xs hover:border-neutral-500 transition-colors"
+    >
+      <span class="text-neutral-400">{locale.t('generation.sampler.output_section')}</span>
+      <span class="inline-flex items-center gap-1.5 text-neutral-200">
+        <span>{formatSummary} · {bitDepthSummary}{generation.invisibleWatermark ? ` · ${locale.t('generation.sampler.watermark')}` : ''}</span>
+        <svg xmlns="http://www.w3.org/2000/svg" class="w-3.5 h-3.5 text-neutral-500 transition-transform {outputOpen ? '' : '-rotate-90'}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>
+      </span>
+    </button>
+
+    {#if outputOpen}
+      <div class="mt-2 space-y-2 rounded-lg border border-neutral-700 bg-neutral-900/50 p-2.5">
+        <div class="grid grid-cols-2 gap-2">
+          <div>
+            <label class="block text-xs text-neutral-400 mb-1">{locale.t('generation.sampler.bit_depth')}<InfoTip text={locale.t('generation.sampler.bit_depth_tip')} /></label>
+            <div class="grid grid-cols-2 overflow-hidden rounded-lg border border-neutral-700 bg-neutral-900/60">
+              {#each ["8bit", "16bit"] as depth, i}
+                {@const depthLocked = depth === "16bit" && generation.outputFormat === "webp"}
+                <button
+                  disabled={depthLocked}
+                  title={depthLocked ? locale.t('generation.sampler.bit_16_webp_disabled') : undefined}
+                  class="py-1 text-[11px] transition-colors {i === 0 ? 'border-r border-neutral-700' : ''} {generation.outputBitDepth === depth
+                    ? 'bg-neutral-700 text-neutral-50 font-medium'
+                    : 'text-neutral-400 hover:bg-neutral-800'} {depthLocked ? 'opacity-40 cursor-not-allowed hover:bg-transparent' : ''}"
+                  onclick={() => generation.outputBitDepth = depth as "8bit" | "16bit"}
+                >
+                  {depth === "8bit" ? locale.t('generation.sampler.bit_8') : locale.t('generation.sampler.bit_16')}
+                </button>
+              {/each}
+            </div>
+          </div>
+          <div>
+            <label class="block text-xs text-neutral-400 mb-1">{locale.t('generation.sampler.output_format')}<InfoTip text={locale.t('generation.sampler.output_format_tip')} /></label>
+            <div class="grid grid-cols-3 overflow-hidden rounded-lg border border-neutral-700 bg-neutral-900/60">
+              {#each ["png", "jxl", "webp"] as fmt, i}
+                <button
+                  class="py-1 text-[11px] transition-colors {i < 2 ? 'border-r border-neutral-700' : ''} {generation.outputFormat === fmt
+                    ? 'bg-neutral-700 text-neutral-50 font-medium'
+                    : 'text-neutral-400 hover:bg-neutral-800'}"
+                  onclick={() => {
+                    generation.outputFormat = fmt as "png" | "jxl" | "webp";
+                    // Lossless WebP (VP8L) has no 16-bit variant, so keep the pair valid.
+                    if (fmt === "webp") generation.outputBitDepth = "8bit";
+                  }}
+                >
+                  {fmt === "png"
+                    ? locale.t('generation.sampler.format_png')
+                    : fmt === "jxl"
+                      ? locale.t('generation.sampler.format_jxl')
+                      : locale.t('generation.sampler.format_webp')}
+                </button>
+              {/each}
+            </div>
+          </div>
+        </div>
+        <div>
+          <label class="block text-xs text-neutral-400 mb-1">{locale.t('generation.sampler.watermark')}<InfoTip text={locale.t('generation.sampler.watermark_tip')} /></label>
+          <div class="grid grid-cols-2 overflow-hidden rounded-lg border border-neutral-700 bg-neutral-900/60">
+            {#each [[false, locale.t('generation.sampler.watermark_off')], [true, locale.t('generation.sampler.watermark_on')]] as [value, label], i}
+              <button
+                class="py-1 text-[11px] transition-colors disabled:opacity-60 {i === 0 ? 'border-r border-neutral-700' : ''} {generation.invisibleWatermark === value
+                  ? 'bg-neutral-700 text-neutral-50 font-medium'
+                  : 'text-neutral-400 hover:bg-neutral-800'}"
+                disabled={watermarkPreparing}
+                onclick={() => setWatermark(value as boolean)}
+              >
+                {value && watermarkPreparing ? '…' : label}
+              </button>
+            {/each}
+          </div>
+        </div>
       </div>
-    </div>
-    <div>
-      <label class="block text-xs text-neutral-400 mb-1">{locale.t('generation.sampler.output_format')}<InfoTip text={locale.t('generation.sampler.output_format_tip')} /></label>
-      <div class="flex gap-1">
-        {#each ["png", "jxl", "webp"] as fmt}
-          <button
-            class="flex-1 py-1 text-[11px] rounded-lg border transition-colors {generation.outputFormat === fmt
-              ? 'bg-neutral-700 border-neutral-500 text-neutral-50'
-              : 'bg-neutral-800/50 border-neutral-700 text-neutral-400 hover:border-neutral-600'}"
-            onclick={() => {
-              generation.outputFormat = fmt as "png" | "jxl" | "webp";
-              // Lossless WebP (VP8L) has no 16-bit variant, so keep the pair valid.
-              if (fmt === "webp") generation.outputBitDepth = "8bit";
-            }}
-          >
-            {fmt === "png"
-              ? locale.t('generation.sampler.format_png')
-              : fmt === "jxl"
-                ? locale.t('generation.sampler.format_jxl')
-                : locale.t('generation.sampler.format_webp')}
-          </button>
-        {/each}
-      </div>
-    </div>
-  </div>
-  <div class="grid grid-cols-1 gap-2">
-    <div>
-      <label class="block text-xs text-neutral-400 mb-1">{locale.t('generation.sampler.watermark')}<InfoTip text={locale.t('generation.sampler.watermark_tip')} /></label>
-      <div class="flex gap-1">
-        {#each [[false, locale.t('generation.sampler.watermark_off')], [true, locale.t('generation.sampler.watermark_on')]] as [value, label]}
-          <button
-            class="flex-1 py-1 text-[11px] rounded-lg border transition-colors disabled:opacity-60 {generation.invisibleWatermark === value
-              ? 'bg-neutral-700 border-neutral-500 text-neutral-50'
-              : 'bg-neutral-800/50 border-neutral-700 text-neutral-400 hover:border-neutral-600'}"
-            disabled={watermarkPreparing}
-            onclick={() => setWatermark(value as boolean)}
-          >
-            {value && watermarkPreparing ? '…' : label}
-          </button>
-        {/each}
-      </div>
-    </div>
+    {/if}
   </div>
 
   <!-- Smart Guidance toggle (hidden for Flux models which use FluxGuidance, and NovelAI which has no ComfyUI guidance hook) -->
@@ -1154,7 +1189,7 @@
         min="0"
         max={Math.max(0, generation.steps - 1)}
         step="1"
-        class="w-full accent-amber-500"
+        class="w-full accent-indigo-500"
       />
       {#if generation.pauseAtStep > 0 && generation.effectivePauseAtStep === 0}
         <p class="mt-1 text-[10px] text-amber-400/90">
