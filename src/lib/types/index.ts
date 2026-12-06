@@ -863,6 +863,8 @@ export interface AppConfig {
   /** Shut the backend down when the browser tab stops sending heartbeats (browser mode). */
   browser_auto_shutdown: boolean;
   attention_backend: string;
+  /** Pass `--enable-triton-backend` to ComfyUI for comfy-kitchen Triton kernels. */
+  comfy_kitchen_triton: boolean;
   gpu_workers: GpuWorkerConfig[];
   /** HTTP(S) proxy for git/pip when installing ControlNet custom nodes (optional). */
   network_proxy: string | null;

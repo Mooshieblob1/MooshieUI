@@ -1592,7 +1592,7 @@ export async function checkPythonImport(module: string): Promise<boolean> {
 export interface BackendSupport {
   backend: string;
   supported: boolean;
-  /** Reason code when unsupported: "no_nvidia_gpu" | "compute_capability" | "nvcc_missing". */
+  /** Reason code when unsupported: "no_nvidia_gpu" | "compute_capability" | "nvcc_missing" | "comfy_kitchen_unavailable". */
   reason: string | null;
   min_cc: number | null;
 }

@@ -178,6 +178,25 @@ pub async fn probe_torch_build(venv_python: &Path) -> Result<TorchBuild, String>
     })
 }
 
+/// Probe whether Comfy Kitchen's built-in INT8 attention kernel can run on the
+/// active GPU + PyTorch build (`comfy_kitchen.int8_attention_is_available()`).
+/// Used before passing `--use-ck-attention`, because ComfyUI calls `exit(-1)`
+/// at startup when that flag is passed without an available INT8 kernel.
+pub async fn comfy_kitchen_int8_attention_available(venv_python: &Path) -> bool {
+    if !venv_python.exists() {
+        return false;
+    }
+    let mut cmd = tokio_command_no_window(venv_python);
+    cmd.args([
+        "-c",
+        "import comfy_kitchen as ck, sys; fn = getattr(ck, 'int8_attention_is_available', None); sys.exit(0 if (callable(fn) and bool(fn())) else 1)",
+    ]);
+    matches!(
+        tokio::time::timeout(std::time::Duration::from_secs(15), cmd.output()).await,
+        Ok(Ok(out)) if out.status.success()
+    )
+}
+
 /// Find the best pinned prebuilt Windows wheel for the given torch build.
 ///
 /// Preference order: exact torch version match, then same torch major.minor,
@@ -398,5 +417,13 @@ mod tests {
         assert!(err.contains("no pinned prebuilt SageAttention v2 wheel"));
         // The post6 wheels need Python >= 3.10.
         assert!(select_sage2_windows_wheel(&build((2, 10, 0), "cu128", (3, 9))).is_err());
+    }
+
+    #[tokio::test]
+    async fn comfy_kitchen_probe_fails_closed_for_missing_python() {
+        assert!(
+            !comfy_kitchen_int8_attention_available(Path::new("/nonexistent/mooshieui/python"))
+                .await
+        );
     }
 }

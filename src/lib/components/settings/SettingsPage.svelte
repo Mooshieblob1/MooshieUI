@@ -1680,6 +1680,7 @@
   let originalMode = "";
   let originalVramMode = "";
   let originalAttentionBackend = "";
+  let originalComfyKitchenTriton = false;
   let originalExtraArgs = "";
   let originalModelPaths = "";
 
@@ -2011,6 +2012,7 @@
     originalMode = config.server_mode;
     originalVramMode = config.vram_mode;
     originalAttentionBackend = config.attention_backend;
+    originalComfyKitchenTriton = config.comfy_kitchen_triton;
     originalExtraArgs = config.extra_args.join(" ");
     originalModelPaths = config.extra_model_paths ?? "";
   }
@@ -2023,6 +2025,7 @@
       config.server_mode !== originalMode ||
       config.vram_mode !== originalVramMode ||
       config.attention_backend !== originalAttentionBackend ||
+      config.comfy_kitchen_triton !== originalComfyKitchenTriton ||
       config.extra_args.join(" ") !== originalExtraArgs ||
       (config.extra_model_paths ?? "") !== originalModelPaths;
   }
@@ -2133,6 +2136,8 @@
         });
       case "nvcc_missing":
         return locale.t("settings.performance.attention_requires_nvcc");
+      case "comfy_kitchen_unavailable":
+        return locale.t("settings.performance.attention_requires_comfy_kitchen");
       default:
         return "";
     }
@@ -3553,6 +3558,7 @@
               class="w-full bg-neutral-800 border border-neutral-700 rounded-lg px-3 py-2 text-sm text-neutral-100 focus:outline-none focus:border-indigo-500 transition-colors disabled:opacity-50"
             >
               <option value="default">{locale.t('settings.performance.attention_default')}</option>
+              <option value="comfy_kitchen" disabled={backendBlocked('comfy_kitchen')}>{locale.t('settings.performance.attention_comfy_kitchen')}</option>
               <option value="sage_v1" disabled={backendBlocked('sage_v1')}>{locale.t('settings.performance.attention_sage_v1')}</option>
               <option value="sage_v2" disabled={backendBlocked('sage_v2')}>{locale.t('settings.performance.attention_sage_v2')}</option>
               <option value="flash_v1" disabled={backendBlocked('flash_v1')}>{locale.t('settings.performance.attention_flash_v1')}</option>
@@ -3569,8 +3575,8 @@
               <p class="text-[10px] text-neutral-500 mt-0.5">{locale.t('settings.performance.attention_note')}</p>
             {/if}
 
-            {#if attentionStatus && attentionStatus.compute_capability == null}
-              <p class="text-[10px] text-amber-400/80 mt-1">{locale.t('settings.performance.attention_requires_nvidia')}</p>
+            {#if attentionStatus && attentionStatus.compute_capability == null && attentionStatus.support.every((s) => !s.supported)}
+              <p class="text-[10px] text-amber-400/80 mt-1">{locale.t('settings.performance.attention_no_gpu_backends')}</p>
             {:else if attentionStatus}
               {#each attentionStatus.support.filter((s) => !s.supported) as s (s.backend)}
                 <p class="text-[10px] text-amber-400/80 mt-1">{backendLabel(s.backend)}: {backendReason(s)}</p>
@@ -3623,6 +3629,20 @@
               <p class="text-[10px] text-amber-400/80">{locale.t('settings.performance.attention_external_env')}</p>
               <p class="text-[10px] text-amber-400/80">{locale.t('setup.attention.compile_warning')}</p>
             </div>
+          </div>
+
+          <div class="flex items-center gap-3">
+            <input
+              type="checkbox"
+              id="comfy-kitchen-triton"
+              bind:checked={config.comfy_kitchen_triton}
+              onchange={() => { autoSave(); }}
+              class="w-4 h-4 accent-indigo-500 rounded"
+            />
+            <label for="comfy-kitchen-triton" class="text-sm text-neutral-200 flex items-center gap-1.5">
+              <span>{locale.t('settings.performance.comfy_kitchen_triton')}<span class="text-amber-400">*</span></span>
+              <InfoTip text={locale.t('settings.performance.comfy_kitchen_triton_tip')} />
+            </label>
           </div>
 
           {#if !isBrowserMode && comfyuiVersion}
