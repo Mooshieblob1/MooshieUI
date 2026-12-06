@@ -19,6 +19,8 @@ pub fn validate_macos_args(args: &[String]) -> Result<(), String> {
             flag,
             "--use-sage-attention"
                 | "--use-flash-attention"
+                | "--use-ck-attention"
+                | "--enable-triton-backend"
                 | "--cuda-device"
                 | "--directml"
                 | "--fp8_e4m3fn-unet"
@@ -138,6 +140,8 @@ mod tests {
             "--cuda-device=0",
             "--use-sage-attention",
             "--use-flash-attention",
+            "--use-ck-attention",
+            "--enable-triton-backend",
             "--fp8_e4m3fn-unet",
         ] {
             assert!(validate_macos_args(&[arg.into()]).is_err());

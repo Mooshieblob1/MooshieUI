@@ -139,6 +139,8 @@
         });
       case "nvcc_missing":
         return locale.t("settings.performance.attention_requires_nvcc");
+      case "comfy_kitchen_unavailable":
+        return locale.t("settings.performance.attention_requires_comfy_kitchen");
       default:
         return "";
     }
@@ -593,6 +595,7 @@
             <div class="space-y-1">
               {#each [
                 { value: "default", label: locale.t('setup.attention.default'), desc: locale.t('setup.attention.default_desc') },
+                { value: "comfy_kitchen", label: locale.t('setup.attention.comfy_kitchen'), desc: locale.t('setup.attention.comfy_kitchen_desc') },
                 { value: "sage_v1", label: locale.t('setup.attention.sage_v1'), desc: locale.t('setup.attention.sage_v1_desc') },
                 { value: "sage_v2", label: locale.t('setup.attention.sage_v2'), desc: locale.t('setup.attention.sage_v2_desc') },
                 { value: "flash_v1", label: locale.t('setup.attention.flash_v1'), desc: locale.t('setup.attention.flash_v1_desc') },

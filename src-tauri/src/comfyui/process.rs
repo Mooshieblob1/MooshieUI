@@ -409,6 +409,10 @@ struct AttentionBackend {
 /// through to `None` rather than being passed to ComfyUI verbatim.
 fn attention_backend_flag(backend: &str) -> Option<AttentionBackend> {
     match backend {
+        "comfy_kitchen" => Some(AttentionBackend {
+            flag: "--use-ck-attention",
+            package: "comfy-kitchen",
+        }),
         "sage_v1" | "sage_v2" => Some(AttentionBackend {
             flag: "--use-sage-attention",
             package: "sageattention",
@@ -422,24 +426,65 @@ fn attention_backend_flag(backend: &str) -> Option<AttentionBackend> {
     }
 }
 
+/// Returns true when `extra_args` already specifies one of ComfyUI's mutually
+/// exclusive attention flags, so we don't emit a conflicting second one.
+fn has_explicit_attention_arg(extra_args: &[String]) -> bool {
+    extra_args.iter().any(|arg| {
+        let flag = arg.split('=').next().unwrap_or(arg);
+        matches!(
+            flag,
+            "--use-split-cross-attention"
+                | "--use-quad-cross-attention"
+                | "--use-pytorch-cross-attention"
+                | "--use-sage-attention"
+                | "--use-flash-attention"
+                | "--use-ck-attention"
+        )
+    })
+}
+
 /// Add the attention-backend flag (ComfyUI treats these as mutually exclusive).
 /// Self-heal in the same shape as `apply_highvram_flag` above: only pass the flag
-/// if the backing package is actually installed, else fall back to default SDPA so
-/// a stale or broken config can't crash ComfyUI at startup.
+/// if the backing package/kernel is actually available, else fall back to default SDPA
+/// so a stale or broken config can't crash ComfyUI at startup.
 ///
 /// Shared by the single-process and per-worker spawn paths. The worker path used to
 /// omit this entirely, so multi-GPU users rendered at SDPA speed while the settings
 /// UI reported sage or flash was on.
-fn apply_attention_flag(cmd: &mut tokio::process::Command, config: &AppConfig) {
+async fn apply_attention_flag(
+    cmd: &mut tokio::process::Command,
+    config: &AppConfig,
+    python_path: &std::path::Path,
+) {
     if cfg!(target_os = "macos") {
         if config.attention_backend != "default" {
-            log::warn!("Using default attention on macOS; Sage/Flash require CUDA.");
+            log::warn!(
+                "Using default attention on macOS; Sage/Flash/Comfy Kitchen require CUDA/ROCm."
+            );
         }
         return;
     }
     let Some(backend) = attention_backend_flag(config.attention_backend.as_str()) else {
         return;
     };
+    if has_explicit_attention_arg(&config.extra_args) {
+        log::warn!(
+            "attention_backend='{}' ignored because extra_args already sets an attention flag.",
+            config.attention_backend
+        );
+        return;
+    }
+    if config.attention_backend == "comfy_kitchen" {
+        if crate::attention::comfy_kitchen_int8_attention_available(python_path).await {
+            cmd.arg(backend.flag);
+        } else {
+            log::warn!(
+                "attention_backend='comfy_kitchen' but comfy_kitchen.int8_attention_is_available() \
+                 returned false; launching ComfyUI without --use-ck-attention (default SDPA)."
+            );
+        }
+        return;
+    }
     if attention_package_present(&config.venv_path, &config.attention_backend) {
         cmd.arg(backend.flag);
     } else {
@@ -450,6 +495,31 @@ fn apply_attention_flag(cmd: &mut tokio::process::Command, config: &AppConfig) {
             backend.package,
             backend.flag
         );
+    }
+}
+
+/// Whether `--enable-triton-backend` should be passed to ComfyUI for comfy-kitchen.
+fn should_enable_comfy_kitchen_triton(config: &AppConfig, force_cpu: bool, is_macos: bool) -> bool {
+    if !config.comfy_kitchen_triton || force_cpu || is_macos {
+        return false;
+    }
+    !config.extra_args.iter().any(|arg| {
+        let flag = arg.split('=').next().unwrap_or(arg);
+        matches!(
+            flag,
+            "--cpu" | "--enable-triton-backend" | "--disable-triton-backend"
+        )
+    })
+}
+
+/// Pass `--enable-triton-backend` when configured and compatible with the target runtime.
+fn apply_comfy_kitchen_triton_flag(
+    cmd: &mut tokio::process::Command,
+    config: &AppConfig,
+    force_cpu: bool,
+) {
+    if should_enable_comfy_kitchen_triton(config, force_cpu, cfg!(target_os = "macos")) {
+        cmd.arg("--enable-triton-backend");
     }
 }
 
@@ -1431,7 +1501,8 @@ pub async fn start_comfyui_process(state: &AppState) -> Result<StartResult, AppE
         }
     }
 
-    apply_attention_flag(&mut cmd, &config);
+    apply_attention_flag(&mut cmd, &config, std::path::Path::new(&python_path)).await;
+    apply_comfy_kitchen_triton_flag(&mut cmd, &config, force_cpu);
 
     // Auto-apply --bf16-vae for Blackwell GPUs to prevent NaN/black images
     // from fp16 VAE overflow, unless the user has already set a VAE precision flag.
@@ -1909,7 +1980,8 @@ pub async fn start_worker_process(
         }
     }
 
-    apply_attention_flag(&mut cmd, &config);
+    apply_attention_flag(&mut cmd, &config, std::path::Path::new(&python_path)).await;
+    apply_comfy_kitchen_triton_flag(&mut cmd, &config, force_cpu);
 
     // bf16 VAE for Blackwell
     let has_vae_flag = config.extra_args.iter().any(|a| {
@@ -2527,6 +2599,67 @@ mod tests {
         assert!(attention_backend_flag("default").is_none());
         assert!(attention_backend_flag("").is_none());
         assert!(attention_backend_flag("xformers").is_none());
+    }
+
+    #[test]
+    fn comfy_kitchen_backend_asks_for_ck_flag() {
+        let resolved =
+            attention_backend_flag("comfy_kitchen").expect("comfy_kitchen should map to a flag");
+        assert_eq!(resolved.flag, "--use-ck-attention");
+        assert_eq!(resolved.package, "comfy-kitchen");
+    }
+
+    #[test]
+    fn has_explicit_attention_arg_detects_mutually_exclusive_flags() {
+        for flag in [
+            "--use-split-cross-attention",
+            "--use-quad-cross-attention",
+            "--use-pytorch-cross-attention",
+            "--use-sage-attention",
+            "--use-flash-attention",
+            "--use-ck-attention",
+        ] {
+            assert!(
+                super::has_explicit_attention_arg(&[flag.to_string()]),
+                "{flag}"
+            );
+        }
+        assert!(!super::has_explicit_attention_arg(&[
+            "--fp32-vae".to_string(),
+            "--enable-triton-backend".to_string(),
+        ]));
+    }
+
+    #[test]
+    fn comfy_kitchen_triton_flag_gating() {
+        let mut config = AppConfig::default();
+        assert!(!super::should_enable_comfy_kitchen_triton(
+            &config, false, false
+        ));
+
+        config.comfy_kitchen_triton = true;
+        assert!(super::should_enable_comfy_kitchen_triton(
+            &config, false, false
+        ));
+        assert!(!super::should_enable_comfy_kitchen_triton(
+            &config, true, false
+        ));
+        assert!(!super::should_enable_comfy_kitchen_triton(
+            &config, false, true
+        ));
+
+        for conflicting in [
+            "--cpu",
+            "--enable-triton-backend",
+            "--disable-triton-backend",
+        ] {
+            let mut blocked = config.clone();
+            blocked.extra_args = vec![conflicting.to_string()];
+            assert!(
+                !super::should_enable_comfy_kitchen_triton(&blocked, false, false),
+                "{conflicting} must suppress --enable-triton-backend"
+            );
+        }
     }
 
     #[test]

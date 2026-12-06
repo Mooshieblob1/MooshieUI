@@ -234,8 +234,12 @@ pub struct AppConfig {
     /// the backend should survive it.
     #[serde(default = "default_true")]
     pub browser_auto_shutdown: bool,
-    /// Attention backend: "default", "sage_v1", "sage_v2", "flash_v1", "flash_v2"
+    /// Attention backend: "default", "comfy_kitchen", "sage_v1", "sage_v2", "flash_v1", "flash_v2"
     pub attention_backend: String,
+    /// Pass `--enable-triton-backend` to ComfyUI to allow Triton JIT kernels in
+    /// comfy-kitchen (ComfyUI disables the Triton backend by default at launch).
+    #[serde(default)]
+    pub comfy_kitchen_triton: bool,
     /// Multi-GPU worker configs. When empty, single-worker mode (backward compat).
     #[serde(default)]
     pub gpu_workers: Vec<GpuWorkerConfig>,
@@ -508,6 +512,7 @@ impl Default for AppConfig {
             upnp_enabled: false,
             browser_auto_shutdown: true,
             attention_backend: "default".to_string(),
+            comfy_kitchen_triton: false,
             gpu_workers: vec![],
             network_proxy: None,
             pip_index_url: None,
@@ -1925,5 +1930,19 @@ mod secret_handling_tests {
         ] {
             assert!(normalize_remote_worker_url(bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn comfy_kitchen_triton_defaults_false_and_roundtrips() {
+        let defaults: AppConfig = serde_json::from_str("{}").unwrap();
+        assert!(!defaults.comfy_kitchen_triton);
+
+        let enabled = AppConfig {
+            comfy_kitchen_triton: true,
+            ..AppConfig::default()
+        };
+        let json = serde_json::to_string(&enabled).unwrap();
+        let parsed: AppConfig = serde_json::from_str(&json).unwrap();
+        assert!(parsed.comfy_kitchen_triton);
     }
 }

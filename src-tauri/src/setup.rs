@@ -2483,6 +2483,17 @@ async fn step_install_attention_backend(
 ) -> Result<(), String> {
     let is_windows = cfg!(target_os = "windows");
     match backend {
+        "comfy_kitchen" => {
+            emit_log(app, "Verifying Comfy Kitchen INT8 attention...");
+            if crate::attention::comfy_kitchen_int8_attention_available(&venv_python(base)).await {
+                Ok(())
+            } else {
+                Err(
+                    "Comfy Kitchen INT8 attention is not available on this GPU or PyTorch build"
+                        .into(),
+                )
+            }
+        }
         "sage_v1" => {
             emit_log(app, "Installing SageAttention v1...");
             let mut pkgs = vec!["sageattention==1.0.6"];
@@ -3424,15 +3435,21 @@ pub async fn run_setup(
     emit(&app, "nodes", "Installing MooshieUI custom nodes...", 85);
     step_install_custom_nodes(&base)?;
 
-    // 7b. Optional attention backend (NVIDIA only)
+    // 7b. Optional attention backend (NVIDIA CUDA, or Linux AMD ROCm for comfy_kitchen)
     let mut attention = attention_backend
         .as_deref()
         .unwrap_or("default")
         .to_string();
-    if gpu != "nvidia" && attention != "default" {
+    let attention_gpu_ok = gpu == "nvidia"
+        || (attention == "comfy_kitchen" && gpu == "amd" && cfg!(target_os = "linux"));
+    if !attention_gpu_ok && attention != "default" {
         emit_log(
             &app,
-            "Using default attention: optional Sage/Flash backends require NVIDIA CUDA.",
+            if attention == "comfy_kitchen" {
+                "Using default attention: Comfy Kitchen INT8 requires NVIDIA CUDA or Linux AMD ROCm."
+            } else {
+                "Using default attention: optional Sage/Flash backends require NVIDIA CUDA."
+            },
         );
         attention = "default".to_string();
     }

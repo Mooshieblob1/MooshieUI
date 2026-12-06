@@ -9790,6 +9790,11 @@ pub async fn build_diagnostic_log(state: &AppState, frontend_logs: Option<Vec<St
         let _ = writeln!(output, "Server port: {}", config.server_port);
         let _ = writeln!(output, "VRAM mode: {}", config.vram_mode);
         let _ = writeln!(output, "Attention backend: {}", config.attention_backend);
+        let _ = writeln!(
+            output,
+            "Comfy Kitchen Triton backend: {}",
+            config.comfy_kitchen_triton
+        );
         let _ = writeln!(output, "Keep alive: {}", config.keep_alive);
         let _ = writeln!(output, "Auto start: {}", config.auto_start);
         let _ = writeln!(output, "Extra args: {:?}", config.extra_args);
@@ -10892,9 +10897,26 @@ pub struct BackendSupport {
     pub backend: String,
     pub supported: bool,
     /// Machine-readable reason code when unsupported:
-    /// `"no_nvidia_gpu" | "compute_capability" | "nvcc_missing"`.
+    /// `"no_nvidia_gpu" | "compute_capability" | "nvcc_missing" | "comfy_kitchen_unavailable"`.
     pub reason: Option<String>,
     pub min_cc: Option<f32>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ComfyKitchenProbe {
+    Available,
+    Unavailable,
+    NoVenv,
+}
+
+async fn probe_comfy_kitchen_attention(venv_python: &std::path::Path) -> ComfyKitchenProbe {
+    if !venv_python.exists() {
+        ComfyKitchenProbe::NoVenv
+    } else if crate::attention::comfy_kitchen_int8_attention_available(venv_python).await {
+        ComfyKitchenProbe::Available
+    } else {
+        ComfyKitchenProbe::Unavailable
+    }
 }
 
 /// Resolve the venv's Python interpreter path (platform-specific layout).
@@ -10929,7 +10951,35 @@ fn compute_backend_support(
     compute_capability: Option<f32>,
     nvcc: bool,
     is_windows: bool,
+    comfy_kitchen: ComfyKitchenProbe,
 ) -> Vec<BackendSupport> {
+    let (ck_supported, ck_reason, ck_min_cc) = match comfy_kitchen {
+        ComfyKitchenProbe::Available => (true, None, compute_capability.map(|_| 7.5)),
+        ComfyKitchenProbe::NoVenv => match compute_capability {
+            Some(cc) if cc >= 7.5 => (true, None, Some(7.5)),
+            Some(_) => (false, Some("compute_capability".to_string()), Some(7.5)),
+            None => (
+                false,
+                Some("comfy_kitchen_unavailable".to_string()),
+                Some(7.5),
+            ),
+        },
+        ComfyKitchenProbe::Unavailable => match compute_capability {
+            Some(cc) if cc < 7.5 => (false, Some("compute_capability".to_string()), Some(7.5)),
+            _ => (
+                false,
+                Some("comfy_kitchen_unavailable".to_string()),
+                Some(7.5),
+            ),
+        },
+    };
+    let mut support = vec![BackendSupport {
+        backend: "comfy_kitchen".to_string(),
+        supported: ck_supported,
+        reason: ck_reason,
+        min_cc: ck_min_cc,
+    }];
+
     // (backend, min compute capability, needs nvcc on Windows, needs nvcc elsewhere)
     const MATRIX: [(&str, f32, bool, bool); 4] = [
         ("sage_v1", 8.0, false, false), // wheel; triton at runtime (triton-windows on Windows)
@@ -10937,28 +10987,30 @@ fn compute_backend_support(
         ("flash_v1", 7.5, true, false), // source build on Windows
         ("flash_v2", 8.0, true, false), // source build on Windows; Linux sdist may fetch a wheel
     ];
-    MATRIX
-        .iter()
-        .map(|(backend, min_cc, nvcc_windows, nvcc_other)| {
-            let needs_nvcc = if is_windows {
-                *nvcc_windows
-            } else {
-                *nvcc_other
-            };
-            let (supported, reason) = match compute_capability {
-                None => (false, Some("no_nvidia_gpu".to_string())),
-                Some(cc) if cc < *min_cc => (false, Some("compute_capability".to_string())),
-                Some(_) if needs_nvcc && !nvcc => (false, Some("nvcc_missing".to_string())),
-                Some(_) => (true, None),
-            };
-            BackendSupport {
-                backend: backend.to_string(),
-                supported,
-                reason,
-                min_cc: Some(*min_cc),
-            }
-        })
-        .collect()
+    support.extend(
+        MATRIX
+            .iter()
+            .map(|(backend, min_cc, nvcc_windows, nvcc_other)| {
+                let needs_nvcc = if is_windows {
+                    *nvcc_windows
+                } else {
+                    *nvcc_other
+                };
+                let (supported, reason) = match compute_capability {
+                    None => (false, Some("no_nvidia_gpu".to_string())),
+                    Some(cc) if cc < *min_cc => (false, Some("compute_capability".to_string())),
+                    Some(_) if needs_nvcc && !nvcc => (false, Some("nvcc_missing".to_string())),
+                    Some(_) => (true, None),
+                };
+                BackendSupport {
+                    backend: backend.to_string(),
+                    supported,
+                    reason,
+                    min_cc: Some(*min_cc),
+                }
+            }),
+    );
+    support
 }
 
 /// Keep only the last ~20 lines of a stderr blob, so surfaced install errors are
@@ -11015,7 +11067,13 @@ pub async fn check_attention_backend_core(
         if let Some(o) = output {
             if o.status.success() {
                 let stdout = String::from_utf8_lossy(&o.stdout);
-                let known = ["sageattention", "flash-attn", "triton", "triton-windows"];
+                let known = [
+                    "comfy-kitchen",
+                    "sageattention",
+                    "flash-attn",
+                    "triton",
+                    "triton-windows",
+                ];
                 for line in stdout.lines() {
                     let mut cols = line.split_whitespace();
                     let pkg = cols.next().unwrap_or("").to_lowercase();
@@ -11037,7 +11095,13 @@ pub async fn check_attention_backend_core(
 
     let compute_capability = detect_compute_capability().await;
     let nvcc = nvcc_available().await;
-    let support = compute_backend_support(compute_capability, nvcc, cfg!(target_os = "windows"));
+    let ck_probe = probe_comfy_kitchen_attention(&venv_python).await;
+    let support = compute_backend_support(
+        compute_capability,
+        nvcc,
+        cfg!(target_os = "windows"),
+        ck_probe,
+    );
 
     Ok(AttentionBackendStatus {
         current,
@@ -11073,7 +11137,7 @@ pub async fn detect_compute_capability_pub() -> Option<f32> {
 }
 
 /// Install (or uninstall) an attention backend package in the venv.
-/// Accepts: "default", "sage_v1", "sage_v2", "flash_v1", "flash_v2".
+/// Accepts: "default", "comfy_kitchen", "sage_v1", "sage_v2", "flash_v1", "flash_v2".
 #[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn install_attention_backend(
@@ -11095,7 +11159,14 @@ pub async fn install_attention_backend_core(
     backend: String,
     emit: impl Fn(&str),
 ) -> Result<(), AppError> {
-    let valid = ["default", "sage_v1", "sage_v2", "flash_v1", "flash_v2"];
+    let valid = [
+        "default",
+        "comfy_kitchen",
+        "sage_v1",
+        "sage_v2",
+        "flash_v1",
+        "flash_v2",
+    ];
     if !valid.contains(&backend.as_str()) {
         return Err(AppError::Other(format!(
             "Invalid attention backend: '{}'. Valid: {:?}",
@@ -11124,10 +11195,22 @@ pub async fn install_attention_backend_core(
     // Preflight: reject hard-blocked backends before touching any packages, so a
     // doomed source build never even starts.
     if backend != "default" {
+        let ck_probe = if backend == "comfy_kitchen" {
+            let probe = probe_comfy_kitchen_attention(&venv_python).await;
+            if probe == ComfyKitchenProbe::NoVenv {
+                return Err(AppError::Other(
+                    "Python venv not found. Run setup first before selecting Comfy Kitchen attention.".into(),
+                ));
+            }
+            probe
+        } else {
+            ComfyKitchenProbe::Unavailable
+        };
         let support = compute_backend_support(
             detect_compute_capability().await,
             nvcc_available().await,
             is_windows,
+            ck_probe,
         );
         if let Some(s) = support.iter().find(|s| s.backend == backend) {
             if !s.supported {
@@ -11140,6 +11223,7 @@ pub async fn install_attention_backend_core(
                             .unwrap_or_else(|| "minimum".into())
                     ),
                     Some("nvcc_missing") => "the CUDA toolkit (nvcc) is required to build this backend from source but was not found on PATH".to_string(),
+                    Some("comfy_kitchen_unavailable") => "Comfy Kitchen INT8 attention is not available in this environment (requires NVIDIA SM 7.5+ with CUDA 13.0+ PyTorch, or AMD ROCm RDNA3+)".to_string(),
                     _ => "it is not supported on this system".to_string(),
                 };
                 return Err(AppError::Other(format!(
@@ -11206,8 +11290,8 @@ pub async fn install_attention_backend_core(
         );
     }
 
-    // Step 2: Install the requested backend
-    if backend != "default" {
+    // Step 2: Install the requested backend (comfy_kitchen is already bundled by ComfyUI)
+    if backend != "default" && backend != "comfy_kitchen" {
         // Packages plus extra pip flags for the requested backend.
         let (packages, extra_flags): (Vec<String>, Vec<String>) = match backend.as_str() {
             "sage_v1" => {
@@ -12975,5 +13059,67 @@ mod clipboard_image_tests {
         assert_eq!(read_clipboard_image_file(&missing_path), None);
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod attention_backend_support_tests {
+    use super::{compute_backend_support, ComfyKitchenProbe};
+
+    fn find_backend<'a>(
+        support: &'a [super::BackendSupport],
+        name: &str,
+    ) -> &'a super::BackendSupport {
+        support
+            .iter()
+            .find(|s| s.backend == name)
+            .expect("backend entry should exist")
+    }
+
+    #[test]
+    fn comfy_kitchen_support_matrix_covers_nvidia_rocm_and_cpu() {
+        let avail = compute_backend_support(Some(8.9), true, true, ComfyKitchenProbe::Available);
+        let ck = find_backend(&avail, "comfy_kitchen");
+        assert!(ck.supported);
+        assert_eq!(ck.reason, None);
+        assert_eq!(ck.min_cc, Some(7.5));
+
+        let no_venv_ok = compute_backend_support(Some(8.9), true, true, ComfyKitchenProbe::NoVenv);
+        assert!(find_backend(&no_venv_ok, "comfy_kitchen").supported);
+
+        let unavail_ada =
+            compute_backend_support(Some(8.9), true, true, ComfyKitchenProbe::Unavailable);
+        let ck_ada = find_backend(&unavail_ada, "comfy_kitchen");
+        assert!(!ck_ada.supported);
+        assert_eq!(ck_ada.reason.as_deref(), Some("comfy_kitchen_unavailable"));
+
+        for probe in [ComfyKitchenProbe::NoVenv, ComfyKitchenProbe::Unavailable] {
+            let old_gpu = compute_backend_support(Some(6.1), true, true, probe);
+            let ck_old = find_backend(&old_gpu, "comfy_kitchen");
+            assert!(!ck_old.supported);
+            assert_eq!(ck_old.reason.as_deref(), Some("compute_capability"));
+            assert_eq!(ck_old.min_cc, Some(7.5));
+        }
+
+        // AMD ROCm RDNA3+: no NVIDIA CC, but comfy_kitchen probes Available
+        let rocm = compute_backend_support(None, false, false, ComfyKitchenProbe::Available);
+        let ck_rocm = find_backend(&rocm, "comfy_kitchen");
+        assert!(ck_rocm.supported);
+        assert_eq!(ck_rocm.reason, None);
+        assert_eq!(ck_rocm.min_cc, None);
+        assert_eq!(
+            find_backend(&rocm, "sage_v1").reason.as_deref(),
+            Some("no_nvidia_gpu")
+        );
+
+        // CPU / macOS: no NVIDIA CC and comfy_kitchen unavailable
+        let cpu = compute_backend_support(None, false, false, ComfyKitchenProbe::Unavailable);
+        let ck_cpu = find_backend(&cpu, "comfy_kitchen");
+        assert!(!ck_cpu.supported);
+        assert_eq!(ck_cpu.reason.as_deref(), Some("comfy_kitchen_unavailable"));
+        assert_eq!(
+            find_backend(&cpu, "sage_v1").reason.as_deref(),
+            Some("no_nvidia_gpu")
+        );
     }
 }
