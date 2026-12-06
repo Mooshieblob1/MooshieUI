@@ -118,6 +118,7 @@ const CUSTOM_THEME_CSS_VARS = [
   "--theme-surface-900",
   "--theme-surface-800",
   "--theme-border-700",
+  "--theme-border-800",
   "--color-neutral-50",
   "--color-neutral-100",
   "--color-neutral-200",
@@ -190,7 +191,8 @@ function applyCustomThemeTokens(root: HTMLElement, tone: ThemeTone): void {
   root.style.setProperty("--theme-surface-950", background);
   root.style.setProperty("--theme-surface-900", mixColor(background, sub, 16));
   root.style.setProperty("--theme-surface-800", mixColor(background, sub, 28));
-  root.style.setProperty("--theme-border-700", mixColor(background, sub, 35));
+  root.style.setProperty("--theme-border-700", mixColor(background, sub, 28));
+  root.style.setProperty("--theme-border-800", mixColor(background, sub, 50));
 
   const structuralNeutral: Record<string, string> = {
     950: background,

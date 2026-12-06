@@ -14,8 +14,8 @@
   import PromptChunkPicker from "./PromptChunkPicker.svelte";
   import NovelAiTokenBar from "./NovelAiTokenBar.svelte";
   import NovelAiCharacters from "./NovelAiCharacters.svelte";
-  import PreciseRefHoverTooltip from "./PreciseRefHoverTooltip.svelte";
   import InfoTip from "../ui/InfoTip.svelte";
+  import { portal } from "../../utils/portal.js";
   import { parseScheduledPrompt, hasRegionalTags, hasSchedulingTags } from "../../utils/promptSchedule.js";
   import { hasRandomSyntax, previewRandomPrompt } from "../../utils/randomPrompt.js";
   import { joinPromptBoxes } from "../../utils/promptSanitize.js";
@@ -23,13 +23,9 @@
   import SegmentRefinementPanel from "./SegmentRefinementPanel.svelte";
   import { promptAssistant } from "../../stores/promptAssistant.svelte.js";
   import H3PromptGuide from "../video/H3PromptGuide.svelte";
-  import { naiV5Variant, NAI_REF_CHARACTER, novelAiReferenceLabelKey } from "../../utils/novelaiModels.js";
+  import { naiV5Variant } from "../../utils/novelaiModels.js";
   import { enhanceChat } from "../../stores/enhanceChat.svelte.js";
   import { enhanceRecipes } from "../../stores/enhanceRecipes.svelte.js";
-  import { savedCharacters } from "../../stores/savedCharacters.svelte.js";
-  import { describeActiveNovelAiDirectorReferences } from "../../utils/characterPreciseRefLogic.js";
-  import { PRECISE_REFERENCE_COST } from "../../utils/novelaiCost.js";
-  import { novelAiBase64ToSrc } from "../../utils/novelaiImage.js";
 
   interface Props {
     showHistory?: boolean;
@@ -68,24 +64,26 @@
       generation.autoQualityTags &&
       (generation.usesAnimaQualityTags || generation.isIllustrious || generation.isPony || generation.isNanosaur),
   );
-  const activePreciseRefs = $derived(
-    isVideoMode || !generation.isNovelAi
-      ? []
-      : describeActiveNovelAiDirectorReferences(
-          generation.novelAiModel,
-          generation.novelaiSettings.director_references,
-          generation.isNovelAiInfill,
-          savedCharacters.characters,
-        ).items,
-  );
-  let hoveredPrAnchor = $state<HTMLElement | null>(null);
-  let hoveredPrIndex = $state<number | null>(null);
-  const hoveredPrItems = $derived(
-    hoveredPrIndex === null ? [] : activePreciseRefs.filter((i) => i.index === hoveredPrIndex),
-  );
-  function clearPrHover() {
-    hoveredPrAnchor = null;
-    hoveredPrIndex = null;
+  let modifiersOpen = $state(false);
+  let modifiersAnchor = $state<HTMLButtonElement | null>(null);
+  let modifiersPosition = $state({ top: 0, right: 0 });
+
+  function updateModifiersPosition() {
+    if (!modifiersAnchor) return;
+    const rect = modifiersAnchor.getBoundingClientRect();
+    modifiersPosition = {
+      top: rect.bottom + 6,
+      right: Math.max(8, window.innerWidth - rect.right),
+    };
+  }
+
+  function toggleModifiersPopover() {
+    if (modifiersOpen) {
+      modifiersOpen = false;
+      return;
+    }
+    updateModifiersPosition();
+    modifiersOpen = true;
   }
   const hasNegativeSchedule = $derived(hasSchedulingTags(generation.negativePrompt));
   const hasAnySchedule = $derived(hasPositiveSchedule || hasNegativeSchedule);
@@ -144,6 +142,34 @@
   const detectedArtists = $derived.by(() => {
     if (!gallery.artistIndexReady || gallery.artistTagIndex.size === 0) return [];
     return detectArtistsInPrompt(generation.positivePrompt, gallery.artistTagIndex);
+  });
+
+  const activeModifierCount = $derived(
+    styles.activeStyles.length +
+      promptPresets.activeEntries.length +
+      enhanceRecipes.activeRecipes.length +
+      detectedArtists.length +
+      (hasPositiveRandom ? 1 : 0),
+  );
+
+  $effect(() => {
+    if (activeModifierCount === 0 && !qualityTagsSupported) {
+      modifiersOpen = false;
+    }
+  });
+
+  $effect(() => {
+    if (!modifiersOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") modifiersOpen = false;
+    };
+    const onResize = () => updateModifiersPosition();
+    document.addEventListener("keydown", onKey);
+    window.addEventListener("resize", onResize);
+    return () => {
+      document.removeEventListener("keydown", onKey);
+      window.removeEventListener("resize", onResize);
+    };
   });
 
   const sortedPromptHistory = $derived(
@@ -233,135 +259,30 @@
           <label class="text-xs text-neutral-400">{locale.t('generation.prompts.positive')}<InfoTip text={locale.t('generation.prompts.positive_tip')} /></label>
         {/if}
       </div>
-      <div class="flex items-center justify-end gap-1.5 flex-wrap min-w-0">
+      <div class="flex items-center justify-end gap-2 flex-wrap min-w-0">
       {#if combinedPositiveTokens > 0}
         <span
-          class="shrink-0 text-[10px] px-2 py-0.5 rounded-full bg-neutral-800 text-neutral-300 border border-neutral-700 tabular-nums"
+          class="shrink-0 text-[10px] text-neutral-500 tabular-nums"
           title={locale.t('generation.prompts.extra_box_combined_tip')}
         >{locale.t('generation.prompts.extra_box_combined_tokens', { count: String(combinedPositiveTokens) })}</span>
       {/if}
-      {#if qualityTagsSupported}
-        <span class="shrink-0 text-[10px] px-2 py-0.5 rounded-full bg-emerald-600/20 text-emerald-400 border border-emerald-600/30">{locale.t('generation.prompts.quality_applied')}</span>
+      {#if activeModifierCount > 0}
+        <button
+          bind:this={modifiersAnchor}
+          type="button"
+          onclick={toggleModifiersPopover}
+          aria-haspopup="dialog"
+          aria-expanded={modifiersOpen}
+          class="shrink-0 inline-flex items-center gap-1 rounded-full border border-neutral-700 bg-neutral-800/80 px-2 py-0.5 text-[10px] text-neutral-200 hover:border-neutral-500 transition-colors"
+          title={locale.t('generation.prompts.active_modifiers_title')}
+        >
+          <span>{locale.t('generation.prompts.active_modifiers')}</span>
+          <span class="font-mono tabular-nums text-neutral-400">{activeModifierCount}</span>
+          <svg xmlns="http://www.w3.org/2000/svg" class="w-3 h-3 text-neutral-400 transition-transform {modifiersOpen ? 'rotate-180' : ''}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"/></svg>
+        </button>
+      {:else if qualityTagsSupported}
+        <span class="shrink-0 text-[10px] text-neutral-500">{locale.t('generation.prompts.quality_applied')}</span>
       {/if}
-      {#if hasPositiveRandom}
-        <button
-          type="button"
-          onclick={rerollPositivePreview}
-          class="shrink-0 inline-flex items-center gap-1 rounded-full border border-violet-500/50 bg-violet-500/10 text-violet-300 hover:bg-violet-500/20 px-2 py-0.5 text-[10px] transition-colors"
-          title={locale.t('generation.prompts.random_preview_title', { preview: positivePreview })}
-        >
-          <svg xmlns="http://www.w3.org/2000/svg" class="w-3 h-3 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <rect x="2" y="2" width="20" height="20" rx="3"/>
-            <circle cx="8.5" cy="8.5" r="1.3" fill="currentColor" stroke="none"/>
-            <circle cx="15.5" cy="8.5" r="1.3" fill="currentColor" stroke="none"/>
-            <circle cx="12" cy="12" r="1.3" fill="currentColor" stroke="none"/>
-            <circle cx="8.5" cy="15.5" r="1.3" fill="currentColor" stroke="none"/>
-            <circle cx="15.5" cy="15.5" r="1.3" fill="currentColor" stroke="none"/>
-          </svg>
-          {locale.t('generation.prompts.random_indicator')}
-        </button>
-      {/if}
-      {#each styles.activeStyles as activeStyle (activeStyle.id)}
-        <button
-          type="button"
-          onclick={() => styles.deactivate(activeStyle.id)}
-          class="shrink-0 inline-flex items-center gap-1 rounded-full border border-indigo-500/50 bg-indigo-500/10 text-indigo-200 hover:bg-red-500/15 hover:border-red-500/50 hover:text-red-200 px-2 py-0.5 text-[10px] transition-colors"
-          title={locale.t('generation.prompts.style_deactivate_title', { count: activeStyle.artists.length, weight: locale.formatDecimal(activeStyle.overallWeight, 2) })}
-          aria-label={locale.t('generation.prompts.style_deactivate_aria', { name: activeStyle.name })}
-        >
-          {#if activeStyle.thumbnail}
-            <img src={activeStyle.thumbnail} alt="" class="h-3.5 w-3.5 rounded-sm object-cover" />
-          {:else}
-            <span class="inline-block h-1.5 w-1.5 rounded-full bg-indigo-400" aria-hidden="true"></span>
-          {/if}
-          <span class="leading-none">✦</span>
-          <span class="max-w-28 truncate">{activeStyle.name}</span>
-          <span class="font-mono text-[9px] text-indigo-300/80">×{locale.formatDecimal(activeStyle.overallWeight, 2)}</span>
-          {#if activeStyle.negative.trim()}
-            <span class="shrink-0 rounded-full border border-red-500/50 bg-red-500/10 px-1.5 py-px text-[9px] leading-none text-red-300" title={locale.t("prompt_uc.pill_title", { tags: activeStyle.negative.trim() })}>{locale.t("prompt_uc.label")}</span>
-          {/if}
-        </button>
-      {/each}
-      {#each promptPresets.activeEntries as entry (entry.preset.id)}
-        {@const icon = entry.mode === "prepend" ? "↑" : entry.mode === "append" ? "↓" : entry.mode === "wildcard_ordered" ? "1→" : "🎲"}
-        {@const modeLabel = entry.mode === "wildcard_ordered" ? locale.t('generation.prompts.preset_mode_wildcard_ordered') : entry.mode}
-        <button
-          type="button"
-          onclick={() => promptPresets.deactivate(entry.preset.id)}
-          class="shrink-0 inline-flex items-center gap-1 rounded-full border border-indigo-500/50 bg-indigo-500/10 text-indigo-200 hover:bg-red-500/15 hover:border-red-500/50 hover:text-red-200 px-2 py-0.5 text-[10px] transition-colors"
-          title={locale.t('generation.prompts.preset_deactivate_title', { mode: modeLabel })}
-          aria-label={locale.t('generation.prompts.preset_deactivate_aria', { name: entry.preset.name })}
-        >
-          <span class="leading-none">⚡</span>
-          <span class="max-w-28 truncate">{entry.preset.name}</span>
-          <span class="font-mono text-[9px] text-indigo-300/80">{icon}</span>
-          {#if entry.preset.negative.trim()}
-            <span class="shrink-0 rounded-full border border-red-500/50 bg-red-500/10 px-1.5 py-px text-[9px] leading-none text-red-300" title={locale.t("prompt_uc.pill_title", { tags: entry.preset.negative.trim() })}>{locale.t("prompt_uc.label")}</span>
-          {/if}
-        </button>
-      {/each}
-      {#if !isVideoMode}
-        {#each activePreciseRefs as refItem (refItem.index)}
-          {@const modeLabel = locale.t(novelAiReferenceLabelKey(refItem.baseType))}
-          {@const targetLabel = refItem.characterName ?? modeLabel}
-          {@const displayTarget =
-            refItem.characterName && refItem.baseType !== NAI_REF_CHARACTER
-              ? `${refItem.characterName} (${modeLabel})`
-              : targetLabel}
-          <button
-            type="button"
-            onclick={() => { clearPrHover(); generation.removeNovelAiDirectorReference(refItem.index); }}
-            onmouseenter={(e) => { hoveredPrAnchor = e.currentTarget; hoveredPrIndex = refItem.index; }}
-            onmouseleave={clearPrHover}
-            onfocusin={(e) => { hoveredPrAnchor = e.currentTarget; hoveredPrIndex = refItem.index; }}
-            onfocusout={clearPrHover}
-            class="shrink-0 inline-flex items-center gap-1 rounded-full border border-amber-500/50 bg-amber-500/15 text-amber-200 hover:bg-red-500/15 hover:border-red-500/50 hover:text-red-200 px-2 py-0.5 text-[10px] transition-colors"
-            aria-label={locale.t("generation.novelai.reference.remove_aria", {
-              target: targetLabel,
-            })}
-          >
-            <img src={novelAiBase64ToSrc(refItem.image)} alt="" class="h-3.5 w-3.5 rounded-sm object-cover" />
-            <span class="font-semibold">{locale.t("characters.references.pill_label")}</span>
-            <span class="max-w-28 truncate">{displayTarget}</span>
-            <span class="font-mono text-[9px] text-amber-300/80">+{PRECISE_REFERENCE_COST}</span>
-          </button>
-        {/each}
-        {#each enhanceRecipes.activeRecipes as recipe (recipe.id)}
-          {@const modeLabel = locale.t(recipe.applyMode === 'ai' ? 'prompt_assistant.recipe_mode_ai' : 'prompt_assistant.recipe_mode_tags')}
-          <button
-            type="button"
-            onclick={() => enhanceRecipes.toggleActive(recipe.id)}
-            class="shrink-0 inline-flex items-center gap-1 rounded-full border border-indigo-500/50 bg-indigo-500/10 text-indigo-200 hover:bg-red-500/15 hover:border-red-500/50 hover:text-red-200 px-2 py-0.5 text-[10px] transition-colors"
-            title={locale.t('prompt_assistant.recipe_deactivate_tip', { mode: modeLabel })}
-            aria-label={recipe.name}
-          >
-            <span class="leading-none">⚗</span>
-            <span class="max-w-28 truncate">{recipe.name}</span>
-            <span class="font-mono text-[9px] text-indigo-300/80">{modeLabel}</span>
-            {#if recipe.avoid.trim()}
-              <span class="shrink-0 rounded-full border border-red-500/50 bg-red-500/10 px-1.5 py-px text-[9px] leading-none text-red-300" title={locale.t("prompt_uc.pill_title", { tags: recipe.avoid.trim() })}>{locale.t("prompt_uc.label")}</span>
-            {/if}
-          </button>
-        {/each}
-      {/if}
-      {#each detectedArtists as hit (hit.slug)}
-        {@const isFav = artistFavourites.isFavourite(hit.slug)}
-        {@const favCat = artistFavourites.categoryOf(hit.slug)}
-        {@const displayName = hit.tag.replace(/^@/, "").replace(/\\([()\[\]])/g, "$1")}
-        <button
-          type="button"
-          onclick={() => artistFavourites.toggle(hit.slug)}
-          class="shrink-0 inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] transition-colors {isFav ? 'border-red-500/50 bg-red-500/10 text-red-300 hover:bg-red-500/20' : 'border-neutral-700 bg-neutral-800/60 text-neutral-400 hover:border-red-500/60 hover:text-red-300'}"
-          title={isFav ? locale.t('generation.prompts.favourite_remove_title', { tag: hit.tag }) : locale.t('generation.prompts.favourite_add_title', { tag: hit.tag })}
-          aria-label={isFav ? locale.t('generation.prompts.favourite_remove_aria', { name: displayName }) : locale.t('generation.prompts.favourite_add_aria', { name: displayName })}
-        >
-          {#if favCat}
-            <span class="h-2 w-2 rounded-full border border-black/20" style="background-color: {favCat.color}" aria-hidden="true"></span>
-          {/if}
-          <span class="leading-none">{isFav ? '♥' : '♡'}</span>
-          <span class="font-mono max-w-28 truncate">@{displayName}</span>
-        </button>
-      {/each}
       {#if combinedMode && activeTab === "negative"}
         {@render combineToggle()}
       {/if}
@@ -370,13 +291,13 @@
     {#if combinedMode && activeTab === "negative"}
       {@render negativeFields()}
     {:else}
-    <div class="mb-1 flex items-center justify-between">
-      <div class="flex items-center gap-1.5">
+    <div class="mb-1 flex items-center justify-between gap-1">
+      <div class="flex items-center gap-1">
         <!-- One Enhance button, three conversations, all in the Enhance chat.
              The image one grounds on danbooru tags, which is exactly wrong for
              H3 prose, so video mode swaps it out rather than offering both. -->
         <button
-          class="rounded-lg border border-neutral-600 px-2 py-0.5 text-[10px] text-neutral-300 hover:bg-neutral-800 disabled:opacity-40"
+          class="rounded-md px-1.5 py-0.5 text-[11px] text-neutral-300 hover:bg-neutral-800 hover:text-neutral-100 disabled:opacity-40 transition-colors"
           title={isVideoMode
             ? locale.t("prompt_assistant.enhance_h3_tooltip")
             : isNaiV5
@@ -399,7 +320,7 @@
           <!-- One pill for every Enhance flow: the V5 undo restores the
                character boxes too, so its label says so. -->
           <button
-            class="rounded-lg border border-neutral-600 px-2 py-0.5 text-[10px] text-indigo-400 hover:bg-neutral-800"
+            class="rounded-md px-1.5 py-0.5 text-[11px] text-indigo-400 hover:bg-neutral-800 hover:text-indigo-300 transition-colors"
             onclick={() => enhanceChat.undo()}
           >
             ↩ {enhanceChat.undoFlow === "nai"
@@ -411,13 +332,13 @@
           <span class="text-[10px] text-neutral-400">{locale.t("prompt_assistant.loading_model")}</span>
         {/if}
       </div>
-      <div class="flex items-center gap-1.5">
+      <div class="flex items-center gap-1">
         {#if !isVideoMode}
           <button
             type="button"
-            class="rounded-lg border px-2 py-0.5 text-[10px] transition-colors {enhanceRecipes.activeIds.length > 0
-              ? 'border-indigo-500/70 bg-indigo-500/15 text-indigo-200 hover:bg-indigo-500/25'
-              : 'border-neutral-700 bg-neutral-900 text-neutral-300 hover:border-indigo-500 hover:text-indigo-200'}"
+            class="rounded-md px-1.5 py-0.5 text-[11px] transition-colors {enhanceRecipes.activeIds.length > 0
+              ? 'bg-indigo-500/15 text-indigo-300 hover:bg-indigo-500/25'
+              : 'text-neutral-400 hover:bg-neutral-800 hover:text-neutral-100'}"
             title={locale.t("prompt_assistant.recipe_manage_tip")}
             onclick={() => enhanceChat.openRecipesWindow()}
           >
@@ -438,9 +359,11 @@
               }
               onOpenRegionalPrompt?.();
             }}
-            class="rounded-lg border px-2 py-0.5 text-[10px] transition-colors disabled:cursor-not-allowed {regionalPromptingSupported
-              ? 'border-neutral-700 bg-neutral-900 text-neutral-300 hover:border-indigo-500 hover:text-indigo-200'
-              : 'border-neutral-800 bg-neutral-950 text-neutral-500'}"
+            class="rounded-md px-1.5 py-0.5 text-[11px] transition-colors disabled:cursor-not-allowed {regionalPromptingSupported
+              ? generation.regionalPrompts.length > 0
+                ? 'bg-indigo-500/15 text-indigo-300 hover:bg-indigo-500/25'
+                : 'text-neutral-400 hover:bg-neutral-800 hover:text-neutral-100'
+              : 'text-neutral-600'}"
             title={!regionalPromptingSupported ? locale.t("generation.regional.unsupported") : undefined}
           >
             {locale.t("generation.regional.button", { count: String(generation.regionalPrompts.length) })}
@@ -449,9 +372,6 @@
         {@render combineToggle()}
       </div>
     </div>
-    {#if generation.isAnima}
-      <div class="text-[10px] text-amber-400/80 mb-1">{locale.t('generation.prompts.anima_artist_tip')}</div>
-    {/if}
     <PromptTextarea
       bind:value={generation.positivePrompt}
       placeholder={generation.isAnima ? locale.t("generation.prompts.positive_placeholder_anima") : locale.t("generation.prompts.positive_placeholder")}
@@ -511,7 +431,7 @@
         <button
           type="button"
           onclick={rerollNegativePreview}
-          class="shrink-0 inline-flex items-center gap-1 rounded-full border border-violet-500/50 bg-violet-500/10 text-violet-300 hover:bg-violet-500/20 px-2 py-0.5 text-[10px] transition-colors"
+          class="shrink-0 inline-flex items-center gap-1 rounded-full border border-neutral-700 bg-neutral-800/70 text-neutral-300 hover:border-neutral-500 px-2 py-0.5 text-[10px] transition-colors"
           title={locale.t('generation.prompts.random_preview_title', { preview: negativePreview })}
         >
           <svg xmlns="http://www.w3.org/2000/svg" class="w-3 h-3 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -665,9 +585,124 @@
   {/if}
 </div>
 
-<PreciseRefHoverTooltip
-  anchor={hoveredPrAnchor}
-  items={hoveredPrItems}
-  hint={locale.t("generation.novelai.reference.hover_click_remove")}
-  onDismiss={clearPrHover}
-/>
+{#if modifiersOpen}
+  <div use:portal class="fixed inset-0 z-200" role="presentation">
+    <button
+      type="button"
+      class="absolute inset-0 h-full w-full cursor-default"
+      tabindex="-1"
+      aria-label={locale.t("common.close")}
+      onclick={() => (modifiersOpen = false)}
+    ></button>
+    <div
+      class="absolute flex max-h-72 w-72 max-w-[calc(100vw-1rem)] flex-col rounded-xl border border-neutral-700 bg-neutral-900 p-2.5 shadow-2xl shadow-black/40"
+      style="top: {modifiersPosition.top}px; right: {modifiersPosition.right}px"
+      role="dialog"
+      aria-label={locale.t("generation.prompts.active_modifiers_title")}
+    >
+      <div class="mb-2 flex items-center justify-between gap-2 px-0.5">
+        <span class="text-xs font-semibold text-neutral-200">{locale.t("generation.prompts.active_modifiers_title")}</span>
+        {#if qualityTagsSupported}
+          <span class="text-[10px] text-neutral-500">{locale.t("generation.prompts.quality_applied")}</span>
+        {/if}
+      </div>
+      <div class="min-h-0 flex-1 overflow-y-auto space-y-1">
+        {#if hasPositiveRandom}
+          <button
+            type="button"
+            onclick={rerollPositivePreview}
+            class="w-full flex items-center justify-between gap-2 rounded-md border border-neutral-800 bg-neutral-950/60 px-2 py-1 text-left text-[11px] text-neutral-200 hover:border-neutral-600 transition-colors"
+            title={locale.t("generation.prompts.random_preview_title", { preview: positivePreview })}
+          >
+            <span class="inline-flex items-center gap-1.5 min-w-0">
+              <span aria-hidden="true">🎲</span>
+              <span class="truncate">{locale.t("generation.prompts.random_indicator")}</span>
+            </span>
+            <span class="text-[10px] text-neutral-500 shrink-0">↻</span>
+          </button>
+        {/if}
+        {#each styles.activeStyles as activeStyle (activeStyle.id)}
+          <button
+            type="button"
+            onclick={() => styles.deactivate(activeStyle.id)}
+            class="w-full flex items-center justify-between gap-2 rounded-md border border-neutral-800 bg-neutral-950/60 px-2 py-1 text-left text-[11px] text-neutral-200 hover:border-red-500/40 hover:text-red-200 transition-colors"
+            title={locale.t("generation.prompts.style_deactivate_title", { count: activeStyle.artists.length, weight: locale.formatDecimal(activeStyle.overallWeight, 2) })}
+            aria-label={locale.t("generation.prompts.style_deactivate_aria", { name: activeStyle.name })}
+          >
+            <span class="inline-flex items-center gap-1.5 min-w-0">
+              {#if activeStyle.thumbnail}
+                <img src={activeStyle.thumbnail} alt="" class="h-3.5 w-3.5 shrink-0 rounded-sm object-cover" />
+              {:else}
+                <span aria-hidden="true">✦</span>
+              {/if}
+              <span class="truncate">{activeStyle.name}</span>
+              {#if activeStyle.negative.trim()}
+                <span class="shrink-0 rounded px-1 text-[9px] bg-red-500/15 text-red-300" title={locale.t("prompt_uc.pill_title", { tags: activeStyle.negative.trim() })}>{locale.t("prompt_uc.label")}</span>
+              {/if}
+            </span>
+            <span class="font-mono text-[10px] text-neutral-400 shrink-0">×{locale.formatDecimal(activeStyle.overallWeight, 2)} · ×</span>
+          </button>
+        {/each}
+        {#each promptPresets.activeEntries as entry (entry.preset.id)}
+          {@const icon = entry.mode === "prepend" ? "↑" : entry.mode === "append" ? "↓" : entry.mode === "wildcard_ordered" ? "1→" : "🎲"}
+          {@const modeLabel = entry.mode === "wildcard_ordered" ? locale.t("generation.prompts.preset_mode_wildcard_ordered") : entry.mode}
+          <button
+            type="button"
+            onclick={() => promptPresets.deactivate(entry.preset.id)}
+            class="w-full flex items-center justify-between gap-2 rounded-md border border-neutral-800 bg-neutral-950/60 px-2 py-1 text-left text-[11px] text-neutral-200 hover:border-red-500/40 hover:text-red-200 transition-colors"
+            title={locale.t("generation.prompts.preset_deactivate_title", { mode: modeLabel })}
+            aria-label={locale.t("generation.prompts.preset_deactivate_aria", { name: entry.preset.name })}
+          >
+            <span class="inline-flex items-center gap-1.5 min-w-0">
+              <span aria-hidden="true">⚡</span>
+              <span class="truncate">{entry.preset.name}</span>
+              {#if entry.preset.negative.trim()}
+                <span class="shrink-0 rounded px-1 text-[9px] bg-red-500/15 text-red-300" title={locale.t("prompt_uc.pill_title", { tags: entry.preset.negative.trim() })}>{locale.t("prompt_uc.label")}</span>
+              {/if}
+            </span>
+            <span class="font-mono text-[10px] text-neutral-400 shrink-0">{icon} · ×</span>
+          </button>
+        {/each}
+        {#each enhanceRecipes.activeRecipes as recipe (recipe.id)}
+          {@const modeLabel = locale.t(recipe.applyMode === "ai" ? "prompt_assistant.recipe_mode_ai" : "prompt_assistant.recipe_mode_tags")}
+          <button
+            type="button"
+            onclick={() => enhanceRecipes.toggleActive(recipe.id)}
+            class="w-full flex items-center justify-between gap-2 rounded-md border border-neutral-800 bg-neutral-950/60 px-2 py-1 text-left text-[11px] text-neutral-200 hover:border-red-500/40 hover:text-red-200 transition-colors"
+            title={locale.t("prompt_assistant.recipe_deactivate_tip", { mode: modeLabel })}
+            aria-label={recipe.name}
+          >
+            <span class="inline-flex items-center gap-1.5 min-w-0">
+              <span aria-hidden="true">⚗</span>
+              <span class="truncate">{recipe.name}</span>
+              {#if recipe.avoid.trim()}
+                <span class="shrink-0 rounded px-1 text-[9px] bg-red-500/15 text-red-300" title={locale.t("prompt_uc.pill_title", { tags: recipe.avoid.trim() })}>{locale.t("prompt_uc.label")}</span>
+              {/if}
+            </span>
+            <span class="font-mono text-[10px] text-neutral-400 shrink-0">{modeLabel} · ×</span>
+          </button>
+        {/each}
+        {#each detectedArtists as hit (hit.slug)}
+          {@const isFav = artistFavourites.isFavourite(hit.slug)}
+          {@const favCat = artistFavourites.categoryOf(hit.slug)}
+          {@const displayName = hit.tag.replace(/^@/, "").replace(/\\([()\[\]])/g, "$1")}
+          <button
+            type="button"
+            onclick={() => artistFavourites.toggle(hit.slug)}
+            class="w-full flex items-center justify-between gap-2 rounded-md border border-neutral-800 bg-neutral-950/60 px-2 py-1 text-left text-[11px] transition-colors {isFav ? 'text-red-300 hover:bg-red-500/10' : 'text-neutral-300 hover:border-neutral-600'}"
+            title={isFav ? locale.t("generation.prompts.favourite_remove_title", { tag: hit.tag }) : locale.t("generation.prompts.favourite_add_title", { tag: hit.tag })}
+            aria-label={isFav ? locale.t("generation.prompts.favourite_remove_aria", { name: displayName }) : locale.t("generation.prompts.favourite_add_aria", { name: displayName })}
+          >
+            <span class="inline-flex items-center gap-1.5 min-w-0 font-mono">
+              {#if favCat}
+                <span class="h-2 w-2 shrink-0 rounded-full border border-black/20" style="background-color: {favCat.color}" aria-hidden="true"></span>
+              {/if}
+              <span class="truncate">@{displayName}</span>
+            </span>
+            <span class="shrink-0">{isFav ? "♥" : "♡"}</span>
+          </button>
+        {/each}
+      </div>
+    </div>
+  </div>
+{/if}

@@ -33,13 +33,6 @@
   import CharactersPanel from "./CharactersPanel.svelte";
   import WildcardsPanel from "./WildcardsPanel.svelte";
   import { savedCharacters } from "../../stores/savedCharacters.svelte.js";
-  import {
-    describeActiveNovelAiDirectorReferences,
-    formatActivePreciseRefTargets,
-  } from "../../utils/characterPreciseRefLogic.js";
-  import { PRECISE_REFERENCE_COST } from "../../utils/novelaiCost.js";
-  import { novelAiReferenceLabelKey } from "../../utils/novelaiModels.js";
-  import PreciseRefHoverTooltip from "./PreciseRefHoverTooltip.svelte";
   import ScheduleBuilder from "./ScheduleBuilder.svelte";
   import VideoTimelinePanel from "../video/VideoTimelinePanel.svelte";
   import { videoTimeline } from "../../stores/videoTimeline.svelte.js";
@@ -107,31 +100,6 @@
     }
     return tabs;
   });
-
-  const activeCharPrSummary = $derived.by(() => {
-    if (!generation.isNovelAi || isVideoMode) {
-      return { items: [], count: 0, anlas: 0, characterIds: [], characterNames: [] };
-    }
-    const summary = describeActiveNovelAiDirectorReferences(
-      generation.novelAiModel,
-      generation.novelaiSettings.director_references,
-      generation.isNovelAiInfill,
-      savedCharacters.characters,
-    );
-    const charItems = summary.items.filter((item) => item.characterId !== null);
-    return {
-      ...summary,
-      items: charItems,
-      count: charItems.length,
-    };
-  });
-
-  const activeCharPrTargets = $derived(
-    formatActivePreciseRefTargets(activeCharPrSummary.items, (baseType) =>
-      locale.t(novelAiReferenceLabelKey(baseType)),
-    ),
-  );
-  let prTabHoverAnchor = $state<HTMLElement | null>(null);
 
   // Snap to a valid tab whenever the visible set shrinks out from under the
   // selection (mode switch, or the checkpoints count dropping below the
@@ -597,26 +565,7 @@
   <div class="flex flex-1 min-w-0 items-center gap-0.5 px-2 pt-1 pb-0.5 overflow-x-auto overflow-y-hidden">
     {#each visibleTabs as tab}
       <button
-        onclick={() => { prTabHoverAnchor = null; activeTab = tab; if (collapsed) ontogglecollapse?.(); }}
-        onmouseenter={(e) => {
-          if (tab === "characters" && activeCharPrSummary.items.length > 0) {
-            prTabHoverAnchor = e.currentTarget;
-          }
-        }}
-        onmouseleave={() => { if (tab === "characters") prTabHoverAnchor = null; }}
-        onfocusin={(e) => {
-          if (tab === "characters" && activeCharPrSummary.items.length > 0) {
-            prTabHoverAnchor = e.currentTarget;
-          }
-        }}
-        onfocusout={() => { if (tab === "characters") prTabHoverAnchor = null; }}
-        aria-label={tab === "characters" && activeCharPrSummary.items.length > 0
-          ? `${locale.t(tabLabelKey(tab))} - ${locale.t("generation.novelai.reference.active_header_tip", {
-              count: String(activeCharPrSummary.items.length),
-              targets: activeCharPrTargets.detailed,
-              anlas: String(activeCharPrSummary.items.length * PRECISE_REFERENCE_COST),
-            })}`
-          : undefined}
+        onclick={() => { activeTab = tab; if (collapsed) ontogglecollapse?.(); }}
         class="group shrink-0 whitespace-nowrap px-3 py-1.5 text-[11px] font-medium rounded-t-md transition-colors flex items-center gap-1.5 {activeTab === tab && !collapsed
           ? 'bg-neutral-800/80 text-neutral-100 border-b-2 border-indigo-500'
           : 'text-neutral-500 hover:text-neutral-300 hover:bg-neutral-800/40'}"
@@ -652,31 +601,21 @@
         {/if}
         {locale.t(tabLabelKey(tab))}
         {#if tab === "loras" && activeLoraCount > 0}
-          <span class="text-[9px] px-1 py-0 rounded-full bg-indigo-600/30 text-indigo-400 tabular-nums">{activeLoraCount}</span>
+          <span class="text-[10px] font-mono tabular-nums text-neutral-500">{activeLoraCount}</span>
         {:else if tab === "images" && sessionImageCount > 0}
-          <span class="text-[9px] px-1 py-0 rounded-full bg-indigo-600/30 text-indigo-400 tabular-nums">{sessionImageCount}</span>
+          <span class="text-[10px] font-mono tabular-nums text-neutral-500">{sessionImageCount}</span>
         {:else if tab === "prompts" && favoriteCount > 0}
-          <span class="text-[9px] px-1 py-0 rounded-full bg-amber-500/30 text-amber-400 tabular-nums">{favoriteCount}</span>
-        {:else if tab === "characters"}
-          {#if savedCharacters.currentCharacters.length > 0}
-            <span class="text-[9px] px-1 py-0 rounded-full bg-indigo-600/30 text-indigo-400 tabular-nums">{savedCharacters.currentCharacters.length}</span>
-          {/if}
-          {#if activeCharPrSummary.items.length > 0}
-            <span class="inline-flex items-center text-[9px] px-1 py-0 rounded-full border border-amber-500/45 bg-amber-500/20 text-amber-300 font-semibold">
-              <span>{locale.t("characters.references.pill_label")}</span>
-              <span class="inline-block max-w-0 overflow-hidden whitespace-nowrap opacity-0 transition-all duration-150 group-hover:max-w-44 group-hover:opacity-100 group-focus-visible:max-w-44 group-focus-visible:opacity-100">
-                : {activeCharPrTargets.short}
-              </span>
-            </span>
-          {/if}
+          <span class="text-[10px] font-mono tabular-nums text-neutral-500">{favoriteCount}</span>
+        {:else if tab === "characters" && savedCharacters.currentCharacters.length > 0}
+          <span class="text-[10px] font-mono tabular-nums text-neutral-500">{savedCharacters.currentCharacters.length}</span>
         {:else if tab === "artists" && artistFavourites.count > 0}
-          <span class="text-[9px] px-1 py-0 rounded-full bg-red-500/30 text-red-400 tabular-nums">{artistFavourites.count}</span>
+          <span class="text-[10px] font-mono tabular-nums text-neutral-500">{artistFavourites.count}</span>
         {:else if tab === "compare" && compare.enabled}
-          <span class="text-[9px] px-1 py-0 rounded-full bg-indigo-600/30 text-indigo-400 tabular-nums">{compare.cellCount}</span>
+          <span class="text-[10px] font-mono tabular-nums text-neutral-500">{compare.cellCount}</span>
         {:else if tab === "timeline" && videoTimeline.enabled && videoTimeline.segments.length > 0}
-          <span class="text-[9px] px-1 py-0 rounded-full bg-indigo-600/30 text-indigo-400 tabular-nums">{videoTimeline.segments.length}</span>
+          <span class="text-[10px] font-mono tabular-nums text-neutral-500">{videoTimeline.segments.length}</span>
         {:else if tab === "styles" && (stylesStore.activeStyles.length > 0 || promptPresets.activeEntries.length > 0)}
-          <span class="text-[9px] px-1 py-0 rounded-full bg-indigo-600/30 text-indigo-400 tabular-nums">{stylesStore.activeStyles.length + promptPresets.activeEntries.length}</span>
+          <span class="text-[10px] font-mono tabular-nums text-neutral-500">{stylesStore.activeStyles.length + promptPresets.activeEntries.length}</span>
         {/if}
       </button>
     {/each}
@@ -1190,9 +1129,3 @@
     </div>
   </div>
 {/if}
-
-<PreciseRefHoverTooltip
-  anchor={prTabHoverAnchor}
-  items={activeCharPrSummary.items}
-  onDismiss={() => { prTabHoverAnchor = null; }}
-/>

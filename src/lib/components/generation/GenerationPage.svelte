@@ -3,15 +3,10 @@
   import { compare } from "../../stores/compare.svelte.js";
   import { locale } from "../../stores/locale.svelte.js";
   import { savedCharacters } from "../../stores/savedCharacters.svelte.js";
-  import {
-    describeActiveNovelAiDirectorReferences,
-    formatActivePreciseRefTargets,
-  } from "../../utils/characterPreciseRefLogic.js";
   import { reconcileUntaggedDirectorReferences } from "../../utils/characterPreciseRef.js";
   import {
     NAI_REF_STYLE,
     novelAiReferenceBaseType,
-    novelAiReferenceLabelKey,
   } from "../../utils/novelaiModels.js";
   import { scrollCapture } from "../../utils/scrollCapture.js";
   import { wheelScrollLock } from "../../utils/wheelScrollLock.js";
@@ -22,7 +17,6 @@
   import DimensionControls from "./DimensionControls.svelte";
   import GenerateButton from "./GenerateButton.svelte";
   import GenerationTabStrip from "./GenerationTabStrip.svelte";
-  import PreciseRefHoverTooltip from "./PreciseRefHoverTooltip.svelte";
   import MobileNavIcon from "../mobile/MobileNavIcon.svelte";
   import UpscaleSettings from "./UpscaleSettings.svelte";
   import FaceFixSettings from "./FaceFixSettings.svelte";
@@ -407,6 +401,50 @@
     return locale.t('generation.upscale.title');
   }
 
+  function sectionSummary(section: SectionId): string {
+    if (section === "model") {
+      if (generation.isNovelAi) return generation.novelAiModel?.label ?? "";
+      const raw = generation.useSplitModel ? generation.diffusionModel : generation.checkpoint;
+      if (!raw) return "";
+      const file = raw.split(/[\\/]/).pop() ?? raw;
+      return file.replace(/\.(safetensors|ckpt|pt|gguf)$/i, "");
+    }
+    if (section === "dimensions") return `${generation.width}×${generation.height}`;
+    if (section === "sampler") {
+      const steps =
+        generation.isNovelAi && generation.novelAiMediumEffort
+          ? generation.novelAiSteps
+          : generation.steps;
+      return `${steps} ${locale.t('generation.sampler.steps').toLowerCase()} · ${locale.formatDecimal(generation.cfg, 1)}`;
+    }
+    if (section === "controlnet") {
+      return generation.controlnetEnabled ? locale.t('common.on') : locale.t('common.off');
+    }
+    if (section === "styleTransfer") {
+      return generation.styleTransferEnabled ? locale.t('common.on') : locale.t('common.off');
+    }
+    if (section === "styleRef") {
+      return generation.styleRefEnabled ? locale.t('common.on') : locale.t('common.off');
+    }
+    if (section === "facefix") {
+      return generation.facefixEnabled
+        ? `${locale.t('common.on')} · ${locale.formatDecimal(generation.facefixDenoise, 2)}`
+        : locale.t('common.off');
+    }
+    if (section === "naiFaceDetail") {
+      return generation.novelaiSettings.face_detail.enabled ? locale.t('common.on') : locale.t('common.off');
+    }
+    if (section === "upscaleHistory") {
+      if (!generation.upscaleEnabled) return locale.t('common.off');
+      const scale =
+        generation.upscaleMethod === 'model' && generation.upscaleTargetScaleEnabled
+          ? generation.upscaleTargetScale
+          : generation.upscaleScale;
+      return `${locale.t('common.on')} · ${locale.formatDecimal(scale, 1)}×`;
+    }
+    return "";
+  }
+
   function sectionVisible(section: SectionId): boolean {
     // Video carries its own geometry, model trio and sampler settings inside the
     // video panel, so every image-pipeline section is inapplicable there.
@@ -467,7 +505,7 @@
   const leftRenderSections = $derived(leftSections.filter((id) => id !== draggingSection));
   const rightRenderSections = $derived(rightSections.filter((id) => id !== draggingSection));
 
-  const COLLAPSE_KEY = `mooshieui.generation.sections.collapsed.v1${storageSuffix}`;
+  const COLLAPSE_KEY = `mooshieui.generation.sections.collapsed.v2${storageSuffix}`;
 
   function loadCollapseState(): Record<string, boolean> {
     try {
@@ -488,29 +526,12 @@
   let modelSectionOpen = $state(savedCollapse.model !== false);
   let samplerSectionOpen = $state(savedCollapse.sampler !== false);
   let novelaiSectionOpen = $state(savedCollapse.novelai !== false);
-  let controlnetSectionOpen = $state(savedCollapse.controlnet !== false);
-  let styleTransferSectionOpen = $state(savedCollapse.styleTransfer !== false);
-  let styleRefSectionOpen = $state(savedCollapse.styleRef !== false);
-  let naiFaceDetailSectionOpen = $state(savedCollapse.naiFaceDetail !== false);
-  let facefixSectionOpen = $state(savedCollapse.facefix !== false);
-  let postSectionOpen = $state(savedCollapse.upscaleHistory !== false);
-
-  const activeNovelAiPrSummary = $derived(
-    generation.isNovelAi
-      ? describeActiveNovelAiDirectorReferences(
-          generation.novelAiModel,
-          generation.novelaiSettings.director_references,
-          generation.isNovelAiInfill,
-          savedCharacters.characters,
-        )
-      : { items: [], count: 0, anlas: 0, characterIds: [], characterNames: [] },
-  );
-  const activeNovelAiPrTargets = $derived(
-    formatActivePreciseRefTargets(activeNovelAiPrSummary.items, (baseType) =>
-      locale.t(novelAiReferenceLabelKey(baseType)),
-    ),
-  );
-  let novelaiHeaderPrAnchor = $state<HTMLElement | null>(null);
+  let controlnetSectionOpen = $state(savedCollapse.controlnet === true);
+  let styleTransferSectionOpen = $state(savedCollapse.styleTransfer === true);
+  let styleRefSectionOpen = $state(savedCollapse.styleRef === true);
+  let naiFaceDetailSectionOpen = $state(savedCollapse.naiFaceDetail === true);
+  let facefixSectionOpen = $state(savedCollapse.facefix === true);
+  let postSectionOpen = $state(savedCollapse.upscaleHistory === true);
 
   const untaggedPrBackfillSig = $derived.by(() => {
     if (!generation.isNovelAi || !generation.supportsNovelAiPreciseReference) return "";
@@ -1894,25 +1915,19 @@
 
   {#snippet sectionHeader(section: SectionId, open: boolean, toggle: () => void)}
     {@const label = sectionLabel(section)}
+    {@const summary = !open ? sectionSummary(section) : ""}
     {@const toggleTitle = open ? locale.t('common.collapse', { section: label }) : locale.t('common.expand', { section: label })}
     <div class="flex items-stretch w-full rounded-t-xl transition-colors hover:bg-neutral-800/40 {open ? '' : 'rounded-b-xl'}">
       {@render dragHandle(section)}
       <button
         class="flex flex-1 min-w-0 items-center gap-1.5 py-2.5 pr-1 text-left text-[13px] font-semibold text-neutral-200 hover:text-white focus:outline-none"
-        onclick={() => { novelaiHeaderPrAnchor = null; toggle(); }}
+        onclick={toggle}
         aria-expanded={open}
         aria-label={toggleTitle}
       >
-        <span class="truncate" title={toggleTitle}>{label}</span>
-        {#if section === "novelai" && activeNovelAiPrSummary.count > 0}
-          <!-- svelte-ignore a11y_no_static_element_interactions -->
-          <span
-            class="inline-flex max-w-44 shrink-0 items-center truncate rounded-full border border-amber-500/50 bg-amber-500/15 px-1.5 py-px text-[10px] font-medium text-amber-200"
-            onmouseenter={(e) => { novelaiHeaderPrAnchor = e.currentTarget; }}
-            onmouseleave={() => { novelaiHeaderPrAnchor = null; }}
-          >
-            {locale.t("characters.references.pill_label")}: {activeNovelAiPrTargets.short} (+{activeNovelAiPrSummary.anlas})
-          </span>
+        <span class="shrink-0 truncate" title={toggleTitle}>{label}</span>
+        {#if summary}
+          <span class="truncate text-[11px] font-normal text-neutral-500">· {summary}</span>
         {/if}
       </button>
       {#if !mobileFriendly}
@@ -2960,9 +2975,3 @@
 
   <!-- Staged by any drop or paste of a NovelAI image, wherever it landed. -->
   <NovelAiImportModal onImage2Image={(file) => handleImagePaste(file)} />
-
-  <PreciseRefHoverTooltip
-    anchor={novelaiHeaderPrAnchor}
-    items={activeNovelAiPrSummary.items}
-    onDismiss={() => { novelaiHeaderPrAnchor = null; }}
-  />

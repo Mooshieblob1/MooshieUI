@@ -101,6 +101,7 @@
   import { formatCombo, isTypingTarget } from "./lib/utils/shortcuts.js";
   import logoUrl from "./lib/assets/logo.png";
   import { applyTheme, getActiveThemeLogoUrl, onThemeApplied } from "./lib/utils/theme.js";
+  import { installRangeProgressSync } from "./lib/utils/rangeProgress.js";
   import { serializeSegmentTags } from "./lib/utils/promptSegmentDetail.js";
 
   import { lazyThumbnail } from "./lib/utils/lazyThumbnail.js";
@@ -3010,7 +3011,10 @@
     setActiveTargetWorkerId(generation.isNovelAi || generation.isComfyPartner ? null : generation.targetWorker);
   });
 
+  let cleanupRangeProgress: (() => void) | null = null;
+
   onMount(async () => {
+    cleanupRangeProgress = installRangeProgressSync();
     // Start heartbeat in browser mode to keep backend alive
     startHeartbeat();
     idle.start();
@@ -4111,6 +4115,8 @@
   });
 
   onDestroy(() => {
+    cleanupRangeProgress?.();
+    cleanupRangeProgress = null;
     appDestroyed = true;
     if (unlistenDeepLink) {
       unlistenDeepLink();
