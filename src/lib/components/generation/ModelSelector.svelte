@@ -2152,13 +2152,13 @@
         <div bind:this={architecturePickerEl} class="relative shrink-0">
           <button
             type="button"
-            class="shrink-0 text-[10px] px-2 py-0.5 rounded-full border transition-colors cursor-pointer {generation.isModelMetadataLoading
-              ? 'bg-amber-600/15 text-amber-300 border-amber-600/30 hover:bg-amber-600/25'
+            class="shrink-0 text-[11px] font-medium transition-colors cursor-pointer {generation.isModelMetadataLoading
+              ? 'text-amber-300 hover:text-amber-200'
               : currentFamilyOverride()
-                ? 'bg-indigo-600/20 text-indigo-300 border-indigo-600/30 hover:bg-indigo-600/30'
+                ? 'text-indigo-400 hover:text-indigo-300'
                 : generation.modelFamily === 'unknown'
-                  ? 'bg-red-600/15 text-red-300 border-red-600/30 hover:bg-red-600/25'
-                  : 'bg-emerald-600/20 text-emerald-400 border-emerald-600/30 hover:bg-emerald-600/30'}"
+                  ? 'text-red-400 hover:text-red-300'
+                  : 'text-neutral-400 hover:text-neutral-200'}"
             title={locale.t("generation.model.architecture_picker_title")}
             onclick={() => showArchitecturePicker = !showArchitecturePicker}
           >
@@ -2197,11 +2197,11 @@
         {@render adultPill()}
       {/if}
       {#if generation.isNovelAi}
-        <span class="shrink-0 rounded border border-teal-500/40 bg-teal-500/10 px-1 py-0.5 text-[9px] uppercase tracking-wide text-teal-300">
+        <span class="shrink-0 text-[10px] uppercase tracking-wide text-neutral-400">
           {locale.t("generation.model.cloud_badge")}
         </span>
       {:else if generation.isComfyPartner}
-        <span class="shrink-0 rounded border border-indigo-500/40 bg-indigo-500/10 px-1 py-0.5 text-[9px] uppercase tracking-wide text-indigo-300">
+        <span class="shrink-0 text-[10px] uppercase tracking-wide text-neutral-400">
           {locale.t("generation.comfy_partner.badge")}
         </span>
       {/if}
@@ -2314,7 +2314,7 @@
       <div class="mt-1.5 text-[11px] text-neutral-600">{locale.t('generation.model.no_modelspec')}</div>
     {:else if modelSpec}
       <button
-        class="mt-1.5 w-full flex items-center gap-1.5 text-[11px] text-indigo-400 hover:text-indigo-300 transition-colors"
+        class="mt-1.5 w-full flex items-center gap-1.5 text-[11px] text-neutral-400 hover:text-neutral-200 transition-colors"
         onclick={() => (showModelInfo = !showModelInfo)}
       >
         <svg xmlns="http://www.w3.org/2000/svg" class="w-3 h-3" viewBox="0 0 20 20" fill="currentColor"><path fill-rule="evenodd" d="M18 10a8 8 0 11-16 0 8 8 0 0116 0zm-7-4a1 1 0 11-2 0 1 1 0 012 0zM9 9a1 1 0 000 2v3a1 1 0 001 1h1a1 1 0 100-2v-3a1 1 0 00-1-1H9z" clip-rule="evenodd"/></svg>
@@ -2322,7 +2322,7 @@
         {#if modelSpec.title}
           <span class="text-neutral-500 truncate">— {modelSpec.title}</span>
         {/if}
-        <span class="ml-auto px-1 py-0.5 rounded bg-emerald-900/30 text-emerald-400 text-[9px]">{locale.t("generation.model_spec_badge")}</span>
+        <span class="ml-auto text-[10px] text-neutral-500">{locale.t("generation.model_spec_badge")}</span>
       </button>
       {#if showModelInfo}
         <div class="mt-1.5 bg-neutral-800/60 border border-neutral-700/50 rounded-lg p-2.5 space-y-1.5 text-xs">
@@ -2658,7 +2658,7 @@
       <div class="flex items-center gap-2">
         <label class="text-xs text-neutral-400">{locale.t('generation.model.lora_title')}<InfoTip text={locale.t('generation.model.lora_tip')} /></label>
         {#if activeLoraCount > 0}
-          <span class="text-[10px] px-1.5 py-0.5 rounded-full bg-indigo-600/20 text-indigo-400">
+          <span class="text-[10px] tabular-nums text-neutral-500">
             {activeLoraCount} active
           </span>
         {/if}

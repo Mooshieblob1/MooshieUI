@@ -101,11 +101,11 @@
       </button>
     </div>
   {:else}
-    <div class="mb-2 space-y-1.5 rounded-lg border border-amber-500/45 bg-amber-500/10 px-2 py-1.5">
+    <div class="mb-2 space-y-1.5 rounded-lg border border-neutral-700 bg-neutral-800/70 px-2 py-1.5">
       <div class="flex items-center justify-between gap-2 text-[11px]">
         <button
           type="button"
-          class="flex min-w-0 items-center gap-1.5 font-medium text-amber-200 hover:text-amber-100 transition-colors"
+          class="flex min-w-0 items-center gap-1.5 font-medium text-neutral-200 hover:text-white transition-colors"
           aria-label={headerTip}
           onclick={() => { clearHover(); onJumpToPreciseRef?.(); }}
           onmouseenter={(e) => { hoverAnchor = e.currentTarget; hoverIndex = -1; }}
@@ -115,7 +115,7 @@
         >
           <span class="h-1.5 w-1.5 shrink-0 rounded-full bg-amber-400" aria-hidden="true"></span>
           <span class="truncate">{locale.t("generation.novelai.reference.title")}</span>
-          <span class="shrink-0 rounded bg-amber-500/20 px-1 py-px font-mono text-[10px] text-amber-200">
+          <span class="shrink-0 rounded bg-amber-500/15 px-1 py-px font-mono text-[10px] text-amber-300">
             {locale.t("characters.references.anlas_badge", { anlas: String(summary.anlas) })}
           </span>
         </button>
@@ -123,7 +123,7 @@
           <button
             type="button"
             onclick={() => { clearHover(); generation.clearNovelAiDirectorReferences(); }}
-            class="shrink-0 text-[10px] text-amber-200/80 hover:text-red-200 transition-colors"
+            class="shrink-0 text-[10px] text-neutral-400 hover:text-red-300 transition-colors"
           >
             {locale.t("generation.novelai.reference.clear_all")}
           </button>

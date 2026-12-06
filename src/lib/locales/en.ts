@@ -1178,6 +1178,10 @@ const en: Record<string, string> = {
   "generation.sampler.bit_16": "16-bit",
 
   "generation.sampler.bit_16_webp_disabled": "WebP output is always 8-bit: lossless WebP has no 16-bit mode. Pick PNG or JXL for 16-bit output.",
+  "generation.prompts.active_modifiers": "Active",
+  "generation.prompts.active_modifiers_title": "Active prompt modifiers",
+  "generation.dimensions.edit_custom": "Edit custom aspect ratio and resolution",
+  "generation.sampler.output_section": "Output",
   "generation.sampler.output_format": "Format",
   "generation.sampler.output_format_tip": "PNG is the standard format with wide support. JPEG XL (JXL) is lossless, ~40% smaller than PNG, and embeds metadata in a SwarmUI-compatible XMP box. WebP is lossless (VP8L), readable everywhere, always 8-bit, and stores metadata in an EXIF chunk. Gallery images are decoded on-demand for display.",
   "generation.sampler.format_png": "PNG",

@@ -1160,6 +1160,10 @@ const pl: Record<string, string> = {
   "generation.sampler.bit_16": "16-bit",
 
   "generation.sampler.bit_16_webp_disabled": "Wyjście WebP jest zawsze 8-bitowe: bezstratny WebP nie ma trybu 16-bitowego. Wybierz PNG lub JXL, aby uzyskać 16 bitów.",
+  "generation.prompts.active_modifiers": "Aktywne",
+  "generation.prompts.active_modifiers_title": "Aktywne modyfikatory promptu",
+  "generation.dimensions.edit_custom": "Edytuj własne proporcje i rozdzielczość",
+  "generation.sampler.output_section": "Wyjście",
   "generation.sampler.output_format": "Format",
   "generation.sampler.output_format_tip": "PNG to standardowy format z szeroką obsługą. JPEG XL (JXL) jest bezstratny, ~40% mniejszy niż PNG i osadza metadane w polu XMP zgodnym ze SwarmUI. WebP jest bezstratny (VP8L), obsługiwany wszędzie, zawsze 8-bitowy i przechowuje metadane w bloku EXIF. Obrazy z galerii są dekodowane na żądanie do wyświetlenia.",
   "generation.sampler.format_png": "PNG",

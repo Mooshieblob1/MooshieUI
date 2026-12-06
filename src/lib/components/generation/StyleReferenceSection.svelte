@@ -424,7 +424,7 @@
         <label for="snapref-fidelity" class="block text-neutral-400">
           {locale.t("generation.style_ref.snapref_fidelity")} <span class="text-neutral-300">{generation.snaprefFidelity.toFixed(2)}</span>
           <InfoTip text={locale.t("generation.style_ref.snapref_fidelity_tip")} />
-          <input id="snapref-fidelity" type="range" min="0" max="1" step="0.05" class="w-full" bind:value={generation.snaprefFidelity} onchange={() => generation.saveSettings()} />
+          <input id="snapref-fidelity" type="range" min="0" max="1" step="0.05" class="w-full accent-indigo-500" bind:value={generation.snaprefFidelity} onchange={() => generation.saveSettings()} />
         </label>
       {/if}
       {#if installError}<p class="text-[11px] text-red-400">{installError}</p>{/if}
@@ -577,7 +577,7 @@
             <label for="snapref-strength-{slot}" class="mt-2 block text-neutral-400">
               {locale.t("generation.style_ref.strength")} <span class="text-neutral-300">{generation.snaprefReferences[slot].strength.toFixed(2)}</span>
               <InfoTip text={locale.t("generation.style_ref.snapref_strength_tip")} />
-              <input id="snapref-strength-{slot}" type="range" min="0" max="2" step="0.05" class="w-full" bind:value={generation.snaprefReferences[slot].strength} onchange={() => generation.saveSettings()} />
+              <input id="snapref-strength-{slot}" type="range" min="0" max="2" step="0.05" class="w-full accent-indigo-500" bind:value={generation.snaprefReferences[slot].strength} onchange={() => generation.saveSettings()} />
             </label>
           {/if}
           {#if isSnapref && slot > 1}
@@ -614,7 +614,7 @@
               generation.animaArtStyleMatch = parseFloat((e.target as HTMLInputElement).value);
             }}
             onchange={() => generation.saveSettings()}
-            class="w-full"
+            class="w-full accent-indigo-500"
             aria-label={locale.t("generation.style_ref.art_style_match")}
           />
         </div>
@@ -651,7 +651,7 @@
               generation.animaArtStyleMegapixels = parseFloat((e.target as HTMLInputElement).value);
             }}
             onchange={() => generation.saveSettings()}
-            class="w-full"
+            class="w-full accent-indigo-500"
             aria-label={locale.t("generation.style_ref.art_style_megapixels")}
           />
         </div>
@@ -675,7 +675,7 @@
               generation.animaRefGuidance = parseFloat((e.target as HTMLInputElement).value);
             }}
             onchange={() => generation.saveSettings()}
-            class="w-full"
+            class="w-full accent-indigo-500"
           />
         </div>
 
@@ -716,7 +716,7 @@
               generation.styleRefEnd = parseFloat((e.target as HTMLInputElement).value);
             }}
             onchange={() => generation.saveSettings()}
-            class="w-full"
+            class="w-full accent-indigo-500"
           />
         </div>
       {/if}
@@ -739,7 +739,7 @@
             generation.styleRefStrength = parseFloat((e.target as HTMLInputElement).value);
           }}
           onchange={() => generation.saveSettings()}
-          class="w-full"
+          class="w-full accent-indigo-500"
         />
       </div>
 
@@ -787,7 +787,7 @@
                 generation.styleRefStart = parseFloat((e.target as HTMLInputElement).value);
               }}
               onchange={() => generation.saveSettings()}
-              class="w-full"
+              class="w-full accent-indigo-500"
             />
           </div>
           <div>
@@ -805,7 +805,7 @@
                 generation.styleRefEnd = parseFloat((e.target as HTMLInputElement).value);
               }}
               onchange={() => generation.saveSettings()}
-              class="w-full"
+              class="w-full accent-indigo-500"
             />
           </div>
         </div>

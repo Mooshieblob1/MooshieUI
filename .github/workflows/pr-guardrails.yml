@@ -323,6 +323,11 @@ jobs:
           npx esbuild scripts/tests/modelPicker.test.ts --bundle --platform=node --format=esm --outfile="$RUNNER_TEMP/modelPicker.test.mjs" --log-level=warning
           node --test "$RUNNER_TEMP/modelPicker.test.mjs"
 
+      - name: Range progress helper tests
+        run: |
+          npx esbuild scripts/tests/rangeProgress.test.ts --bundle --platform=node --format=esm --outfile="$RUNNER_TEMP/rangeProgress.test.mjs" --log-level=warning
+          node --test "$RUNNER_TEMP/rangeProgress.test.mjs"
+
       - name: Release artifact checks
         run: python3 -m unittest discover -s scripts -p test_release_artifacts.py
 
