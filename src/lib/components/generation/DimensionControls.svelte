@@ -17,6 +17,7 @@
 
   const AR_COLLAPSE_KEY = "mooshieui.generation.aspectRatioCollapsed.v1";
   let arOpen = $state(localStorage.getItem(AR_COLLAPSE_KEY) !== "true");
+  let customDimsOpen = $state(false);
   let arSaveTimer: ReturnType<typeof setTimeout> | null = null;
   $effect(() => {
     const collapsed = String(!arOpen);
@@ -313,10 +314,10 @@
       <InfoTip text={locale.t('generation.dimensions.aspect_ratio_tip')} />
       {#if freePresets.size > 0}
         <span
-          class="ml-auto mr-1 inline-flex items-center gap-1 rounded-full border border-green-500/40 bg-green-500/10 px-1.5 py-0.5 text-[10px] text-green-400"
+          class="ml-auto mr-1 inline-flex items-center gap-1 text-[10px] text-emerald-400/90"
           title={locale.t('generation.dimensions.free_opus_tip')}
         >
-          <span class="h-1.5 w-1.5 rounded-full bg-green-400"></span>
+          <span class="h-1.5 w-1.5 rounded-full bg-emerald-400"></span>
           {locale.t('generation.dimensions.free_opus')}
         </span>
       {/if}
@@ -330,25 +331,21 @@
       </button>
     </div>
     {#if arOpen}
-    <div class="flex items-center gap-1 flex-wrap mb-2">
-      {#each presets as preset (preset.label)}
+    <div class="grid grid-cols-4 overflow-hidden rounded-lg border border-neutral-700 bg-neutral-900/60">
+      {#each presets as preset, i (preset.label)}
         {@const preview = aspectPreviewSize(preset.w, preset.h)}
         {@const isFree = freePresets.has(preset.label)}
         <button
           onclick={() => applyPreset(preset.w, preset.h)}
-          class="inline-flex items-center gap-1.5 text-xs px-2 py-1 rounded border transition-colors {activePreset === preset.label
-            ? isFree
-              ? 'bg-neutral-700 border-green-400 text-neutral-50'
-              : 'bg-neutral-700 border-neutral-500 text-neutral-50'
-            : isFree
-              ? 'bg-neutral-800 border-green-500/60 text-neutral-400 hover:bg-neutral-700'
-              : 'bg-neutral-800 border-neutral-700 text-neutral-400 hover:bg-neutral-700'}"
+          class="inline-flex items-center justify-center gap-1.5 py-1.5 px-1 text-xs transition-colors {i % 4 !== 3 ? 'border-r border-neutral-700' : ''} {i < 4 ? 'border-b border-neutral-700' : ''} {activePreset === preset.label
+            ? 'bg-neutral-700 text-neutral-50 font-medium'
+            : 'text-neutral-400 hover:bg-neutral-800 hover:text-neutral-200'}"
           title={isFree
             ? `${preset.label} - ${locale.t('generation.dimensions.free_opus_tip')}`
             : preset.label}
         >
           <span
-            class="inline-flex h-4 w-4 shrink-0 items-center justify-center overflow-visible"
+            class="inline-flex h-3.5 w-3.5 shrink-0 items-center justify-center overflow-visible"
             aria-hidden="true"
           >
             <span
@@ -358,41 +355,12 @@
               style="width: {preview.w}px; height: {preview.h}px"
             ></span>
           </span>
-          {preset.label}
+          <span>{preset.label}</span>
+          {#if isFree}
+            <span class="h-1.5 w-1.5 shrink-0 rounded-full bg-emerald-400" aria-hidden="true"></span>
+          {/if}
         </button>
       {/each}
-    </div>
-    <div class="flex items-center gap-1.5">
-      <div class="flex-1">
-        <span class="block text-[10px] text-neutral-500 mb-0.5">{locale.t('generation.dimensions.width')}</span>
-        <input
-          type="text"
-          inputmode="decimal"
-          value={aspectWInput}
-          oninput={(e) => onAspectInput("w", (e.target as HTMLInputElement).value)}
-          class="w-full bg-neutral-800 border border-neutral-700 rounded-lg px-2 py-1.5 text-sm text-neutral-100 text-center focus:outline-none focus:border-indigo-500 transition-colors"
-        />
-      </div>
-      <span class="text-neutral-500 text-sm mt-4">:</span>
-      <div class="flex-1">
-        <span class="block text-[10px] text-neutral-500 mb-0.5">{locale.t('generation.dimensions.height')}</span>
-        <input
-          type="text"
-          inputmode="decimal"
-          value={aspectHInput}
-          oninput={(e) => onAspectInput("h", (e.target as HTMLInputElement).value)}
-          class="w-full bg-neutral-800 border border-neutral-700 rounded-lg px-2 py-1.5 text-sm text-neutral-100 text-center focus:outline-none focus:border-indigo-500 transition-colors"
-        />
-      </div>
-      <button
-        onclick={swapAspect}
-        class="text-neutral-400 hover:text-neutral-200 transition-colors shrink-0 mt-4"
-        title={locale.t('generation.dimensions.swap')}
-      >
-        <svg xmlns="http://www.w3.org/2000/svg" class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-          <path d="M7 16V4m0 0L3 8m4-4l4 4M17 8v12m0 0l4-4m-4 4l-4-4"/>
-        </svg>
-      </button>
     </div>
     {/if}
   </div>
@@ -435,56 +403,105 @@
         </button>
       </div>
     </div>
-    <div class="flex items-center gap-1 flex-wrap mb-2">
-      {#each sidePresets as side (side)}
+    <div class="grid grid-cols-5 overflow-hidden rounded-lg border border-neutral-700 bg-neutral-900/60">
+      {#each sidePresets as side, i (side)}
         {@const isRecommended = recommended !== null && side >= recommended.min && side <= recommended.max}
         <button
           onclick={() => applySideLength(side)}
-          class="relative text-xs px-2 py-1 rounded transition-colors {sideLength === side
-            ? 'bg-neutral-700 border border-neutral-500 text-neutral-50'
-            : 'bg-neutral-800 border border-neutral-700 text-neutral-400 hover:bg-neutral-700'}"
+          class="relative py-1.5 text-xs transition-colors {i < sidePresets.length - 1 ? 'border-r border-neutral-700' : ''} {sideLength === side
+            ? 'bg-neutral-700 text-neutral-50 font-medium'
+            : 'text-neutral-400 hover:bg-neutral-800 hover:text-neutral-200'}"
           title={isRecommended && familyLabel
             ? locale.t('generation.dimensions.recommended', { model: familyLabel, res: recommendedLabel })
             : String(side)}
         >
           {side}
           {#if isRecommended}
-            <span class="absolute -top-0.5 -right-0.5 h-1.5 w-1.5 rounded-full bg-emerald-400" aria-hidden="true"></span>
+            <span class="absolute bottom-0 inset-x-2 h-0.5 rounded-full bg-emerald-400/80" aria-hidden="true"></span>
           {/if}
         </button>
       {/each}
     </div>
-    <input
-      type="number"
-      bind:value={sideLength}
-      oninput={recalc}
-      min="64"
-      max="2048"
-      step={quantum}
-      class="w-full bg-neutral-800 border border-neutral-700 rounded-lg px-3 py-1.5 text-sm text-neutral-100 focus:outline-none focus:border-indigo-500 transition-colors"
-    />
-    {#if recommended && familyLabel}
-      <p class="text-[10px] text-neutral-500 mt-1">
-        <span class="inline-block h-1.5 w-1.5 rounded-full bg-emerald-400 mr-1 align-middle" aria-hidden="true"></span>{locale.t('generation.dimensions.recommended', { model: familyLabel, res: recommendedLabel })}
-      </p>
-    {/if}
   </div>
 
-  <!-- Resulting dimensions -->
-  {#if pixelBudgetOnly}
-    {@const budgetPixels = Math.max(1, generation.width * generation.height)}
-    {@const equivSide = Math.round(Math.sqrt(budgetPixels))}
-    {@const mp = locale.formatDecimal(budgetPixels / 1_000_000, 2)}
-    <div class="flex items-center justify-between text-xs text-neutral-400">
-      <span>{locale.t('generation.dimensions.pixel_budget')}<InfoTip text={locale.t('generation.dimensions.pixel_budget_tip')} /></span>
-      <span class="text-neutral-200">~{equivSide} &times; {equivSide} ({mp} MP)</span>
-    </div>
-  {:else}
-    <div class="flex items-center justify-between text-xs text-neutral-400">
-      <span>{locale.t('generation.dimensions.result')}</span>
-      <span class="text-neutral-200">{generation.width} &times; {generation.height}</span>
-    </div>
-  {/if}
+  <!-- Resulting dimensions + collapsible custom ratio / resolution editor -->
+  <div>
+    <button
+      type="button"
+      onclick={() => (customDimsOpen = !customDimsOpen)}
+      aria-expanded={customDimsOpen}
+      title={locale.t('generation.dimensions.edit_custom')}
+      class="w-full flex items-center justify-between rounded-lg border border-neutral-700 bg-neutral-800/70 px-2.5 py-1.5 text-xs hover:border-neutral-500 transition-colors"
+    >
+      {#if pixelBudgetOnly}
+        {@const budgetPixels = Math.max(1, generation.width * generation.height)}
+        {@const equivSide = Math.round(Math.sqrt(budgetPixels))}
+        {@const mp = locale.formatDecimal(budgetPixels / 1_000_000, 2)}
+        <span class="text-neutral-400">{locale.t('generation.dimensions.pixel_budget')}<InfoTip text={locale.t('generation.dimensions.pixel_budget_tip')} /></span>
+        <span class="inline-flex items-center gap-1.5 font-mono text-neutral-200 tabular-nums">
+          ~{equivSide} &times; {equivSide} ({mp} MP)
+          <span class="text-neutral-500 text-[10px]" aria-hidden="true">✎</span>
+        </span>
+      {:else}
+        <span class="text-neutral-400">{locale.t('generation.dimensions.result')}</span>
+        <span class="inline-flex items-center gap-1.5 font-mono text-neutral-200 tabular-nums">
+          {generation.width} &times; {generation.height}
+          <span class="text-neutral-500 text-[10px]" aria-hidden="true">✎</span>
+        </span>
+      {/if}
+    </button>
+
+    {#if customDimsOpen}
+      <div class="mt-2 space-y-2 rounded-lg border border-neutral-700 bg-neutral-900/50 p-2.5">
+        {#if !pixelBudgetOnly}
+          <div class="flex items-center gap-1.5">
+            <div class="flex-1">
+              <span class="block text-[10px] text-neutral-500 mb-0.5">{locale.t('generation.dimensions.width')}</span>
+              <input
+                type="text"
+                inputmode="decimal"
+                value={aspectWInput}
+                oninput={(e) => onAspectInput("w", (e.target as HTMLInputElement).value)}
+                class="w-full bg-neutral-800 border border-neutral-700 rounded-lg px-2 py-1 text-xs text-neutral-100 text-center focus:outline-none focus:border-indigo-500 transition-colors"
+              />
+            </div>
+            <span class="text-neutral-500 text-xs mt-4">:</span>
+            <div class="flex-1">
+              <span class="block text-[10px] text-neutral-500 mb-0.5">{locale.t('generation.dimensions.height')}</span>
+              <input
+                type="text"
+                inputmode="decimal"
+                value={aspectHInput}
+                oninput={(e) => onAspectInput("h", (e.target as HTMLInputElement).value)}
+                class="w-full bg-neutral-800 border border-neutral-700 rounded-lg px-2 py-1 text-xs text-neutral-100 text-center focus:outline-none focus:border-indigo-500 transition-colors"
+              />
+            </div>
+            <button
+              onclick={swapAspect}
+              class="text-neutral-400 hover:text-neutral-200 transition-colors shrink-0 mt-4"
+              title={locale.t('generation.dimensions.swap')}
+            >
+              <svg xmlns="http://www.w3.org/2000/svg" class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M7 16V4m0 0L3 8m4-4l4 4M17 8v12m0 0l4-4m-4 4l-4-4"/>
+              </svg>
+            </button>
+          </div>
+        {/if}
+        <div>
+          <span class="block text-[10px] text-neutral-500 mb-0.5">{locale.t('generation.dimensions.resolution')}</span>
+          <input
+            type="number"
+            bind:value={sideLength}
+            oninput={recalc}
+            min="64"
+            max="2048"
+            step={quantum}
+            class="w-full bg-neutral-800 border border-neutral-700 rounded-lg px-2.5 py-1 text-xs text-neutral-100 focus:outline-none focus:border-indigo-500 transition-colors"
+          />
+        </div>
+      </div>
+    {/if}
+  </div>
 
   {#if generation.supportsTransparentBackground}
     <label class="flex items-center gap-2 text-xs text-neutral-400 cursor-pointer">

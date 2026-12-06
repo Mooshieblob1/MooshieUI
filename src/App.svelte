@@ -5,6 +5,7 @@
   import {
     CHECKERBOARD_CLASS,
     detectImageAlpha,
+    isMingLayerFamily,
     isMingLayerImage,
     isTransparentImage,
     mingLayerBadgeInfo,
@@ -101,6 +102,7 @@
   import { formatCombo, isTypingTarget } from "./lib/utils/shortcuts.js";
   import logoUrl from "./lib/assets/logo.png";
   import { applyTheme, getActiveThemeLogoUrl, onThemeApplied } from "./lib/utils/theme.js";
+  import { installRangeProgressSync } from "./lib/utils/rangeProgress.js";
   import { serializeSegmentTags } from "./lib/utils/promptSegmentDetail.js";
 
   import { lazyThumbnail } from "./lib/utils/lazyThumbnail.js";
@@ -2560,16 +2562,17 @@
     const postProcessInfo = postProcessInfoByPrompt.get(promptId);
     postProcessInfoByPrompt.delete(promptId);
     const metadata = params ? buildPngMetadata(params, outputSize, postProcessInfo) : undefined;
-    const isMingLayers = params?.model_architecture === "mingimagelayer" && newImages.length > 1;
-    const perImageMetadata = isMingLayers
-      ? newImages.map((_, i) => ({
-          ...(metadata ?? {}),
-          mooshie_model_architecture: "mingimagelayer",
-          mooshie_transparent_background: "true",
-          mooshie_layer_index: String(i + 1),
-          mooshie_layer_count: String(newImages.length),
-        }))
-      : undefined;
+    const layerArch = params?.model_architecture;
+    const perImageMetadata =
+      layerArch && isMingLayerFamily(layerArch) && newImages.length > 1
+        ? newImages.map((_, i) => ({
+            ...(metadata ?? {}),
+            mooshie_model_architecture: layerArch,
+            mooshie_transparent_background: "true",
+            mooshie_layer_index: String(i + 1),
+            mooshie_layer_count: String(newImages.length),
+          }))
+        : undefined;
     for (let i = 0; i < newImages.length; i++) {
       newImages[i]!.metadata = perImageMetadata ? perImageMetadata[i]! : (metadata ?? null);
     }
@@ -3010,7 +3013,10 @@
     setActiveTargetWorkerId(generation.isNovelAi || generation.isComfyPartner ? null : generation.targetWorker);
   });
 
+  let cleanupRangeProgress: (() => void) | null = null;
+
   onMount(async () => {
+    cleanupRangeProgress = installRangeProgressSync();
     // Start heartbeat in browser mode to keep backend alive
     startHeartbeat();
     idle.start();
@@ -4116,6 +4122,8 @@
   });
 
   onDestroy(() => {
+    cleanupRangeProgress?.();
+    cleanupRangeProgress = null;
     appDestroyed = true;
     if (unlistenDeepLink) {
       unlistenDeepLink();

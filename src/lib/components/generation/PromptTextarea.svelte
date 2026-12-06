@@ -99,8 +99,8 @@
   const textBoxTypography = $derived(compact ? "px-2 py-1 text-xs leading-4" : "px-3 py-2 text-sm leading-5");
   const toolbarButtonClass = $derived(
     compact
-      ? "shrink-0 rounded border border-neutral-700 bg-neutral-900 px-1.5 py-0.5 text-[10px] text-neutral-300 enabled:hover:border-indigo-500 enabled:hover:text-indigo-300 transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
-      : "shrink-0 rounded border border-neutral-700 bg-neutral-900 px-2 py-1 text-[11px] text-neutral-300 enabled:hover:border-indigo-500 enabled:hover:text-indigo-300 transition-colors disabled:opacity-40 disabled:cursor-not-allowed",
+      ? "shrink-0 rounded border border-neutral-700 bg-neutral-900 px-1.5 py-0.5 text-[10px] text-neutral-300 enabled:hover:border-indigo-500 enabled:hover:text-indigo-200 transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
+      : "shrink-0 rounded border border-neutral-700 bg-neutral-900 px-2 py-0.5 text-[10px] text-neutral-300 enabled:hover:border-indigo-500 enabled:hover:text-indigo-200 transition-colors disabled:opacity-40 disabled:cursor-not-allowed",
   );
 
   // Restored height is applied as inline style (set in $effect on mount).
@@ -1426,114 +1426,6 @@
 </script>
 
 <div class="relative">
-  <!-- Always rendered so the textarea never shifts; buttons stay disabled until
-       text is selected, which guards against inserting empty weight wrappers. -->
-  <div class="{compact ? 'mb-1 flex flex-wrap items-center gap-1' : 'mb-2 flex items-center gap-1.5'}">
-    <button
-      type="button"
-      disabled={!canAdjustWeight}
-      class={toolbarButtonClass}
-      title={canAdjustWeight ? locale.t('generation.prompt.weight_up') : locale.t('generation.prompt.weight_select_hint')}
-      onmousedown={(e) => e.preventDefault()}
-      onclick={() => adjustSelectedWeight(0.05)}
-    >
-      +0.05
-    </button>
-    <button
-      type="button"
-      disabled={!canAdjustWeight}
-      class={toolbarButtonClass}
-      title={canAdjustWeight ? locale.t('generation.prompt.weight_down') : locale.t('generation.prompt.weight_select_hint')}
-      onmousedown={(e) => e.preventDefault()}
-      onclick={() => adjustSelectedWeight(-0.05)}
-    >
-      -0.05
-    </button>
-    <button
-      type="button"
-      disabled={!hasSelection}
-      class={toolbarButtonClass}
-      title={hasSelection ? locale.t('generation.prompt.wrap_stronger') : locale.t('generation.prompt.weight_select_hint')}
-      onmousedown={(e) => e.preventDefault()}
-      onclick={() => wrapSelection("brace")}
-    >
-      &#123;&#125;
-    </button>
-    <button
-      type="button"
-      disabled={!hasSelection}
-      class={toolbarButtonClass}
-      title={hasSelection ? locale.t('generation.prompt.wrap_weaker') : locale.t('generation.prompt.weight_select_hint')}
-      onmousedown={(e) => e.preventDefault()}
-      onclick={() => wrapSelection("bracket")}
-    >
-      []
-    </button>
-    <button
-      type="button"
-      disabled={!hasSelection}
-      class="shrink-0 rounded border {compact ? 'px-1.5 py-0.5 text-[10px]' : 'px-2 py-1 text-[11px]'} transition-colors disabled:opacity-40 disabled:cursor-not-allowed {relatedOpen ? 'border-indigo-500 text-indigo-300 bg-indigo-500/10' : 'border-neutral-700 bg-neutral-900 text-neutral-300 enabled:hover:border-indigo-500 enabled:hover:text-indigo-300'}"
-      title={hasSelection ? locale.t('generation.prompt.related_title') : locale.t('generation.prompt.weight_select_hint')}
-      onmousedown={(e) => e.preventDefault()}
-      onclick={() => { void openRelated(); }}
-    >
-      {locale.t('generation.prompt.related')}
-    </button>
-    {#if !hasSelection && !compact}
-      <span class="min-w-0 truncate text-[10px] text-neutral-600" title={locale.t('generation.prompt.weight_select_hint')}>{locale.t('generation.prompt.weight_select_hint')}</span>
-    {/if}
-    <span
-      class="ml-auto shrink-0 rounded bg-neutral-900/70 px-1 tabular-nums text-[10px] {tokenOverflow ? 'text-amber-400' : 'text-neutral-500'}"
-      title={locale.t('generation.prompt.tokens_tip')}
-    >{tokenCount}/{tokenLimit}</span>
-  </div>
-  {#if relatedOpen}
-    <div class="mb-1 rounded-lg border border-neutral-700 bg-neutral-900 p-2 text-[11px]" role="region" aria-label={locale.t('generation.prompt.related_title')}>
-      <div class="mb-1.5 flex items-center gap-2">
-        <span class="text-neutral-400">{locale.t('generation.prompt.related_for')}</span>
-        {#if relatedResult}<span class="truncate font-medium text-neutral-200">{relatedResult.tag}</span>{/if}
-        {#if relatedLoading}<span class="text-neutral-500">{locale.t('generation.prompt.related_loading')}</span>{/if}
-        <button
-          type="button"
-          class="ml-auto rounded px-1.5 text-neutral-500 hover:bg-neutral-800 hover:text-neutral-200"
-          aria-label={locale.t('generation.prompt.related_close')}
-          title={locale.t('generation.prompt.related_close')}
-          onmousedown={(e) => e.preventDefault()}
-          onclick={() => (relatedOpen = false)}
-        >&times;</button>
-      </div>
-      {#if relatedError}
-        <p class="text-amber-400">{relatedError}</p>
-      {/if}
-      {#if relatedResult}
-        {#each [
-          { key: 'danbooru', label: locale.t('generation.prompt.related_danbooru'), tags: relatedResult.danbooru, note: relatedResult.danbooru_error },
-          { key: 'gallery', label: locale.t('generation.prompt.related_gallery', { count: String(relatedResult.gallery_images) }), tags: relatedResult.gallery, note: null },
-        ] as section (section.key)}
-          <div class="mt-1">
-            <span class="mb-1 block text-[10px] uppercase tracking-wide text-neutral-500">{section.label}</span>
-            {#if section.tags.length > 0}
-              <div class="flex flex-wrap gap-1">
-                {#each section.tags as tag (tag.name)}
-                  {@const used = promptTags.has(tag.name)}
-                  <button
-                    type="button"
-                    class="rounded border bg-neutral-800/60 px-1.5 py-0.5 transition-colors {relatedChipClass(tag.category)} {used ? 'opacity-35 cursor-default' : 'hover:bg-neutral-700'}"
-                    title={used ? locale.t('generation.prompt.related_in_prompt') : locale.t('generation.prompt.related_add')}
-                    disabled={used}
-                    onmousedown={(e) => e.preventDefault()}
-                    onclick={() => addRelated(tag)}
-                  >{tag.name}{#if section.key === 'gallery'}<span class="ml-1 text-neutral-500">{tag.score}</span>{/if}</button>
-                {/each}
-              </div>
-            {:else}
-              <p class="text-neutral-500">{section.note ?? locale.t('generation.prompt.related_none')}</p>
-            {/if}
-          </div>
-        {/each}
-      {/if}
-    </div>
-  {/if}
   {#if findOpen}
     <div class="mb-1 space-y-1 rounded-lg border border-neutral-700 bg-neutral-900 p-1.5" role="search">
       <div class="flex items-center gap-1">
@@ -1720,6 +1612,114 @@
       </div>
     {/if}
   </div>
+
+  <!-- Contextual selection controls below the box + right-aligned token count so the textarea never shifts on select. -->
+  <div class="mt-1 flex min-h-4 flex-wrap items-center gap-1">
+    {#if hasSelection || relatedOpen}
+      <button
+        type="button"
+        disabled={!canAdjustWeight}
+        class={toolbarButtonClass}
+        title={canAdjustWeight ? locale.t('generation.prompt.weight_up') : locale.t('generation.prompt.weight_select_hint')}
+        onmousedown={(e) => e.preventDefault()}
+        onclick={() => adjustSelectedWeight(0.05)}
+      >
+        +0.05
+      </button>
+      <button
+        type="button"
+        disabled={!canAdjustWeight}
+        class={toolbarButtonClass}
+        title={canAdjustWeight ? locale.t('generation.prompt.weight_down') : locale.t('generation.prompt.weight_select_hint')}
+        onmousedown={(e) => e.preventDefault()}
+        onclick={() => adjustSelectedWeight(-0.05)}
+      >
+        -0.05
+      </button>
+      <button
+        type="button"
+        disabled={!hasSelection}
+        class={toolbarButtonClass}
+        title={hasSelection ? locale.t('generation.prompt.wrap_stronger') : locale.t('generation.prompt.weight_select_hint')}
+        onmousedown={(e) => e.preventDefault()}
+        onclick={() => wrapSelection("brace")}
+      >
+        &#123;&#125;
+      </button>
+      <button
+        type="button"
+        disabled={!hasSelection}
+        class={toolbarButtonClass}
+        title={hasSelection ? locale.t('generation.prompt.wrap_weaker') : locale.t('generation.prompt.weight_select_hint')}
+        onmousedown={(e) => e.preventDefault()}
+        onclick={() => wrapSelection("bracket")}
+      >
+        []
+      </button>
+      <button
+        type="button"
+        disabled={!hasSelection}
+        class="shrink-0 rounded border px-1.5 py-0.5 text-[10px] transition-colors disabled:opacity-40 disabled:cursor-not-allowed {relatedOpen ? 'border-indigo-500 text-indigo-300 bg-indigo-500/10' : 'border-neutral-700 bg-neutral-900 text-neutral-300 enabled:hover:border-indigo-500 enabled:hover:text-indigo-200'}"
+        title={hasSelection ? locale.t('generation.prompt.related_title') : locale.t('generation.prompt.weight_select_hint')}
+        onmousedown={(e) => e.preventDefault()}
+        onclick={() => { void openRelated(); }}
+      >
+        {locale.t('generation.prompt.related')}
+      </button>
+    {/if}
+    <span
+      class="ml-auto shrink-0 tabular-nums text-[10px] {tokenOverflow ? 'text-amber-400' : 'text-neutral-500'}"
+      title={locale.t('generation.prompt.tokens_tip')}
+    >{tokenCount}/{tokenLimit}</span>
+  </div>
+
+  {#if relatedOpen}
+    <div class="mt-1 rounded-lg border border-neutral-700 bg-neutral-900 p-2 text-[11px]" role="region" aria-label={locale.t('generation.prompt.related_title')}>
+      <div class="mb-1.5 flex items-center gap-2">
+        <span class="text-neutral-400">{locale.t('generation.prompt.related_for')}</span>
+        {#if relatedResult}<span class="truncate font-medium text-neutral-200">{relatedResult.tag}</span>{/if}
+        {#if relatedLoading}<span class="text-neutral-500">{locale.t('generation.prompt.related_loading')}</span>{/if}
+        <button
+          type="button"
+          class="ml-auto rounded px-1.5 text-neutral-500 hover:bg-neutral-800 hover:text-neutral-200"
+          aria-label={locale.t('generation.prompt.related_close')}
+          title={locale.t('generation.prompt.related_close')}
+          onmousedown={(e) => e.preventDefault()}
+          onclick={() => (relatedOpen = false)}
+        >&times;</button>
+      </div>
+      {#if relatedError}
+        <p class="text-amber-400">{relatedError}</p>
+      {/if}
+      {#if relatedResult}
+        {#each [
+          { key: 'danbooru', label: locale.t('generation.prompt.related_danbooru'), tags: relatedResult.danbooru, note: relatedResult.danbooru_error },
+          { key: 'gallery', label: locale.t('generation.prompt.related_gallery', { count: String(relatedResult.gallery_images) }), tags: relatedResult.gallery, note: null },
+        ] as section (section.key)}
+          <div class="mt-1">
+            <span class="mb-1 block text-[10px] uppercase tracking-wide text-neutral-500">{section.label}</span>
+            {#if section.tags.length > 0}
+              <div class="flex flex-wrap gap-1">
+                {#each section.tags as tag (tag.name)}
+                  {@const used = promptTags.has(tag.name)}
+                  <button
+                    type="button"
+                    class="rounded border bg-neutral-800/60 px-1.5 py-0.5 transition-colors {relatedChipClass(tag.category)} {used ? 'opacity-35 cursor-default' : 'hover:bg-neutral-700'}"
+                    title={used ? locale.t('generation.prompt.related_in_prompt') : locale.t('generation.prompt.related_add')}
+                    disabled={used}
+                    onmousedown={(e) => e.preventDefault()}
+                    onclick={() => addRelated(tag)}
+                  >{tag.name}{#if section.key === 'gallery'}<span class="ml-1 text-neutral-500">{tag.score}</span>{/if}</button>
+                {/each}
+              </div>
+            {:else}
+              <p class="text-neutral-500">{section.note ?? locale.t('generation.prompt.related_none')}</p>
+            {/if}
+          </div>
+        {/each}
+      {/if}
+    </div>
+  {/if}
 
   {#if showSuggestions}
     <div

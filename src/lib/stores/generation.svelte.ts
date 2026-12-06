@@ -1509,7 +1509,7 @@ class GenerationStore {
 
   /** Whether the model can be asked for a transparent background. */
   get supportsTransparentBackground(): boolean {
-    return this.modelFamily === "mingimage";
+    return this.modelFamily === "mingimage" || this.modelFamily === "mingimage02";
   }
 
   /** Whether the next generation asks for a transparent background. */
