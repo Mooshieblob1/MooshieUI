@@ -3,7 +3,18 @@
   import { models } from "../../stores/models.svelte.js";
   import { autocomplete } from "../../stores/autocomplete.svelte.js";
   import { locale } from "../../stores/locale.svelte.js";
-  import { downloadModel, findModelByHash, hashModelFile, getComputeCapability, checkNodeAvailable, installCustomNode, isCustomNodeInstalled } from "../../utils/api.js";
+  import {
+    downloadModel,
+    findModelByHash,
+    hashModelFile,
+    getComputeCapability,
+    checkNodeAvailable,
+    installCustomNode,
+    isCustomNodeInstalled,
+    listModelFiles,
+    getModelInstallDirs,
+    moveModelFile,
+  } from "../../utils/api.js";
   import { ipcListen } from "../../utils/ipc.js";
   import { onMount, onDestroy, tick, untrack } from "svelte";
   import { connection } from "../../stores/connection.svelte.js";
@@ -49,6 +60,11 @@
   import { isFlux1VaeName } from "../../utils/splitVae.js";
   import { planCascadeStageB, sameFiles, withCascadeFiles } from "../../utils/cascade.js";
   import { wanVariant } from "../../utils/wanModels.js";
+  import {
+    dismissMisplacedModel,
+    isSplitOnlyModelInCheckpoints,
+    loadDismissedMisplacedModels,
+  } from "../../utils/misplacedModel.js";
 
   interface ModelFile {
     filename: string;
@@ -618,6 +634,84 @@
 
   let showArchitecturePicker = $state(false);
   let showModelInfo = $state(false);
+  let dismissedMisplacedModels = $state<Set<string>>(loadDismissedMisplacedModels());
+  let movingMisplacedModel = $state(false);
+  let moveMisplacedError = $state<string | null>(null);
+
+  const showMisplacedModelAlert = $derived.by(() => {
+    void architectures.version;
+    if (generation.isNovelAi || generation.isComfyPartner) return false;
+    if (generation.mainModelIsFullCheckpoint) return false;
+    if (generation.wrongKindMessage("model")) return false;
+    if (
+      !isSplitOnlyModelInCheckpoints(
+        generation.checkpoint,
+        generation.useSplitModel,
+        generation.modelFamily,
+        architectures.list,
+      )
+    ) {
+      return false;
+    }
+    return !dismissedMisplacedModels.has(generation.checkpoint.trim());
+  });
+
+  $effect(() => {
+    void generation.checkpoint;
+    void generation.useSplitModel;
+    moveMisplacedError = null;
+  });
+
+  function dismissMisplacedAlert() {
+    dismissedMisplacedModels = dismissMisplacedModel(generation.checkpoint);
+  }
+
+  async function moveMisplacedCheckpointToDiffusionModels() {
+    const checkpointName = generation.checkpoint.trim();
+    if (movingMisplacedModel || models.remote || !checkpointName) return;
+    movingMisplacedModel = true;
+    moveMisplacedError = null;
+    try {
+      const [ckptFiles, diffDirs] = await Promise.all([
+        listModelFiles("checkpoints"),
+        getModelInstallDirs("diffusion_models"),
+      ]);
+      const normalizedTarget = checkpointName.replace(/\\/g, "/");
+      const sourceFile =
+        ckptFiles.find((f) => f.filename === checkpointName) ??
+        ckptFiles.find((f) => f.filename.replace(/\\/g, "/") === normalizedTarget);
+      if (!sourceFile) {
+        throw new Error(locale.t("generation.model.misplaced_source_missing", { model: checkpointName }));
+      }
+      if (diffDirs.length === 0) {
+        throw new Error(locale.t("generation.model.misplaced_dest_missing"));
+      }
+      const targetDir =
+        diffDirs.find((d) => d.label === sourceFile.directory_label) ?? diffDirs[0];
+      const targetFilename =
+        sourceFile.filename.split(/[\\/]/).pop() ?? sourceFile.filename;
+      await moveModelFile(
+        "checkpoints",
+        sourceFile.filename,
+        sourceFile.directory,
+        targetDir.path,
+        targetFilename,
+        "diffusion_models",
+      );
+      generation.modelSourceCategory = null;
+      generation.useSplitModel = true;
+      generation.diffusionModel = targetFilename;
+      generation.checkpoint = "";
+      await models.refresh();
+      await generation.fetchAndApplyModelMetadata("diffusion_models", targetFilename);
+      generation.applyModelSpecificPreset();
+      generation.saveSettings();
+    } catch (e) {
+      moveMisplacedError = e instanceof Error ? e.message : String(e);
+    } finally {
+      movingMisplacedModel = false;
+    }
+  }
 
   // Read-only views of the store state that App.svelte's detection effect fills in.
   const modelSpec = $derived(generation.modelSpec);
@@ -2229,6 +2323,41 @@
       <p role="alert" class="mt-2 rounded-lg border border-red-600/30 bg-red-600/10 px-3 py-2 text-[11px] text-red-300">
         {generation.wrongKindMessage("model")}
       </p>
+    {/if}
+    {#if showMisplacedModelAlert}
+      <div role="alert" class="mt-2 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-[11px] text-amber-200 space-y-1.5">
+        <div class="flex items-start justify-between gap-2">
+          <span class="leading-snug">
+            {locale.t("generation.model.misplaced_warning", { family: generation.modelFamily })}
+          </span>
+          <button
+            type="button"
+            onclick={dismissMisplacedAlert}
+            class="shrink-0 text-amber-300/70 hover:text-amber-100 leading-none text-sm px-0.5 cursor-pointer"
+            title={locale.t("common.close")}
+            aria-label={locale.t("common.close")}
+          >
+            &times;
+          </button>
+        </div>
+        {#if !models.remote}
+          <div class="flex items-center gap-2">
+            <button
+              type="button"
+              onclick={moveMisplacedCheckpointToDiffusionModels}
+              disabled={movingMisplacedModel}
+              class="rounded-md bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/40 px-2.5 py-1 text-[11px] font-medium text-amber-100 transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+            >
+              {movingMisplacedModel
+                ? locale.t("generation.model.moving_to_diffusion")
+                : locale.t("generation.model.move_to_diffusion")}
+            </button>
+          </div>
+        {/if}
+        {#if moveMisplacedError}
+          <p class="text-[10px] text-red-300 break-words">{moveMisplacedError}</p>
+        {/if}
+      </div>
     {/if}
     {#if downloadError}
       <p role="alert" class="mt-2 text-[11px] text-amber-300">{downloadError}</p>

@@ -533,6 +533,66 @@ fn apply_comfy_kitchen_triton_flag(
     }
 }
 
+fn has_extra_flag(extra_args: &[String], flag_name: &str) -> bool {
+    extra_args.iter().any(|arg| {
+        let flag = arg.split('=').next().unwrap_or(arg).trim();
+        flag == flag_name
+    })
+}
+
+/// Resolve the `--preview-method` value to pass to ComfyUI, or `None` when
+/// `extra_args` already sets `--preview-method`.
+pub(crate) fn resolved_preview_method(config: &AppConfig) -> Option<&'static str> {
+    if has_extra_flag(&config.extra_args, "--preview-method") {
+        return None;
+    }
+    let normalized = config.preview_method.trim().to_ascii_lowercase();
+    Some(match normalized.as_str() {
+        "latent2rgb" => "latent2rgb",
+        "taesd" => "taesd",
+        "none" => "none",
+        _ => "auto",
+    })
+}
+
+/// Append `--preview-method <method>` unless `extra_args` already specifies it.
+pub(crate) fn apply_preview_method_flag(cmd: &mut tokio::process::Command, config: &AppConfig) {
+    if let Some(method) = resolved_preview_method(config) {
+        cmd.arg("--preview-method").arg(method);
+    }
+}
+
+/// Resolve the `--reserve-vram` GB argument when enabled on GPU runs, or `None`
+/// when disabled, forcing CPU, or already overridden in `extra_args`.
+pub(crate) fn resolved_reserve_vram_arg(config: &AppConfig, force_cpu: bool) -> Option<String> {
+    if force_cpu
+        || has_extra_flag(&config.extra_args, "--cpu")
+        || has_extra_flag(&config.extra_args, "--reserve-vram")
+    {
+        return None;
+    }
+    if !config.reserve_vram_gb.is_finite() || config.reserve_vram_gb <= 0.0 {
+        return None;
+    }
+    let clamped = config.reserve_vram_gb.clamp(0.0, 64.0);
+    let rounded = (clamped * 100.0).round() / 100.0;
+    if rounded <= 0.0 {
+        return None;
+    }
+    Some(format!("{rounded}"))
+}
+
+/// Append `--reserve-vram <gb>` when VRAM reservation is active and compatible.
+pub(crate) fn apply_reserve_vram_flag(
+    cmd: &mut tokio::process::Command,
+    config: &AppConfig,
+    force_cpu: bool,
+) {
+    if let Some(gb) = resolved_reserve_vram_arg(config, force_cpu) {
+        cmd.arg("--reserve-vram").arg(gb);
+    }
+}
+
 /// Returns true if the directory has at least one known model-category subdirectory.
 /// If false, the directory is flat and needs per-category classification instead.
 fn is_structured_model_dir(path: &std::path::Path) -> bool {
@@ -1479,7 +1539,7 @@ pub async fn start_comfyui_process(state: &AppState) -> Result<StartResult, AppE
         .arg("--disable-auto-launch"); // MooshieUI is the frontend — no browser needed
 
     // Enable latent previews over WebSocket
-    cmd.arg("--preview-method").arg("auto");
+    apply_preview_method_flag(&mut cmd, &config);
 
     // Self-heal: force CPU mode when the installed torch has no GPU accelerator
     // support. Without this, ComfyUI's own startup code assumes CUDA is present
@@ -1513,6 +1573,7 @@ pub async fn start_comfyui_process(state: &AppState) -> Result<StartResult, AppE
 
     apply_attention_flag(&mut cmd, &config, std::path::Path::new(&python_path)).await;
     apply_comfy_kitchen_triton_flag(&mut cmd, &config, force_cpu);
+    apply_reserve_vram_flag(&mut cmd, &config, force_cpu);
 
     // Auto-apply --bf16-vae for Blackwell GPUs to prevent NaN/black images
     // from fp16 VAE overflow, unless the user has already set a VAE precision flag.
@@ -1957,7 +2018,7 @@ pub async fn start_worker_process(
         .arg(worker.port().to_string())
         .arg("--disable-auto-launch"); // MooshieUI is the frontend — no browser needed
 
-    cmd.arg("--preview-method").arg("auto");
+    apply_preview_method_flag(&mut cmd, &config);
 
     // Self-heal: force CPU mode when the installed torch has no GPU accelerator
     // support (see torch_has_accelerator() above). Checked before the VRAM-mode
@@ -1992,6 +2053,7 @@ pub async fn start_worker_process(
 
     apply_attention_flag(&mut cmd, &config, std::path::Path::new(&python_path)).await;
     apply_comfy_kitchen_triton_flag(&mut cmd, &config, force_cpu);
+    apply_reserve_vram_flag(&mut cmd, &config, force_cpu);
 
     // bf16 VAE for Blackwell
     let has_vae_flag = config.extra_args.iter().any(|a| {
@@ -2964,6 +3026,7 @@ mod extra_args_validation_tests {
 #[cfg(test)]
 mod highvram_conflict_tests {
     use super::highvram_conflict;
+    use crate::config::AppConfig;
 
     const GIB: u64 = 1024 * 1024 * 1024;
 
@@ -2992,5 +3055,96 @@ mod highvram_conflict_tests {
     async fn gpu_probes_fail_closed_without_the_tools() {
         // A missing interpreter must read as "no accelerator", not hang or panic.
         assert!(!super::torch_has_accelerator("/nonexistent/mooshieui/python").await);
+    }
+
+    #[test]
+    fn preview_method_flag_validates_and_respects_extra_args() {
+        fn args_for(config: &AppConfig) -> Vec<String> {
+            let mut cmd = tokio::process::Command::new("python");
+            super::apply_preview_method_flag(&mut cmd, config);
+            cmd.as_std()
+                .get_args()
+                .map(|a| a.to_string_lossy().into_owned())
+                .collect()
+        }
+
+        assert_eq!(
+            args_for(&AppConfig::default()),
+            vec!["--preview-method", "auto"]
+        );
+
+        for (raw, expected) in [
+            ("taesd", "taesd"),
+            (" TAESD ", "taesd"),
+            ("latent2rgb", "latent2rgb"),
+            ("none", "none"),
+            ("unknown", "auto"),
+        ] {
+            let cfg = AppConfig {
+                preview_method: raw.into(),
+                ..AppConfig::default()
+            };
+            assert_eq!(args_for(&cfg), vec!["--preview-method", expected], "{raw}");
+        }
+
+        for extra in ["--preview-method", "--preview-method=taesd"] {
+            let cfg = AppConfig {
+                preview_method: "latent2rgb".into(),
+                extra_args: vec![extra.into()],
+                ..AppConfig::default()
+            };
+            assert!(
+                args_for(&cfg).is_empty(),
+                "{extra} must suppress duplicate flag"
+            );
+        }
+    }
+
+    #[test]
+    fn reserve_vram_flag_formats_clamps_and_respects_overrides() {
+        fn args_for(config: &AppConfig, force_cpu: bool) -> Vec<String> {
+            let mut cmd = tokio::process::Command::new("python");
+            super::apply_reserve_vram_flag(&mut cmd, config, force_cpu);
+            cmd.as_std()
+                .get_args()
+                .map(|a| a.to_string_lossy().into_owned())
+                .collect()
+        }
+
+        assert!(args_for(&AppConfig::default(), false).is_empty());
+
+        let half = AppConfig {
+            reserve_vram_gb: 1.5,
+            ..AppConfig::default()
+        };
+        assert_eq!(args_for(&half, false), vec!["--reserve-vram", "1.5"]);
+        assert!(
+            args_for(&half, true).is_empty(),
+            "force_cpu must skip --reserve-vram"
+        );
+
+        let clamped = AppConfig {
+            reserve_vram_gb: 128.0,
+            ..AppConfig::default()
+        };
+        assert_eq!(args_for(&clamped, false), vec!["--reserve-vram", "64"]);
+
+        let negative = AppConfig {
+            reserve_vram_gb: -2.0,
+            ..AppConfig::default()
+        };
+        assert!(args_for(&negative, false).is_empty());
+
+        for extra in ["--cpu", "--reserve-vram", "--reserve-vram=2.0"] {
+            let cfg = AppConfig {
+                reserve_vram_gb: 1.5,
+                extra_args: vec![extra.into()],
+                ..AppConfig::default()
+            };
+            assert!(
+                args_for(&cfg, false).is_empty(),
+                "{extra} must suppress --reserve-vram"
+            );
+        }
     }
 }

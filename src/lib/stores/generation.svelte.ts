@@ -1323,7 +1323,11 @@ class GenerationStore {
 
   /** Whether the active mode has the models and nodes needed to submit. */
   get canGenerate(): boolean {
-    return this.mode === "video" ? this.videoReady : !!this.checkpoint;
+    return this.mode === "video"
+      ? this.videoReady
+      : this.useSplitModel
+        ? !!(this.diffusionModel || this.checkpoint)
+        : !!this.checkpoint;
   }
 
   /** Whether the developer mode section in Settings has been unlocked (10 version taps). Not persisted. */
@@ -5486,7 +5490,7 @@ class GenerationStore {
     // the SDXL 4-channel VAE (which would crash VAEDecode with a channel
     // mismatch on Anima/Qwen/Flux split models that produce 16-channel latents).
     this.ensureRecommendedSplitVae(vaes, true);
-    if (this.checkpoint) return;
+    if (this.checkpoint || (this.useSplitModel && this.diffusionModel)) return;
 
     if (checkpoints.length > 0) {
       this.checkpoint = checkpoints[0];

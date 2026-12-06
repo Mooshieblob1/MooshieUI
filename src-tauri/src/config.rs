@@ -383,6 +383,19 @@ pub struct AppConfig {
     /// without copying (see `linked_folders`). Desktop only.
     #[serde(default)]
     pub linked_gallery_folders: Vec<String>,
+    /// ComfyUI live preview method: "auto", "latent2rgb", "taesd", "none".
+    #[serde(default = "default_preview_method")]
+    pub preview_method: String,
+    /// VRAM in GB reserved for OS and other apps (--reserve-vram). 0.0 = off.
+    #[serde(default)]
+    pub reserve_vram_gb: f64,
+    /// Automatically restart managed ComfyUI when execution fails with OOM.
+    #[serde(default)]
+    pub restart_on_oom: bool,
+}
+
+fn default_preview_method() -> String {
+    "auto".to_string()
 }
 
 /// Default report proxy endpoint. In-app error reports post here unless the
@@ -549,6 +562,9 @@ impl Default for AppConfig {
             gallery_never_expire: false,
             manual_save_mode: false,
             linked_gallery_folders: Vec::new(),
+            preview_method: default_preview_method(),
+            reserve_vram_gb: 0.0,
+            restart_on_oom: false,
         }
     }
 }
@@ -940,6 +956,16 @@ pub(crate) fn validate_gpu_workers(workers: &[GpuWorkerConfig]) -> Result<(), St
 }
 
 pub(crate) fn normalize_config_fields(config: &mut AppConfig) {
+    let preview = config.preview_method.trim().to_ascii_lowercase();
+    config.preview_method = match preview.as_str() {
+        "auto" | "latent2rgb" | "taesd" | "none" => preview,
+        _ => "auto".to_string(),
+    };
+    config.reserve_vram_gb = if config.reserve_vram_gb.is_finite() {
+        config.reserve_vram_gb.clamp(0.0, 64.0)
+    } else {
+        0.0
+    };
     for field in [
         &mut config.civitai_proxy,
         &mut config.network_proxy,
@@ -1944,5 +1970,30 @@ mod secret_handling_tests {
         let json = serde_json::to_string(&enabled).unwrap();
         let parsed: AppConfig = serde_json::from_str(&json).unwrap();
         assert!(parsed.comfy_kitchen_triton);
+    }
+
+    #[test]
+    fn preview_reserve_vram_and_oom_restart_defaults_and_normalize() {
+        let legacy: AppConfig = serde_json::from_str("{}").unwrap();
+        assert_eq!(legacy.preview_method, "auto");
+        assert_eq!(legacy.reserve_vram_gb, 0.0);
+        assert!(!legacy.restart_on_oom);
+
+        let mut custom = AppConfig {
+            preview_method: " TAESD ".into(),
+            reserve_vram_gb: 120.0,
+            restart_on_oom: true,
+            ..AppConfig::default()
+        };
+        normalize_config_fields(&mut custom);
+        assert_eq!(custom.preview_method, "taesd");
+        assert_eq!(custom.reserve_vram_gb, 64.0);
+        assert!(custom.restart_on_oom);
+
+        custom.preview_method = "invalid_method".into();
+        custom.reserve_vram_gb = f64::NAN;
+        normalize_config_fields(&mut custom);
+        assert_eq!(custom.preview_method, "auto");
+        assert_eq!(custom.reserve_vram_gb, 0.0);
     }
 }
