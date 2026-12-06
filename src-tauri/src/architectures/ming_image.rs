@@ -1,17 +1,17 @@
-//! Ming-Image 0.1 Design (inclusionAI / Ant Group, MIT, ComfyUI core since
+//! Ming-Image 0.1 & 0.2 Design (inclusionAI / Ant Group, MIT, ComfyUI core since
 //! v0.38.0).
 //!
 //! A 6B DiT for design work (posters, UI screens, infographics, text-heavy
 //! layouts) on a Ling-mini 2.0 MoE text encoder and a 4-channel (RGBA)
-//! Wan 2.1-layout VAE, so it can return real transparent backgrounds. Two
-//! checkpoints, registered as two architectures because they need different
-//! text encoders and modes:
+//! Wan 2.1-layout VAE, so it can return real transparent backgrounds. Design
+//! and Design-Layer are registered as separate architectures per release (0.1
+//! and 0.2) because each needs its own text encoder and modes:
 //!
-//! - **Design** ([`SPEC`]): text to image, plus editing with up to 8
-//!   references through core `TextEncodeMingImageEdit`.
-//! - **Design-Layer** ([`LAYER_SPEC`]): splits one flattened design into N
-//!   transparent layers. It runs on the Image Edit page: the input image plus a
-//!   "Decompose this image into N layers" prompt.
+//! - **Design** ([`SPEC`], [`SPEC_02`]): text to image, plus editing with up
+//!   to 8 references through core `TextEncodeMingImageEdit`.
+//! - **Design-Layer** ([`LAYER_SPEC`], [`LAYER_SPEC_02`]): splits one
+//!   flattened design into N transparent layers. It runs on the Image Edit page:
+//!   the input image plus a "Decompose this image into N layers" prompt.
 //!
 //! Graphs follow Comfy-Org's `image_ming_image_01_design_{t2i,image_edit}`
 //! templates: 12 steps at CFG 1 (euler, simple) on `ModelSamplingFlux` with
@@ -79,6 +79,22 @@ const LAYER_ENCODER: ModelFile = ModelFile {
     sha256: Some("086324b766a04844dc918866e48e40b5cede499d869ac3fa05ceaa87ad7c6850"),
 };
 
+const DESIGN_ENCODER_02: ModelFile = ModelFile {
+    filename: "ming_image_0.2_ling_mini_2.0_w4a8.safetensors",
+    url: "https://huggingface.co/Comfy-Org/Ming-Image/resolve/main/text_encoders/ming_image_0.2_ling_mini_2.0_w4a8.safetensors",
+    category: "text_encoders",
+    size: Some("~12.8 GB"),
+    sha256: Some("568f398909e5333877f8eae6167f97550541b6b568cf130da7b6900083c20cb0"),
+};
+
+const LAYER_ENCODER_02: ModelFile = ModelFile {
+    filename: "ming_image_0.2_ling_mini_2.0_layer_w4a8.safetensors",
+    url: "https://huggingface.co/Comfy-Org/Ming-Image/resolve/main/text_encoders/ming_image_0.2_ling_mini_2.0_layer_w4a8.safetensors",
+    category: "text_encoders",
+    size: Some("~12.8 GB"),
+    sha256: Some("9a150919e3066f65d6612a46c501980c7c248e80f1c08859030fec9092e436f6"),
+};
+
 /// Spellings of "Ming-Image" in Comfy-Org, inclusionAI and community names.
 const NAME_MARKERS: &[&[&str]] = &[
     &["ming_image"],
@@ -94,18 +110,83 @@ const LAYER_NAME_MARKERS: &[&[&str]] = &[
     &["mingimage", "layer"],
 ];
 
+const NAME_MARKERS_02: &[&[&str]] = &[
+    &["ming_image_0.2"],
+    &["ming-image-0.2"],
+    &["ming image 0.2"],
+    &["mingimage02"],
+    &["ming_image_02"],
+    &["ming-image-02"],
+];
+
+const LAYER_NAME_MARKERS_02: &[&[&str]] = &[
+    &["ming_image_0.2", "layer"],
+    &["ming-image-0.2", "layer"],
+    &["ming image 0.2", "layer"],
+    &["mingimage02", "layer"],
+    &["ming_image_02", "layer"],
+    &["ming-image-02", "layer"],
+];
+
 /// Not a diffusion model: the encoders and the VAE carry the name too.
 const NOT_A_MODEL: &[&str] = &["ling_mini", "ling-mini", "_vae", "-vae", "lora"];
 const NOT_DESIGN: &[&str] = &["ling_mini", "ling-mini", "_vae", "-vae", "lora", "layer"];
+const NOT_A_MODEL_01: &[&str] = &[
+    "ling_mini",
+    "ling-mini",
+    "_vae",
+    "-vae",
+    "lora",
+    "0.2",
+    "_02",
+    "-02",
+    "mingimage02",
+];
+const NOT_DESIGN_01: &[&str] = &[
+    "ling_mini",
+    "ling-mini",
+    "_vae",
+    "-vae",
+    "lora",
+    "layer",
+    "0.2",
+    "_02",
+    "-02",
+    "mingimage02",
+];
 
-/// Encoder markers. A Layer encoder is never a Design one and vice versa:
-/// the two are fine-tuned apart and fail on the other checkpoint.
+/// Encoder markers. A Layer encoder is never a Design one and vice versa (and
+/// 0.1 and 0.2 encoders stay strictly separate): they are fine-tuned apart
+/// and fail on the other checkpoint.
 const DESIGN_ENCODER_MARKERS: &[&str] = &[
     "ming_image_0.1_ling_mini_2.0_bf16",
     "ming_image_0.1_ling_mini_2.0_int8",
     "ming_image_0.1_ling_mini_2.0_w4a8",
 ];
-const LAYER_ENCODER_MARKERS: &[&str] = &["ling_mini_2.0_layer", "ling-mini-2.0-layer"];
+const LAYER_ENCODER_MARKERS: &[&str] = &[
+    "ming_image_0.1_ling_mini_2.0_layer",
+    "ming-image-0.1-ling-mini-2.0-layer",
+];
+const DESIGN_ENCODER_02_MARKERS: &[&str] = &[
+    "ming_image_0.2_ling_mini_2.0_bf16",
+    "ming_image_0.2_ling_mini_2.0_int8",
+    "ming_image_0.2_ling_mini_2.0_w4a8",
+    "ming_image_0.2_ling_mini_2.0_fp8",
+    "ming_image_0.2_ling_mini_2.0_q",
+    "ming_image_0.2_ling_mini_2.0.safetensors",
+    "ming_image_0.2_ling_mini_2.0.gguf",
+    "ming-image-0.2-ling-mini-2.0-bf16",
+    "ming-image-0.2-ling-mini-2.0-int8",
+    "ming-image-0.2-ling-mini-2.0-w4a8",
+    "ming-image-0.2-ling-mini-2.0-fp8",
+    "ming-image-0.2-ling-mini-2.0-q",
+    "ming-image-0.2-ling-mini-2.0.safetensors",
+    "ming-image-0.2-ling-mini-2.0.gguf",
+];
+const LAYER_ENCODER_02_MARKERS: &[&str] = &[
+    "ming_image_0.2_ling_mini_2.0_layer",
+    "ming-image-0.2-ling-mini-2.0-layer",
+];
 
 const VAE_SPEC: VaeSpec = VaeSpec {
     basenames: &["ming_image_vae_bf16.safetensors"],
@@ -113,6 +194,77 @@ const VAE_SPEC: VaeSpec = VaeSpec {
     strict: true,
     download: Some(VAE),
 };
+
+const DESIGN_SAMPLING: Sampling = Sampling {
+    steps: 12,
+    cfg: 1.0,
+    sampler: "euler",
+    scheduler: "simple",
+    width: 2048,
+    height: 2048,
+};
+
+const LAYER_SAMPLING: Sampling = Sampling {
+    steps: 12,
+    cfg: 2.0,
+    sampler: "euler",
+    scheduler: "simple",
+    width: 1024,
+    height: 1024,
+};
+
+const DESIGN_MODES: &[ModeSpec] = &[
+    ModeSpec {
+        mode: "txt2img",
+        max_references: 0,
+        required_files: &[],
+        sampling: None,
+        build: Some(build_txt2img),
+    },
+    ModeSpec {
+        mode: "img2img",
+        max_references: 0,
+        required_files: &[],
+        sampling: None,
+        build: Some(build_img2img),
+    },
+    ModeSpec {
+        mode: "inpainting",
+        max_references: 0,
+        required_files: &[],
+        sampling: None,
+        build: Some(build_inpainting),
+    },
+    ModeSpec {
+        mode: "outpainting",
+        max_references: 0,
+        required_files: &[],
+        sampling: None,
+        build: Some(build_outpainting),
+    },
+    ModeSpec {
+        mode: "image_edit",
+        max_references: MAX_REFERENCES as u32,
+        required_files: &[],
+        sampling: None,
+        build: Some(build_edit),
+    },
+];
+
+const LAYER_MODES: &[ModeSpec] = &[ModeSpec {
+    mode: "image_edit",
+    max_references: 1,
+    required_files: &[],
+    sampling: None,
+    build: Some(build_layers),
+}];
+
+const DESIGN_CORE_NODES: &[&str] = &["TextEncodeMingImageEdit", "ModelSamplingFlux"];
+const LAYER_CORE_NODES: &[&str] = &[
+    "TextEncodeMingImageEdit",
+    "ModelSamplingFlux",
+    "LatentCutToBatch",
+];
 
 pub static SPEC: ArchitectureSpec = ArchitectureSpec {
     id: "ming_image",
@@ -122,18 +274,11 @@ pub static SPEC: ArchitectureSpec = ArchitectureSpec {
         label: "Ming-Image Design",
         detect: Detect {
             all_of: NAME_MARKERS,
-            none_of: NOT_DESIGN,
+            none_of: NOT_DESIGN_01,
             base_models: &["ming-image", "ming image", "ming-image design"],
         },
         turbo: false,
-        sampling: Some(Sampling {
-            steps: 12,
-            cfg: 1.0,
-            sampler: "euler",
-            scheduler: "simple",
-            width: 2048,
-            height: 2048,
-        }),
+        sampling: Some(DESIGN_SAMPLING),
         recommended: &[RecommendedModel {
             label: "Ming-Image 0.1 Design (INT8)",
             size: "~19.3 GB",
@@ -164,48 +309,65 @@ pub static SPEC: ArchitectureSpec = ArchitectureSpec {
     vae: Some(VAE_SPEC),
     model_slots: &[],
     custom_nodes: &[],
-    core_nodes: &["TextEncodeMingImageEdit", "ModelSamplingFlux"],
+    core_nodes: DESIGN_CORE_NODES,
     min_comfyui: Some("0.38.0"),
     // ComfyUI loads the INT8 ConvRot files natively.
     int8_fast_model_type: None,
-    modes: &[
-        ModeSpec {
-            mode: "txt2img",
-            max_references: 0,
-            required_files: &[],
-            sampling: None,
-            build: Some(build_txt2img),
-        },
-        ModeSpec {
-            mode: "img2img",
-            max_references: 0,
-            required_files: &[],
-            sampling: None,
-            build: Some(build_img2img),
-        },
-        ModeSpec {
-            mode: "inpainting",
-            max_references: 0,
-            required_files: &[],
-            sampling: None,
-            build: Some(build_inpainting),
-        },
-        ModeSpec {
-            mode: "outpainting",
-            max_references: 0,
-            required_files: &[],
-            sampling: None,
-            build: Some(build_outpainting),
-        },
-        ModeSpec {
-            mode: "image_edit",
-            max_references: MAX_REFERENCES as u32,
-            required_files: &[],
-            sampling: None,
-            build: Some(build_edit),
-        },
-    ],
+    modes: DESIGN_MODES,
     // CFG 1, positive conditioning only.
+    negative_prompt: false,
+    resolution_multiple: SIZE_STEP,
+    controlnet: true,
+    loader: None,
+    text_encode: None,
+};
+
+pub static SPEC_02: ArchitectureSpec = ArchitectureSpec {
+    id: "ming_image_02",
+    label: "Ming-Image 0.2 Design",
+    families: &[FamilySpec {
+        family: "mingimage02",
+        label: "Ming-Image 0.2 Design",
+        detect: Detect {
+            all_of: NAME_MARKERS_02,
+            none_of: NOT_DESIGN,
+            base_models: &["ming-image 0.2", "ming image 0.2", "ming-image 0.2 design"],
+        },
+        turbo: false,
+        sampling: Some(DESIGN_SAMPLING),
+        recommended: &[RecommendedModel {
+            label: "Ming-Image 0.2 Design (INT8)",
+            size: "~19.3 GB",
+            diffusion_model: ModelFile {
+                filename: "ming_image_0.2_design_int8_convrot.safetensors",
+                url: "https://huggingface.co/Comfy-Org/Ming-Image/resolve/main/diffusion_models/ming_image_0.2_design_int8_convrot.safetensors",
+                category: "diffusion_models",
+                size: Some("~6.2 GB"),
+                sha256: Some("40732a86d99e47df8decc99acdee45ee42fd5d7ea6d3c70d5b6d40ec999a55a1"),
+            },
+            min_compute_capability: None,
+        }],
+        text_encoder: None,
+        vae: None,
+        manual_sigmas: None,
+    }],
+    split_only: true,
+    prompt_style: PromptStyle::Natural,
+    // Shares 0.1 tensor keys; filename detection resolves 0.2 first.
+    tensor_architecture: None,
+    text_encoder: Some(EncoderSpec {
+        clip_type: "qwen_image",
+        markers: DESIGN_ENCODER_02_MARKERS,
+        strict: true,
+        download: Some(DESIGN_ENCODER_02),
+    }),
+    vae: Some(VAE_SPEC),
+    model_slots: &[],
+    custom_nodes: &[],
+    core_nodes: DESIGN_CORE_NODES,
+    min_comfyui: Some("0.38.0"),
+    int8_fast_model_type: None,
+    modes: DESIGN_MODES,
     negative_prompt: false,
     resolution_multiple: SIZE_STEP,
     controlnet: true,
@@ -221,18 +383,11 @@ pub static LAYER_SPEC: ArchitectureSpec = ArchitectureSpec {
         label: "Ming-Image Layer",
         detect: Detect {
             all_of: LAYER_NAME_MARKERS,
-            none_of: NOT_A_MODEL,
+            none_of: NOT_A_MODEL_01,
             base_models: &["ming-image layer", "ming-image design layer"],
         },
         turbo: false,
-        sampling: Some(Sampling {
-            steps: 12,
-            cfg: 2.0,
-            sampler: "euler",
-            scheduler: "simple",
-            width: 1024,
-            height: 1024,
-        }),
+        sampling: Some(LAYER_SAMPLING),
         recommended: &[RecommendedModel {
             label: "Ming-Image 0.1 Design Layer (INT8)",
             size: "~26 GB",
@@ -261,21 +416,64 @@ pub static LAYER_SPEC: ArchitectureSpec = ArchitectureSpec {
     vae: Some(VAE_SPEC),
     model_slots: &[],
     custom_nodes: &[],
-    core_nodes: &[
-        "TextEncodeMingImageEdit",
-        "ModelSamplingFlux",
-        "LatentCutToBatch",
-    ],
+    core_nodes: LAYER_CORE_NODES,
     min_comfyui: Some("0.38.0"),
     int8_fast_model_type: None,
-    modes: &[ModeSpec {
-        mode: "image_edit",
-        max_references: 1,
-        required_files: &[],
-        sampling: None,
-        build: Some(build_layers),
-    }],
+    modes: LAYER_MODES,
     // The unconditional side is the image with an empty prompt.
+    negative_prompt: false,
+    resolution_multiple: SIZE_STEP,
+    controlnet: true,
+    loader: None,
+    text_encode: None,
+};
+
+pub static LAYER_SPEC_02: ArchitectureSpec = ArchitectureSpec {
+    id: "ming_image_layer_02",
+    label: "Ming-Image 0.2 Layer",
+    families: &[FamilySpec {
+        family: "mingimagelayer02",
+        label: "Ming-Image 0.2 Layer",
+        detect: Detect {
+            all_of: LAYER_NAME_MARKERS_02,
+            none_of: NOT_A_MODEL,
+            base_models: &["ming-image 0.2 layer", "ming-image 0.2 design layer"],
+        },
+        turbo: false,
+        sampling: Some(LAYER_SAMPLING),
+        recommended: &[RecommendedModel {
+            label: "Ming-Image 0.2 Design Layer (INT8)",
+            size: "~19.3 GB",
+            diffusion_model: ModelFile {
+                filename: "ming_image_0.2_design_layer_int8_convrot.safetensors",
+                url: "https://huggingface.co/Comfy-Org/Ming-Image/resolve/main/diffusion_models/ming_image_0.2_design_layer_int8_convrot.safetensors",
+                category: "diffusion_models",
+                size: Some("~6.2 GB"),
+                sha256: Some("b5fab38660e0350634a199a04f39b019ec5fe0d134b60934a3541bf28dd5b86f"),
+            },
+            min_compute_capability: None,
+        }],
+        text_encoder: None,
+        vae: None,
+        manual_sigmas: None,
+    }],
+    split_only: true,
+    prompt_style: PromptStyle::Natural,
+    // Shares 0.1 Layer tensor keys; filename detection resolves 0.2 first.
+    tensor_architecture: None,
+    text_encoder: Some(EncoderSpec {
+        clip_type: "qwen_image",
+        markers: LAYER_ENCODER_02_MARKERS,
+        strict: true,
+        download: Some(LAYER_ENCODER_02),
+    }),
+    vae: Some(VAE_SPEC),
+    model_slots: &[],
+    custom_nodes: &[],
+    core_nodes: LAYER_CORE_NODES,
+    min_comfyui: Some("0.38.0"),
+    int8_fast_model_type: None,
+    modes: LAYER_MODES,
     negative_prompt: false,
     resolution_multiple: SIZE_STEP,
     controlnet: true,
@@ -745,21 +943,30 @@ mod tests {
     use crate::architectures;
 
     fn params(mode: &str, family: &str) -> GenerationParams {
-        let layer = family == "mingimagelayer";
+        let layer = matches!(family, "mingimagelayer" | "mingimagelayer02");
+        let v02 = matches!(family, "mingimage02" | "mingimagelayer02");
         GenerationParams {
             mode: mode.into(),
             model_architecture: family.into(),
             use_split_model: true,
-            diffusion_model: Some(if layer {
-                "ming_image_0.1_design_layer_int8_convrot.safetensors".into()
-            } else {
-                "ming_image_0.1_design_int8_convrot.safetensors".into()
-            }),
-            clip_model: Some(if layer {
-                "ming_image_0.1_ling_mini_2.0_layer_int8_convrot.safetensors".into()
-            } else {
-                "ming_image_0.1_ling_mini_2.0_w4a8.safetensors".into()
-            }),
+            diffusion_model: Some(
+                match (v02, layer) {
+                    (true, true) => "ming_image_0.2_design_layer_int8_convrot.safetensors",
+                    (true, false) => "ming_image_0.2_design_int8_convrot.safetensors",
+                    (false, true) => "ming_image_0.1_design_layer_int8_convrot.safetensors",
+                    (false, false) => "ming_image_0.1_design_int8_convrot.safetensors",
+                }
+                .into(),
+            ),
+            clip_model: Some(
+                match (v02, layer) {
+                    (true, true) => "ming_image_0.2_ling_mini_2.0_layer_w4a8.safetensors",
+                    (true, false) => "ming_image_0.2_ling_mini_2.0_w4a8.safetensors",
+                    (false, true) => "ming_image_0.1_ling_mini_2.0_layer_int8_convrot.safetensors",
+                    (false, false) => "ming_image_0.1_ling_mini_2.0_w4a8.safetensors",
+                }
+                .into(),
+            ),
             clip_type: Some("qwen_image".into()),
             vae: Some("ming_image_vae_bf16.safetensors".into()),
             positive_prompt: "A poster that reads \"OPEN LATE\"".into(),
@@ -808,11 +1015,41 @@ mod tests {
             ),
             ("Ming-Image-0.1-Design-Q8_0.gguf", Some("mingimage")),
             ("Ming-Image", Some("mingimage")),
+            (
+                "ming_image_0.2_design_int8_convrot.safetensors",
+                Some("mingimage02"),
+            ),
+            (
+                "ming_image_0.2_design_bf16.safetensors",
+                Some("mingimage02"),
+            ),
+            ("ming-image-0.2-design.safetensors", Some("mingimage02")),
+            ("mingimage02_design.safetensors", Some("mingimage02")),
+            ("ming_image_02_design.safetensors", Some("mingimage02")),
+            ("ming-image-02-design.safetensors", Some("mingimage02")),
+            ("Ming-Image 0.2", Some("mingimage02")),
+            ("Ming-Image 0.2 Design", Some("mingimage02")),
+            (
+                "ming_image_0.2_design_layer_int8_convrot.safetensors",
+                Some("mingimagelayer02"),
+            ),
+            (
+                "ming_image_0.2_design_layer_bf16.safetensors",
+                Some("mingimagelayer02"),
+            ),
+            ("mingimage02_layer.safetensors", Some("mingimagelayer02")),
+            ("Ming-Image 0.2 Layer", Some("mingimagelayer02")),
             ("ming_image_0.1_ling_mini_2.0_w4a8.safetensors", None),
             (
                 "ming_image_0.1_ling_mini_2.0_layer_int8_convrot.safetensors",
                 None,
             ),
+            ("ming_image_0.2_ling_mini_2.0_w4a8.safetensors", None),
+            (
+                "ming_image_0.2_ling_mini_2.0_int8_convrot.safetensors",
+                None,
+            ),
+            ("ming_image_0.2_ling_mini_2.0_layer_w4a8.safetensors", None),
             ("ming_image_vae_bf16.safetensors", None),
             ("z_image_turbo_bf16.safetensors", None),
         ] {
@@ -826,6 +1063,14 @@ mod tests {
             architectures::family_from_tensor_architecture("ming_image_layer"),
             Some("mingimagelayer")
         );
+        assert_eq!(
+            architectures::architecture_class("mingimage02"),
+            architectures::architecture_class("mingimage")
+        );
+        assert_eq!(
+            architectures::architecture_class("mingimagelayer02"),
+            architectures::architecture_class("mingimagelayer")
+        );
     }
 
     #[test]
@@ -834,6 +1079,8 @@ mod tests {
             "qwen_3_4b.safetensors".to_string(),
             "ming_image_0.1_ling_mini_2.0_layer_int8_convrot.safetensors".to_string(),
             "ming_image_0.1_ling_mini_2.0_w4a8.safetensors".to_string(),
+            "ming_image_0.2_ling_mini_2.0_layer_w4a8.safetensors".to_string(),
+            "ming_image_0.2_ling_mini_2.0_w4a8.safetensors".to_string(),
         ];
         assert_eq!(
             architectures::recommended_clip("mingimage", &encoders),
@@ -850,22 +1097,99 @@ mod tests {
             ))
         );
         assert_eq!(
+            architectures::recommended_clip("mingimage02", &encoders),
+            Some((
+                Some("ming_image_0.2_ling_mini_2.0_w4a8.safetensors".to_string()),
+                "qwen_image"
+            ))
+        );
+        assert_eq!(
+            architectures::recommended_clip("mingimagelayer02", &encoders),
+            Some((
+                Some("ming_image_0.2_ling_mini_2.0_layer_w4a8.safetensors".to_string()),
+                "qwen_image"
+            ))
+        );
+        // 0.2 Design must ignore 0.1 and 0.2 Layer encoders (including hyphenated names).
+        let wrong_for_02 = [
+            "ming_image_0.1_ling_mini_2.0_w4a8.safetensors".to_string(),
+            "ming_image_0.2_ling_mini_2.0_layer_w4a8.safetensors".to_string(),
+            "ming-image-0.2-ling-mini-2.0-layer.safetensors".to_string(),
+        ];
+        assert_eq!(
+            architectures::recommended_clip("mingimage02", &wrong_for_02),
+            Some((None, "qwen_image"))
+        );
+        // 0.1 Layer must not accept 0.2 Layer encoder, and vice versa.
+        assert_eq!(
+            architectures::recommended_clip("mingimagelayer", &encoders[3..]),
+            Some((None, "qwen_image"))
+        );
+        assert_eq!(
+            architectures::recommended_clip("mingimagelayer02", &encoders[..3]),
+            Some((None, "qwen_image"))
+        );
+        // Hyphenated 0.2 Design encoder matches 0.2 Design cleanly.
+        assert_eq!(
+            architectures::recommended_clip(
+                "mingimage02",
+                &["ming-image-0.2-ling-mini-2.0-w4a8.safetensors".to_string()],
+            ),
+            Some((
+                Some("ming-image-0.2-ling-mini-2.0-w4a8.safetensors".to_string()),
+                "qwen_image"
+            ))
+        );
+        assert_eq!(
             architectures::recommended_clip("mingimage", &encoders[..2]),
             Some((None, "qwen_image"))
         );
         let mut p = params("txt2img", "mingimage");
         p.clip_model = Some(encoders[1].clone());
         assert!(architectures::validate(&p).is_err());
+        let mut p02 = params("txt2img", "mingimage02");
+        p02.clip_model = Some(encoders[2].clone());
+        assert!(architectures::validate(&p02).is_err());
+        p02.clip_model = Some(encoders[3].clone());
+        assert!(architectures::validate(&p02).is_err());
     }
 
     #[test]
     fn layer_checkpoint_only_decomposes() {
-        assert!(architectures::validate(&params("txt2img", "mingimagelayer")).is_err());
-        let mut p = params("image_edit", "mingimagelayer");
-        p.input_image = Some("card.png".into());
+        for family in ["mingimagelayer", "mingimagelayer02"] {
+            assert!(architectures::validate(&params("txt2img", family)).is_err());
+            let mut p = params("image_edit", family);
+            p.input_image = Some("card.png".into());
+            assert!(architectures::validate(&p).is_ok());
+            p.edit_reference_images = vec!["card.png".into(), "other.png".into()];
+            assert!(architectures::validate(&p).is_err());
+        }
+    }
+
+    #[test]
+    fn ming_02_builds_design_edit_transparent_and_layer_graphs() {
+        let mut p = params("txt2img", "mingimage02");
+        p.transparent_background = true;
         assert!(architectures::validate(&p).is_ok());
-        p.edit_reference_images = vec!["card.png".into(), "other.png".into()];
-        assert!(architectures::validate(&p).is_err());
+        let wf = crate::templates::build_workflow(&p, 7, false);
+        assert!(nodes(&wf, "CLIPTextEncode")
+            .iter()
+            .any(|n| n["inputs"]["text"].as_str().is_some_and(
+                |t| t.starts_with("RGBA, 4-channel, transparent background. A poster")
+            )));
+        assert_eq!(nodes(&wf, "ModelSamplingFlux").len(), 1);
+
+        let mut edit = params("image_edit", "mingimage02");
+        edit.edit_reference_images = vec!["a.png".into(), "b.png".into()];
+        assert!(architectures::validate(&edit).is_ok());
+        let edit_wf = crate::templates::build_workflow(&edit, 7, false);
+        assert_eq!(nodes(&edit_wf, "TextEncodeMingImageEdit").len(), 1);
+
+        let mut layer = params("image_edit", "mingimagelayer02");
+        layer.input_image = Some("card.png".into());
+        assert!(architectures::validate(&layer).is_ok());
+        let layer_wf = crate::templates::build_workflow(&layer, 7, false);
+        assert_eq!(nodes(&layer_wf, "LatentCutToBatch").len(), 1);
     }
 
     #[test]

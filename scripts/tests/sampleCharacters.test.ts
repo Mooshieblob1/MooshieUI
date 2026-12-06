@@ -31,7 +31,7 @@ test("a new user gets Yue once in every tag and prose architecture, with her not
   assert.ok(sdxl.prompt.startsWith("1girl, yue,"));
   assert.match((nai as { memory: { content: string }[] }).memory[0].content, /Usual expression: smiling/);
 
-  for (const arch of ["flux1d", "flux2d", "krea2", "qwen", "qwenimage21", "mossimage", "mingimage"]) {
+  for (const arch of ["flux1d", "flux2d", "krea2", "qwen", "qwenimage21", "mossimage", "mingimage", "mingimage02", "hidreamo1", "hidreamo1dev"]) {
     const card = out.characters.find((c) => c.architecture === arch);
     assert.ok(card, `expected natural-language Yue card for ${arch}`);
     assert.equal(card.id, sampleCardId("yue-natural", arch));

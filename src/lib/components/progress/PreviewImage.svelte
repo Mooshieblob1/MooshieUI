@@ -41,6 +41,7 @@
   import {
     CHECKERBOARD_CLASS,
     detectImageAlpha,
+    isMingLayerFamily,
     isTransparentImage,
   } from "../../utils/transparentBackdrop.js";
 
@@ -530,7 +531,7 @@
     const saved = getActiveSavedImage();
     if (isTransparentImage(saved)) return true;
     // While streaming/before metadata attaches, honor the active transparency modes.
-    return progress.isGenerating && (generation.transparentBackgroundActive || generation.modelFamily === "mingimagelayer");
+    return progress.isGenerating && (generation.transparentBackgroundActive || isMingLayerFamily(generation.modelFamily));
   });
 
   /** Total generation time for the currently shown output, ms (badge). */
