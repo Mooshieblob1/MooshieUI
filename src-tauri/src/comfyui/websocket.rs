@@ -1,7 +1,8 @@
 use base64::Engine;
 use futures_util::StreamExt;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 #[cfg(feature = "desktop")]
 use tauri::{AppHandle, Emitter};
 use tokio_tungstenite::connect_async_with_config;
@@ -9,6 +10,218 @@ use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 
 use crate::error::AppError;
 use crate::state::AppState;
+
+const OOM_RESTART_COOLDOWN_MS: u64 = 60_000;
+static LAST_OOM_RESTART_MS: AtomicU64 = AtomicU64::new(0);
+
+fn now_epoch_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64
+}
+
+pub(crate) fn is_oom_execution_error(data: &serde_json::Value) -> bool {
+    let exc_type = data
+        .get("exception_type")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    let exc_msg = data
+        .get("exception_message")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    let combined = format!("{exc_type}\n{exc_msg}").to_ascii_lowercase();
+    combined.contains("outofmemoryerror")
+        || combined.contains("cuda out of memory")
+        || combined.contains("hip out of memory")
+        || combined.contains("allocation on device")
+        || combined.contains("would exceed allowed memory")
+}
+
+pub(crate) fn try_claim_oom_restart_slot(
+    last_restart_ms: &AtomicU64,
+    now_ms: u64,
+    cooldown_ms: u64,
+) -> bool {
+    let mut current = last_restart_ms.load(Ordering::Relaxed);
+    loop {
+        if current != 0 && now_ms.saturating_sub(current) < cooldown_ms {
+            return false;
+        }
+        match last_restart_ms.compare_exchange_weak(
+            current,
+            now_ms.max(1),
+            Ordering::SeqCst,
+            Ordering::Relaxed,
+        ) {
+            Ok(_) => return true,
+            Err(actual) => current = actual,
+        }
+    }
+}
+
+async fn maybe_trigger_oom_restart(
+    state: &Arc<AppState>,
+    data: &serde_json::Value,
+    #[cfg(feature = "desktop")] app: Option<AppHandle>,
+    event_tx: tokio::sync::broadcast::Sender<crate::state::BroadcastEvent>,
+) {
+    if !is_oom_execution_error(data) {
+        return;
+    }
+    let (restart_on_oom, server_mode, port) = {
+        let config = state.config.read().await;
+        (
+            config.restart_on_oom,
+            config.server_mode.clone(),
+            config.server_port,
+        )
+    };
+    if !restart_on_oom || server_mode != crate::config::ServerMode::AutoLaunch {
+        return;
+    }
+    if !try_claim_oom_restart_slot(
+        &LAST_OOM_RESTART_MS,
+        now_epoch_ms(),
+        OOM_RESTART_COOLDOWN_MS,
+    ) {
+        log::warn!("ComfyUI OOM detected; skipping auto-restart during 60s cooldown");
+        return;
+    }
+
+    log::warn!("ComfyUI OOM detected; triggering managed auto-restart");
+    let payload = serde_json::json!({
+        "exception_type": data.get("exception_type").cloned().unwrap_or(serde_json::Value::Null),
+        "exception_message": data.get("exception_message").cloned().unwrap_or(serde_json::Value::Null),
+    });
+    #[cfg(feature = "desktop")]
+    if let Some(ref handle) = app {
+        let _ = handle.emit("comfyui:oom_restart", payload.clone());
+    }
+    state.broadcast("comfyui:oom_restart", payload);
+
+    spawn_oom_restart(
+        Arc::clone(state),
+        port,
+        #[cfg(feature = "desktop")]
+        app,
+        event_tx,
+    );
+}
+
+// Keep spawn in a sync helper so `maybe_trigger_oom_restart`'s Future does not recurse into WS connect futures (E0391).
+fn spawn_oom_restart(
+    restart_state: Arc<AppState>,
+    port: u16,
+    #[cfg(feature = "desktop")] app: Option<AppHandle>,
+    event_tx: tokio::sync::broadcast::Sender<crate::state::BroadcastEvent>,
+) {
+    tokio::spawn(async move {
+        use crate::comfyui::process::{self, StartResult};
+
+        if let Err(e) = process::stop_comfyui_process(&restart_state).await {
+            log::warn!("OOM auto-restart stop failed: {}", e);
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+
+        match process::start_comfyui_process(&restart_state).await {
+            Ok(StartResult::Spawned) | Ok(StartResult::AlreadyRunning) => {
+                let configured_worker_mode = {
+                    let cfg = restart_state.config.read().await;
+                    process::uses_configured_gpu_workers(&cfg)
+                };
+                if configured_worker_mode {
+                    process::wait_all_workers_ready(&restart_state, 120).await;
+                    for worker in restart_state.gpu_manager.workers_snapshot() {
+                        let status = *worker.status.read().await;
+                        if status != crate::comfyui::gpu_manager::WorkerStatus::Idle {
+                            continue;
+                        }
+                        #[cfg(feature = "desktop")]
+                        let res = if let Some(ref handle) = app {
+                            connect_websocket_for_worker_desktop(
+                                handle.clone(),
+                                &restart_state,
+                                &worker,
+                                event_tx.clone(),
+                            )
+                            .await
+                        } else {
+                            connect_websocket_for_worker(&restart_state, &worker, event_tx.clone())
+                                .await
+                        };
+                        #[cfg(not(feature = "desktop"))]
+                        let res =
+                            connect_websocket_for_worker(&restart_state, &worker, event_tx.clone())
+                                .await;
+                        if let Err(e) = res {
+                            log::error!("OOM restart worker {} WS failed: {}", worker.id, e);
+                        }
+                    }
+                    #[cfg(feature = "desktop")]
+                    if let Some(ref handle) = app {
+                        let _ = handle.emit("comfyui:server_ready", serde_json::json!(null));
+                    }
+                    restart_state.broadcast("comfyui:server_ready", serde_json::json!(null));
+                } else {
+                    match process::wait_for_ready(&restart_state, 120).await {
+                        Ok(()) => {
+                            #[cfg(feature = "desktop")]
+                            let res = if let Some(ref handle) = app {
+                                connect_websocket(
+                                    handle.clone(),
+                                    Arc::clone(&restart_state),
+                                    event_tx.clone(),
+                                )
+                                .await
+                            } else {
+                                connect_websocket_headless(&restart_state, event_tx.clone()).await
+                            };
+                            #[cfg(not(feature = "desktop"))]
+                            let res =
+                                connect_websocket_headless(&restart_state, event_tx.clone()).await;
+                            if let Err(e) = res {
+                                log::error!("OOM restart WebSocket failed: {}", e);
+                            }
+                            #[cfg(feature = "desktop")]
+                            if let Some(ref handle) = app {
+                                let _ =
+                                    handle.emit("comfyui:server_ready", serde_json::json!(null));
+                            }
+                            restart_state
+                                .broadcast("comfyui:server_ready", serde_json::json!(null));
+                        }
+                        Err(e) => {
+                            let err_str = e.to_string();
+                            log::error!(
+                                "ComfyUI failed to become ready after OOM restart: {}",
+                                err_str
+                            );
+                            let err_payload =
+                                crate::comfyui::nodes::server_error_payload(&err_str, port);
+                            #[cfg(feature = "desktop")]
+                            if let Some(ref handle) = app {
+                                let _ = handle.emit("comfyui:server_error", err_payload.clone());
+                            }
+                            restart_state.broadcast("comfyui:server_error", err_payload);
+                        }
+                    }
+                }
+            }
+            Ok(StartResult::Skipped) => {}
+            Err(e) => {
+                let err_str = e.to_string();
+                log::error!("OOM auto-restart failed to start ComfyUI: {}", err_str);
+                let err_payload = crate::comfyui::nodes::server_error_payload(&err_str, port);
+                #[cfg(feature = "desktop")]
+                if let Some(ref handle) = app {
+                    let _ = handle.emit("comfyui:server_error", err_payload.clone());
+                }
+                restart_state.broadcast("comfyui:server_error", err_payload);
+            }
+        }
+    });
+}
 
 /// WebSocket config for ComfyUI connections.
 ///
@@ -883,6 +1096,15 @@ pub async fn connect_websocket(
 
                             let event_name = format!("comfyui:{}", event_type);
                             emit(&event_name, data.clone());
+                            if event_type == "execution_error" {
+                                maybe_trigger_oom_restart(
+                                    &ws_state,
+                                    data,
+                                    Some(app.clone()),
+                                    tx.clone(),
+                                )
+                                .await;
+                            }
                         }
                     }
                     Ok(tokio_tungstenite::tungstenite::Message::Binary(data)) => {
@@ -1273,6 +1495,16 @@ pub async fn connect_websocket_headless(
 
                             let event_name = format!("comfyui:{}", event_type);
                             emit(&event_name, data.clone());
+                            if event_type == "execution_error" {
+                                maybe_trigger_oom_restart(
+                                    &ws_state,
+                                    data,
+                                    #[cfg(feature = "desktop")]
+                                    None,
+                                    tx.clone(),
+                                )
+                                .await;
+                            }
                         }
                     }
                     Ok(tokio_tungstenite::tungstenite::Message::Binary(data)) => {
@@ -1671,6 +1903,16 @@ async fn connect_websocket_for_worker_inner(
 
                             let event_name = format!("comfyui:{}", event_type);
                             emit(&event_name, data.clone());
+                            if event_type == "execution_error" && !worker_is_remote {
+                                maybe_trigger_oom_restart(
+                                    &ws_state,
+                                    data,
+                                    #[cfg(feature = "desktop")]
+                                    app.clone(),
+                                    tx.clone(),
+                                )
+                                .await;
+                            }
                         }
                     }
                     Ok(tokio_tungstenite::tungstenite::Message::Binary(data)) => {
@@ -1870,6 +2112,39 @@ mod tests {
         // A zero side is not a size; treat it as absent rather than record it.
         assert_eq!(png_dimensions(&png_header(0, 64)), None);
         assert_eq!(png_dimensions(&png_header(64, 0)), None);
+    }
+
+    #[test]
+    fn detects_oom_execution_errors_across_cuda_hip_and_types() {
+        assert!(super::is_oom_execution_error(&serde_json::json!({
+            "exception_type": "OutOfMemoryError",
+            "exception_message": "Allocation failed"
+        })));
+        assert!(super::is_oom_execution_error(&serde_json::json!({
+            "exception_type": "RuntimeError",
+            "exception_message": "CUDA out of memory. Tried to allocate 2.00 GiB"
+        })));
+        assert!(super::is_oom_execution_error(&serde_json::json!({
+            "exception_type": "RuntimeError",
+            "exception_message": "HIP out of memory while running KSampler"
+        })));
+        assert!(super::is_oom_execution_error(&serde_json::json!({
+            "exception_type": "Exception",
+            "exception_message": "Allocation on device 0 would exceed allowed memory"
+        })));
+        assert!(!super::is_oom_execution_error(&serde_json::json!({
+            "exception_type": "ValueError",
+            "exception_message": "Checkpoint not found"
+        })));
+    }
+
+    #[test]
+    fn oom_restart_cooldown_blocks_immediate_retries_and_allows_after_window() {
+        use std::sync::atomic::AtomicU64;
+        let last = AtomicU64::new(0);
+        assert!(super::try_claim_oom_restart_slot(&last, 100_000, 60_000));
+        assert!(!super::try_claim_oom_restart_slot(&last, 159_999, 60_000));
+        assert!(super::try_claim_oom_restart_slot(&last, 160_000, 60_000));
     }
 }
 

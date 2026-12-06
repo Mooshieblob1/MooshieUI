@@ -931,6 +931,12 @@ export interface AppConfig {
   manual_save_mode: boolean;
   /** Folders the desktop gallery shows in place, without copying. Desktop only. */
   linked_gallery_folders?: string[];
+  /** Live preview decoding method passed to ComfyUI `--preview-method` (default: "auto"). */
+  preview_method?: "auto" | "latent2rgb" | "taesd" | "none";
+  /** Amount of VRAM in GB to leave free via `--reserve-vram` (0 = disabled). */
+  reserve_vram_gb?: number;
+  /** Automatically restart managed ComfyUI when a CUDA/HIP OOM error occurs. */
+  restart_on_oom?: boolean;
 }
 
 export interface ThemeTone {

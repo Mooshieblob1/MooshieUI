@@ -1683,6 +1683,8 @@
   let originalComfyKitchenTriton = false;
   let originalExtraArgs = "";
   let originalModelPaths = "";
+  let originalPreviewMethod = "auto";
+  let originalReserveVramGb = 0;
 
   async function loadConfig() {
     config = await getConfig();
@@ -1709,6 +1711,9 @@
     // The frontend store owns manual save mode; keep the cached config in step
     // so the next autoSave() does not push a stale mirror back to Rust.
     config.manual_save_mode = generation.manualSaveMode;
+    config.preview_method ??= "auto";
+    config.reserve_vram_gb ??= 0;
+    config.restart_on_oom ??= false;
     snapshotRestartFields();
     try {
       applyTheme(config);
@@ -2015,6 +2020,8 @@
     originalComfyKitchenTriton = config.comfy_kitchen_triton;
     originalExtraArgs = config.extra_args.join(" ");
     originalModelPaths = config.extra_model_paths ?? "";
+    originalPreviewMethod = config.preview_method ?? "auto";
+    originalReserveVramGb = Number(config.reserve_vram_gb ?? 0);
   }
 
   function checkRestartNeeded() {
@@ -2027,7 +2034,9 @@
       config.attention_backend !== originalAttentionBackend ||
       config.comfy_kitchen_triton !== originalComfyKitchenTriton ||
       config.extra_args.join(" ") !== originalExtraArgs ||
-      (config.extra_model_paths ?? "") !== originalModelPaths;
+      (config.extra_model_paths ?? "") !== originalModelPaths ||
+      (config.preview_method ?? "auto") !== originalPreviewMethod ||
+      Number(config.reserve_vram_gb ?? 0) !== originalReserveVramGb;
   }
 
   /** Auto-save for sliders, dropdowns, checkboxes — fires immediately on change. */
@@ -3642,6 +3651,60 @@
             <label for="comfy-kitchen-triton" class="text-sm text-neutral-200 flex items-center gap-1.5">
               <span>{locale.t('settings.performance.comfy_kitchen_triton')}<span class="text-amber-400">*</span></span>
               <InfoTip text={locale.t('settings.performance.comfy_kitchen_triton_tip')} />
+            </label>
+          </div>
+
+          <div>
+            <label for="preview-method" class="flex items-center gap-1.5 text-xs text-neutral-400 mb-1">
+              <span>{locale.t('settings.performance.preview_method')}<span class="text-amber-400">*</span></span>
+              <InfoTip text={locale.t('settings.performance.preview_method_tip')} />
+            </label>
+            <select
+              id="preview-method"
+              bind:value={config.preview_method}
+              onchange={() => { autoSave(); }}
+              class="w-full bg-neutral-800 border border-neutral-700 rounded-lg px-3 py-2 text-sm text-neutral-100 focus:outline-none focus:border-indigo-500 transition-colors"
+            >
+              <option value="auto">{locale.t('settings.performance.preview_auto')}</option>
+              <option value="latent2rgb">{locale.t('settings.performance.preview_latent2rgb')}</option>
+              <option value="taesd">{locale.t('settings.performance.preview_taesd')}</option>
+              <option value="none">{locale.t('settings.performance.preview_none')}</option>
+            </select>
+          </div>
+
+          <div>
+            <label for="reserve-vram-gb" class="flex items-center gap-1.5 text-xs text-neutral-400 mb-1">
+              <span>{locale.t('settings.performance.reserve_vram')}<span class="text-amber-400">*</span></span>
+              <InfoTip text={locale.t('settings.performance.reserve_vram_tip')} />
+            </label>
+            <input
+              id="reserve-vram-gb"
+              type="number"
+              min="0"
+              max="64"
+              step="0.5"
+              bind:value={config.reserve_vram_gb}
+              onchange={() => {
+                if (!config) return;
+                const parsed = Number(config.reserve_vram_gb);
+                config.reserve_vram_gb = Number.isFinite(parsed) ? Math.min(64, Math.max(0, parsed)) : 0;
+                autoSave();
+              }}
+              class="w-full bg-neutral-800 border border-neutral-700 rounded-lg px-3 py-2 text-sm text-neutral-100 focus:outline-none focus:border-indigo-500 transition-colors"
+            />
+          </div>
+
+          <div class="flex items-center gap-3">
+            <input
+              type="checkbox"
+              id="restart-on-oom"
+              bind:checked={config.restart_on_oom}
+              onchange={() => { autoSave(); }}
+              class="w-4 h-4 accent-indigo-500 rounded"
+            />
+            <label for="restart-on-oom" class="text-sm text-neutral-200 flex items-center gap-1.5">
+              <span>{locale.t('settings.performance.restart_on_oom')}</span>
+              <InfoTip text={locale.t('settings.performance.restart_on_oom_tip')} />
             </label>
           </div>
 

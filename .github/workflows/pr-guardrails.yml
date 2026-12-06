@@ -323,6 +323,16 @@ jobs:
           npx esbuild scripts/tests/modelPicker.test.ts --bundle --platform=node --format=esm --outfile="$RUNNER_TEMP/modelPicker.test.mjs" --log-level=warning
           node --test "$RUNNER_TEMP/modelPicker.test.mjs"
 
+      - name: Misplaced model helper tests
+        run: |
+          npx esbuild scripts/tests/misplacedModel.test.ts --bundle --platform=node --format=esm --outfile="$RUNNER_TEMP/misplacedModel.test.mjs" --log-level=warning
+          node --test "$RUNNER_TEMP/misplacedModel.test.mjs"
+
+      - name: Generate blockers helper tests
+        run: |
+          npx esbuild scripts/tests/generateBlockers.test.ts --bundle --platform=node --format=esm --outfile="$RUNNER_TEMP/generateBlockers.test.mjs" --log-level=warning
+          node --test "$RUNNER_TEMP/generateBlockers.test.mjs"
+
       - name: Release artifact checks
         run: python3 -m unittest discover -s scripts -p test_release_artifacts.py
 

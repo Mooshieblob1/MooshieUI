@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { onDestroy } from "svelte";
   import { generation } from "../../stores/generation.svelte.js";
   import { progress } from "../../stores/progress.svelte.js";
   import { canvas } from "../../stores/canvas.svelte.js";
@@ -11,8 +12,12 @@
     downloadModel,
     checkPythonImport,
     reconnectGpuWorker,
+    startComfyui,
+    getCachedConfig,
+    getConfig,
   } from "../../utils/api.js";
   import { models } from "../../stores/models.svelte.js";
+  import { architectures } from "../../stores/architectures.svelte.js";
   import { gallery } from "../../stores/gallery.svelte.js";
   import { locale } from "../../stores/locale.svelte.js";
   import { shortcuts } from "../../stores/shortcuts.svelte.js";
@@ -52,6 +57,11 @@
   import { beginPausedEdit, uploadPausedEditImage } from "../../utils/pausedEdit.js";
   import { queue } from "../../stores/queue.svelte.js";
   import QueuePanel from "../ui/QueuePanel.svelte";
+  import { portal } from "../../utils/portal.js";
+  import {
+    evaluateGenerateBlockers,
+    type GenerateBlocker,
+  } from "../../utils/generateBlockers.js";
 
   interface Props {
     canvasEditorRef?: { getRasterComposite: () => HTMLCanvasElement | null; getMaskCanvas: () => HTMLCanvasElement | null };
@@ -83,6 +93,17 @@
   let repeatRunToken = 0;
   let repeatMenuOpen = $state(false);
   let queueButtonEl = $state<HTMLButtonElement | null>(null);
+  let generateButtonEl = $state<HTMLButtonElement | null>(null);
+  let blockerPopoverOpen = $state(false);
+  let dismissedTurboKey = $state<string | null>(null);
+  let downloadingBlockerKey = $state<string | null>(null);
+  let blockerActionError = $state<string | null>(null);
+  let autoStartPending = $state(false);
+  let autoStartTimer: ReturnType<typeof setTimeout> | null = null;
+  let canAutoStartLocal = $state(!models.remote);
+  let blockerAnchor = $state<{ left: number; right: number; top: number; bottom: number } | null>(null);
+  let blockerViewportWidth = $state(typeof window !== "undefined" ? window.innerWidth : 1280);
+  let blockerViewportHeight = $state(typeof window !== "undefined" ? window.innerHeight : 800);
   /** A continuous run gives up after this many failures in a row, even when
    *  set to keep going, so a dead connection or empty Anlas balance does not
    *  loop forever. */
@@ -222,10 +243,33 @@
     }
   }
 
-  async function handleGenerate() {
+  function clearAutoStartTimer() {
+    if (autoStartTimer !== null) {
+      clearTimeout(autoStartTimer);
+      autoStartTimer = null;
+    }
+  }
+
+  function cancelAutoStartComfyui() {
+    clearAutoStartTimer();
+    autoStartPending = false;
+  }
+
+  onDestroy(() => {
+    clearAutoStartTimer();
+  });
+
+  async function handleGenerate(fromKeyboard = false) {
     // Keyboard shortcuts reach this handler even when the button is disabled.
     if (enhanceRecipes.isApplyingAtGenerate) return;
-    if (generation.mode === "video" && !canGenerate) return;
+    if (blockerReport.blockers.length > 0) {
+      if (!repeatRunning) {
+        blockerActionError = null;
+        blockerPopoverOpen = fromKeyboard ? true : !blockerPopoverOpen;
+      }
+      return;
+    }
+    if (!canGenerate) return;
 
     const sequential = isSequentialGenerateRun();
     if (sequential && isSubmitting) return;
@@ -233,7 +277,10 @@
     if (sequential) isSubmitting = true;
     errorMsg = null;
 
-    if (generation.mode !== "video" && !generation.checkpoint) {
+    const hasSelectedModel = generation.useSplitModel
+      ? !!(generation.diffusionModel || generation.checkpoint)
+      : !!generation.checkpoint;
+    if (generation.mode !== "video" && !hasSelectedModel) {
       errorMsg = locale.t('generation.error_no_checkpoint');
       if (sequential) finishSubmitRun(runToken);
       return;
@@ -891,6 +938,224 @@
       (!generation.isComfyPartner || (comfyCredits.eligible && !!generation.positivePrompt.trim())),
   );
 
+  const blockerReport = $derived(
+    evaluateGenerateBlockers({
+      mode: generation.mode,
+      isNovelAi: generation.isNovelAi,
+      isComfyPartner: generation.isComfyPartner,
+      novelAiApiKeyConfigured: novelai.apiKeyConfigured,
+      connected: connection.connected,
+      useSplitModel: generation.useSplitModel,
+      checkpoint: generation.checkpoint,
+      diffusionModel: generation.diffusionModel ?? "",
+      modelFamily: generation.modelFamily,
+      clipModel: generation.clipModel ?? "",
+      vae: generation.vae ?? "",
+      splitVaeFromModelFile: generation.splitVaeFromModelFile,
+      architectureFiles: generation.architectureFiles,
+      inputImage: generation.inputImage,
+      editReferenceImages: generation.editReferenceImages,
+      isCanvasMode: canvas.isCanvasMode,
+      isPaused: generation.isPaused,
+      pausedEditArmed: generation.pausedEditArmed,
+      loras: generation.loras,
+      cfg: generation.cfg,
+      architectures: architectures.list,
+    }),
+  );
+
+  const hasBlockers = $derived(blockerReport.blockers.length > 0);
+  const buttonDisabled = $derived((!canGenerate && !hasBlockers) || enhanceRecipes.isApplyingAtGenerate);
+
+  const activeTurboWarning = $derived.by(() => {
+    const w = blockerReport.warnings[0] ?? null;
+    if (!w) return null;
+    const key = `${w.loraName}::${w.currentCfg}`;
+    return dismissedTurboKey === key ? null : w;
+  });
+
+  function syncBlockerPosition() {
+    if (typeof window !== "undefined") {
+      blockerViewportWidth = window.innerWidth;
+      blockerViewportHeight = window.innerHeight;
+    }
+    if (generateButtonEl) {
+      const r = generateButtonEl.getBoundingClientRect();
+      if (r.width > 0 || r.height > 0) {
+        blockerAnchor = { left: r.left, right: r.right, top: r.top, bottom: r.bottom };
+      }
+    }
+  }
+
+  const blockerPopoverStyle = $derived.by(() => {
+    const margin = 12;
+    const width = Math.min(340, Math.max(240, blockerViewportWidth - margin * 2));
+    if (!blockerAnchor) {
+      return `width: ${width}px; left: 16px; bottom: 72px;`;
+    }
+    const left = Math.max(margin, Math.min(blockerAnchor.left, blockerViewportWidth - width - margin));
+    const bottom = Math.max(
+      margin,
+      Math.min(blockerViewportHeight - blockerAnchor.top + 8, blockerViewportHeight - margin - 120),
+    );
+    return `width: ${width}px; left: ${Math.round(left)}px; bottom: ${Math.round(bottom)}px;`;
+  });
+
+  $effect(() => {
+    if (models.remote) {
+      canAutoStartLocal = false;
+      return;
+    }
+    const cached = getCachedConfig();
+    if (cached) {
+      canAutoStartLocal = cached.server_mode !== "remote";
+      return;
+    }
+    void getConfig()
+      .then((cfg) => {
+        canAutoStartLocal = cfg.server_mode !== "remote";
+      })
+      .catch(() => {});
+  });
+
+  $effect(() => {
+    if (!blockerPopoverOpen) return;
+    syncBlockerPosition();
+    const onUpdate = () => syncBlockerPosition();
+    window.addEventListener("resize", onUpdate);
+    window.addEventListener("scroll", onUpdate, true);
+    return () => {
+      window.removeEventListener("resize", onUpdate);
+      window.removeEventListener("scroll", onUpdate, true);
+    };
+  });
+
+  $effect(() => {
+    if (blockerReport.blockers.length === 0 && !autoStartPending && blockerPopoverOpen) {
+      blockerPopoverOpen = false;
+    }
+  });
+
+  $effect(() => {
+    if (!autoStartPending || !connection.connected) return;
+    cancelAutoStartComfyui();
+    blockerPopoverOpen = false;
+    queueMicrotask(() => {
+      if (blockerReport.blockers.length === 0) {
+        void handleGenerate();
+      }
+    });
+  });
+
+  function blockerKey(b: GenerateBlocker): string {
+    return b.slotKey ? `${b.id}:${b.slotKey}` : b.id;
+  }
+
+  function blockerMessage(b: GenerateBlocker): string {
+    switch (b.id) {
+      case "comfyui_disconnected":
+        return locale.t("generation.blocker.comfyui_disconnected");
+      case "no_model":
+        return locale.t("generation.blocker.no_model");
+      case "missing_strict_encoder":
+        return locale.t("generation.blocker.missing_strict_encoder", {
+          expected: b.expected ?? "",
+        });
+      case "missing_strict_vae":
+        return locale.t("generation.blocker.missing_strict_vae", {
+          expected: b.expected ?? "",
+        });
+      case "missing_required_slot":
+        return locale.t("generation.blocker.missing_required_slot", {
+          slot: b.slotLabel ?? b.slotKey ?? "",
+        });
+      case "missing_input_image":
+        return locale.t("generation.blocker.missing_input_image");
+      case "missing_novelai_key":
+        return locale.t("generation.blocker.missing_novelai_key");
+    }
+  }
+
+  async function handleStartComfyuiAndGenerate() {
+    if (autoStartPending) return;
+    blockerActionError = null;
+    autoStartPending = true;
+    clearAutoStartTimer();
+    autoStartTimer = setTimeout(() => {
+      autoStartTimer = null;
+      if (autoStartPending) {
+        autoStartPending = false;
+        blockerActionError = locale.t("generation.blocker.start_timeout");
+      }
+    }, 90_000);
+
+    try {
+      const res = await startComfyui();
+      if (res === "skipped") {
+        cancelAutoStartComfyui();
+        blockerActionError = locale.t("generation.blocker.start_remote_unsupported");
+        return;
+      }
+      if (connection.connected) {
+        cancelAutoStartComfyui();
+        blockerPopoverOpen = false;
+        if (blockerReport.blockers.length === 0) {
+          void handleGenerate();
+        }
+      }
+    } catch (e) {
+      cancelAutoStartComfyui();
+      blockerActionError = e instanceof Error ? e.message : String(e);
+    }
+  }
+
+  async function handleDownloadBlockerFile(b: GenerateBlocker) {
+    const file = b.download;
+    if (!file || downloadingBlockerKey) return;
+    const key = blockerKey(b);
+    downloadingBlockerKey = key;
+    blockerActionError = null;
+    try {
+      await downloadModel(
+        file.url,
+        file.category,
+        file.filename,
+        undefined,
+        file.sha256 ?? undefined,
+        generation.targetWorker ?? undefined,
+      );
+      await models.refresh(generation.targetWorker);
+      if (b.id === "missing_strict_encoder") {
+        generation.clipModel = file.filename;
+        if (b.clipType) generation.clipType = b.clipType;
+      } else if (b.id === "missing_strict_vae") {
+        generation.vae = file.filename;
+      } else if (b.id === "missing_required_slot" && b.slotKey) {
+        generation.architectureFiles = {
+          ...generation.architectureFiles,
+          [b.slotKey]: file.filename,
+        };
+      }
+      generation.saveSettings();
+      gallery.showToast(
+        locale.t("generation.blocker.downloaded", { filename: file.filename }),
+        "success",
+      );
+    } catch (e) {
+      blockerActionError = e instanceof Error ? e.message : String(e);
+    } finally {
+      if (downloadingBlockerKey === key) downloadingBlockerKey = null;
+    }
+  }
+
+  function applyTurboRecommendation() {
+    const w = activeTurboWarning;
+    if (!w) return;
+    generation.cfg = w.recommendedCfg;
+    generation.steps = w.recommendedSteps;
+    generation.saveSettings();
+  }
+
   /**
    * Anlas the pending request is expected to cost, or null outside NovelAI mode.
    *
@@ -983,11 +1248,15 @@
    * is up marks its overlay with it.
    */
   function handleKeydown(e: KeyboardEvent) {
+    if (blockerPopoverOpen && e.key === "Escape") {
+      blockerPopoverOpen = false;
+      return;
+    }
     if (!shortcuts.matches("generate.submit", e)) return;
     if (e.defaultPrevented) return;
     if (document.querySelector("[data-modal-open]")) return;
     e.preventDefault();
-    handleGenerate();
+    void handleGenerate(true);
   }
 </script>
 
@@ -1054,6 +1323,35 @@
         <option value="__comfy_cloud__">{locale.t("generation.video.comfy_cloud_gpu_option")}</option>
       {/if}
     </select>
+  </div>
+{/if}
+
+{#if activeTurboWarning}
+  <div class="mb-2 flex items-center gap-2 rounded-lg border border-amber-500/35 bg-amber-950/35 px-2.5 py-1.5 text-[11px] text-amber-200">
+    <span class="min-w-0 flex-1 truncate" title={activeTurboWarning.loraName}>
+      {locale.t("generation.turbo_lora.high_cfg", { cfg: String(activeTurboWarning.currentCfg) })}
+    </span>
+    <button
+      type="button"
+      onclick={applyTurboRecommendation}
+      class="shrink-0 rounded bg-amber-500/20 px-2 py-0.5 font-medium text-amber-100 transition-colors hover:bg-amber-500/35"
+    >
+      {locale.t("generation.turbo_lora.apply", {
+        cfg: String(activeTurboWarning.recommendedCfg),
+        steps: String(activeTurboWarning.recommendedSteps),
+      })}
+    </button>
+    <button
+      type="button"
+      onclick={() => {
+        dismissedTurboKey = `${activeTurboWarning.loraName}::${activeTurboWarning.currentCfg}`;
+      }}
+      class="shrink-0 rounded px-1 text-amber-300/70 transition-colors hover:bg-amber-500/20 hover:text-amber-100"
+      aria-label={locale.t("common.close")}
+      title={locale.t("common.close")}
+    >
+      ×
+    </button>
   </div>
 {/if}
 
@@ -1196,16 +1494,22 @@
   {/if}
 
   <button
-    onclick={handleGenerate}
-    disabled={!canGenerate || enhanceRecipes.isApplyingAtGenerate}
-    title={generateButtonTitle}
+    bind:this={generateButtonEl}
+    onclick={() => { void handleGenerate(false); }}
+    disabled={buttonDisabled}
+    title={hasBlockers ? locale.t('generation.blocker.button_tip') : generateButtonTitle}
+    aria-expanded={hasBlockers ? blockerPopoverOpen : undefined}
     class="min-w-0 flex-1 rounded-xl transition-colors {compact ? 'py-3 px-2 truncate font-semibold text-sm' : 'h-11 px-3 font-bold text-[15px]'}
-      {canGenerate && !enhanceRecipes.isApplyingAtGenerate
+      {!buttonDisabled && !hasBlockers
         ? 'bg-indigo-600 hover:bg-indigo-500 text-white shadow-lg shadow-indigo-600/20'
-        : 'bg-neutral-800 text-neutral-500 cursor-not-allowed'}"
+        : hasBlockers && !enhanceRecipes.isApplyingAtGenerate
+          ? 'bg-neutral-800 hover:bg-neutral-700/80 border border-amber-500/40 text-amber-200 cursor-pointer'
+          : 'bg-neutral-800 text-neutral-500 cursor-not-allowed'}"
   >
     {#if enhanceRecipes.isApplyingAtGenerate}
       {locale.t('prompt_assistant.recipe_applying')}
+    {:else if autoStartPending}
+      {locale.t('generation.blocker.starting_comfyui')}
     {:else if repeatRunning}
       {locale.t('generation.repeat.running', {
         current: String(Math.min(repeatDone + 1, repeatTotal || Infinity)),
@@ -1221,6 +1525,11 @@
       {locale.t('generation.generate_ordered', { count: orderedWildcardRunCount })}
     {:else}
       {locale.t('generation.generate')}
+    {/if}
+    {#if hasBlockers && !autoStartPending}
+      <span class="ml-1.5 inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-amber-500/25 px-1 align-middle text-[10px] font-bold text-amber-200">
+        {blockerReport.blockers.length}
+      </span>
     {/if}
     {#if anlasEstimate !== null}
       <span class="ml-2 rounded-md bg-black/15 px-1.5 py-0.5 align-middle text-[11px] font-semibold" title={locale.t('generation.novelai.cost_tip')}>
@@ -1288,6 +1597,84 @@
 </div>
 
 <QueuePanel anchorEl={queueButtonEl} />
+
+{#if blockerPopoverOpen}
+  <!-- svelte-ignore a11y_no_static_element_interactions -->
+  <div
+    use:portal
+    class="fixed inset-0 z-50"
+    onmousedown={(e) => { if (e.target === e.currentTarget) blockerPopoverOpen = false; }}
+  >
+    <div
+      style={blockerPopoverStyle}
+      role="dialog"
+      aria-label={locale.t('generation.blocker.title')}
+      class="fixed rounded-xl border border-neutral-700 bg-neutral-900 p-3 shadow-2xl text-xs text-neutral-200 space-y-2"
+    >
+      <div class="flex items-center justify-between gap-2 border-b border-neutral-800 pb-1.5">
+        <span class="font-semibold text-amber-300">{locale.t('generation.blocker.title')}</span>
+        <button
+          type="button"
+          onclick={() => { blockerPopoverOpen = false; }}
+          class="rounded px-1 text-neutral-400 hover:bg-neutral-800 hover:text-neutral-100"
+          aria-label={locale.t('common.close')}
+        >
+          ×
+        </button>
+      </div>
+
+      <ul class="space-y-2">
+        {#each blockerReport.blockers as b (blockerKey(b))}
+          <li class="rounded-lg border border-neutral-800 bg-neutral-950/60 p-2 space-y-1.5">
+            <div class="text-neutral-200">{blockerMessage(b)}</div>
+            {#if b.id === "comfyui_disconnected" && canAutoStartLocal}
+              <div class="flex items-center gap-2">
+                {#if autoStartPending}
+                  <span class="text-[11px] text-amber-300 flex items-center gap-1.5">
+                    <span class="inline-block h-3 w-3 animate-spin rounded-full border border-amber-300 border-t-transparent"></span>
+                    {locale.t('generation.blocker.starting_comfyui')}
+                  </span>
+                  <button
+                    type="button"
+                    onclick={cancelAutoStartComfyui}
+                    class="ml-auto rounded bg-neutral-800 px-2 py-1 text-[11px] text-neutral-200 hover:bg-neutral-700"
+                  >
+                    {locale.t('common.cancel')}
+                  </button>
+                {:else}
+                  <button
+                    type="button"
+                    onclick={() => { void handleStartComfyuiAndGenerate(); }}
+                    class="rounded bg-indigo-600 px-2.5 py-1 text-[11px] font-medium text-white transition-colors hover:bg-indigo-500"
+                  >
+                    {locale.t('generation.blocker.start_and_generate')}
+                  </button>
+                {/if}
+              </div>
+            {:else if b.download && !models.remote}
+              <button
+                type="button"
+                disabled={downloadingBlockerKey !== null}
+                onclick={() => { void handleDownloadBlockerFile(b); }}
+                class="rounded bg-indigo-600 px-2.5 py-1 text-[11px] font-medium text-white transition-colors hover:bg-indigo-500 disabled:opacity-50"
+              >
+                {downloadingBlockerKey === blockerKey(b)
+                  ? locale.t('generation.blocker.downloading')
+                  : locale.t('generation.blocker.download')}
+              </button>
+            {/if}
+          </li>
+        {/each}
+      </ul>
+
+      {#if blockerActionError}
+        <div class="rounded border border-red-500/30 bg-red-950/30 px-2 py-1 text-[11px] text-red-300">
+          {blockerActionError}
+        </div>
+      {/if}
+    </div>
+  </div>
+{/if}
 
 {#if generation.isPaused && !generation.isNovelAi && !generation.isComfyPartner}
   <div class="mt-2 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-[11px] text-amber-200">

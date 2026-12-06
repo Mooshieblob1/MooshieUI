@@ -3851,6 +3851,11 @@
         model3d.handleEvent("execution_success", event.payload);
         // Image success is handled via executing node=null.
       }),
+      ipcListen("comfyui:oom_restart", () => {
+        gallery.showToast(locale.t("settings.performance.oom_restarting_toast"), "warning", {
+          durationMs: 6000,
+        });
+      }),
     ]);
 
     // Stuck-generation reconciliation: periodically check if our pending prompts
