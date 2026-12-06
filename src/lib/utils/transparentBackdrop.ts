@@ -9,11 +9,16 @@ export const CHECKERBOARD_CLASS =
 
 const TRANSPARENT_PHRASE = "rgba, 4-channel, transparent background";
 
+/** True when a model family is a Ming-Image Layer variant (0.1 or 0.2). */
+export function isMingLayerFamily(family: string | null | undefined): boolean {
+  return family === "mingimagelayer" || family === "mingimagelayer02";
+}
+
 /** True when image metadata indicates a Ming-Image Layer output. */
 export function isMingLayerImage(image: OutputImage | null | undefined): boolean {
   if (!image?.metadata) return false;
   return (
-    image.metadata.mooshie_model_architecture === "mingimagelayer" ||
+    isMingLayerFamily(image.metadata.mooshie_model_architecture) ||
     Boolean(image.metadata.mooshie_layer_count)
   );
 }

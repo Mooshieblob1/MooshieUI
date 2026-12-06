@@ -36,6 +36,7 @@ use crate::templates::WorkflowResult;
 mod cascade;
 pub mod flux1;
 mod flux2_klein;
+mod hidream_o1;
 mod kolors;
 mod ming_image;
 mod minimax_h3_image;
@@ -49,8 +50,11 @@ pub mod sensenova;
 pub static ALL: &[&ArchitectureSpec] = &[
     &qwen_image_21::SPEC,
     &sensenova::SPEC,
+    &hidream_o1::SPEC,
     &minimax_h3_image::SPEC,
     &moss_image::SPEC,
+    &ming_image::LAYER_SPEC_02,
+    &ming_image::SPEC_02,
     &ming_image::SPEC,
     &ming_image::LAYER_SPEC,
     // PixArt Alpha before Sigma: its filename markers are the narrower ones.
@@ -392,7 +396,11 @@ pub fn family_from_tensor_architecture(architecture: &str) -> Option<&'static st
 /// Structural class of a registered family (its tensor architecture, else its
 /// architecture id). Families of one architecture share a class.
 pub fn architecture_class(family: &str) -> Option<&'static str> {
-    find(family).map(|(arch, _)| arch.tensor_architecture.unwrap_or(arch.id))
+    find(family).map(|(arch, _)| match arch.id {
+        "ming_image_02" => "ming_image",
+        "ming_image_layer_02" => "ming_image_layer",
+        _ => arch.tensor_architecture.unwrap_or(arch.id),
+    })
 }
 
 /// `Some(split_only)` for a registered family.

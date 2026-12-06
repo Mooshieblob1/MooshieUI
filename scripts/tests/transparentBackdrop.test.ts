@@ -37,6 +37,10 @@ test("isTransparentImage detects NAI, Ming-Image, and Ming-Image Layer outputs",
     isTransparentImage(img("a.png", { mooshie_model_architecture: "mingimagelayer" })),
     true,
   );
+  assert.equal(
+    isTransparentImage(img("a.png", { mooshie_model_architecture: "mingimagelayer02" })),
+    true,
+  );
 });
 
 test("mingLayerBadgeInfo resolves index and total from metadata or sibling order", () => {
