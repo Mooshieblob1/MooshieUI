@@ -93,7 +93,14 @@ jobs:
             patchelf \
             libssl-dev \
             libgtk-3-dev \
-            libsoup-3.0-dev
+            libsoup-3.0-dev \
+            gstreamer1.0-plugins-base \
+            gstreamer1.0-plugins-good \
+            gstreamer1.0-plugins-bad \
+            gstreamer1.0-libav \
+            gstreamer1.0-alsa \
+            gstreamer1.0-gl \
+            gstreamer1.0-tools
 
       - name: Setup Node.js
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
@@ -153,6 +160,35 @@ jobs:
       - name: Build Tauri app (Linux, AppImage)
         if: runner.os == 'Linux'
         run: npx tauri build --target ${{ matrix.target }} --bundles appimage --config .github/tauri-no-updater-artifacts.json
+
+      - name: Verify AppImage GStreamer bundle
+        if: runner.os == 'Linux'
+        run: |
+          appdir="src-tauri/target/${{ matrix.target }}/release/bundle/appimage/MooshieUI.AppDir"
+          for required in \
+            "$appdir/apprun-hooks/linuxdeploy-plugin-gstreamer.sh" \
+            "$appdir/usr/lib/gstreamer1.0/gstreamer-1.0/gst-plugin-scanner" \
+            "$appdir/usr/lib/gstreamer-1.0/libgstautodetect.so" \
+            "$appdir/usr/lib/gstreamer-1.0/libgstpulseaudio.so" \
+            "$appdir/usr/lib/gstreamer-1.0/libgstlibav.so" \
+            "$appdir/usr/lib/gstreamer-1.0/libgstvideoparsersbad.so"; do
+            if [ ! -e "$required" ]; then
+              echo "::error::Missing bundled AppImage GStreamer asset: $required"
+              exit 1
+            fi
+          done
+          reg="$RUNNER_TEMP/gst-verify-registry.bin"
+          rm -f "$reg"
+          for elem in autoaudiosink pulsesink qtdemux h264parse avdec_h264 avdec_aac; do
+            LD_LIBRARY_PATH="$appdir/usr/lib" \
+            GST_PLUGIN_SYSTEM_PATH_1_0="$appdir/usr/lib/gstreamer-1.0" \
+            GST_PLUGIN_PATH_1_0="$appdir/usr/lib/gstreamer-1.0" \
+            GST_PLUGIN_SCANNER_1_0="$appdir/usr/lib/gstreamer1.0/gstreamer-1.0/gst-plugin-scanner" \
+            GST_REGISTRY_REUSE_PLUGIN_SCANNER=no \
+            GST_REGISTRY_1_0="$reg" \
+              gst-inspect-1.0 "$elem" >/dev/null
+          done
+          rm -f "$reg"
 
       - name: Build Tauri app (Linux, deb)
         if: runner.os == 'Linux'

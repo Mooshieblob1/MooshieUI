@@ -93,6 +93,22 @@ pub(crate) fn tokio_command_no_window(
     cmd
 }
 
+#[cfg(any(target_os = "linux", test))]
+const APPIMAGE_STRIP_ENV_VARS: &[&str] = &[
+    "LD_LIBRARY_PATH",
+    "LD_PRELOAD",
+    "PYTHONHOME",
+    "PYTHONPATH",
+    "PYTHONDONTWRITEBYTECODE",
+    "GDK_BACKEND",
+    "GST_PLUGIN_SYSTEM_PATH_1_0",
+    "GST_PLUGIN_PATH_1_0",
+    "GST_PLUGIN_SCANNER_1_0",
+    "GST_PTP_HELPER_1_0",
+    "GST_REGISTRY_REUSE_PLUGIN_SCANNER",
+    "GST_REGISTRY_1_0",
+];
+
 /// Remove AppImage-bundled library/env leakage from a child process's
 /// environment. See [`tokio_command_no_window`] for why this matters.
 #[cfg(target_os = "linux")]
@@ -100,12 +116,9 @@ pub(crate) fn strip_appimage_env(cmd: &mut tokio::process::Command) {
     let Some(filtered_path) = appimage_env_overrides() else {
         return;
     };
-    cmd.env_remove("LD_LIBRARY_PATH");
-    cmd.env_remove("LD_PRELOAD");
-    cmd.env_remove("PYTHONHOME");
-    cmd.env_remove("PYTHONPATH");
-    cmd.env_remove("PYTHONDONTWRITEBYTECODE");
-    cmd.env_remove("GDK_BACKEND");
+    for var in APPIMAGE_STRIP_ENV_VARS {
+        cmd.env_remove(var);
+    }
     cmd.env("PATH", filtered_path);
 }
 
@@ -116,12 +129,9 @@ fn strip_appimage_env_std(cmd: &mut std::process::Command) {
     let Some(filtered_path) = appimage_env_overrides() else {
         return;
     };
-    cmd.env_remove("LD_LIBRARY_PATH");
-    cmd.env_remove("LD_PRELOAD");
-    cmd.env_remove("PYTHONHOME");
-    cmd.env_remove("PYTHONPATH");
-    cmd.env_remove("PYTHONDONTWRITEBYTECODE");
-    cmd.env_remove("GDK_BACKEND");
+    for var in APPIMAGE_STRIP_ENV_VARS {
+        cmd.env_remove(var);
+    }
     cmd.env("PATH", filtered_path);
 }
 
@@ -2820,6 +2830,29 @@ mod tests {
         assert_eq!(find("MIOPEN_CUSTOM_CACHE_DIR"), Some(base.join("miopen")));
         assert_eq!(find("SYCL_CACHE_DIR"), Some(base.join("sycl")));
         assert_eq!(find("NEO_CACHE_DIR"), Some(base.join("neo")));
+    }
+
+    #[test]
+    fn appimage_strip_vars_include_gstreamer_overrides() {
+        for expected in [
+            "LD_LIBRARY_PATH",
+            "LD_PRELOAD",
+            "PYTHONHOME",
+            "PYTHONPATH",
+            "PYTHONDONTWRITEBYTECODE",
+            "GDK_BACKEND",
+            "GST_PLUGIN_SYSTEM_PATH_1_0",
+            "GST_PLUGIN_PATH_1_0",
+            "GST_PLUGIN_SCANNER_1_0",
+            "GST_PTP_HELPER_1_0",
+            "GST_REGISTRY_REUSE_PLUGIN_SCANNER",
+            "GST_REGISTRY_1_0",
+        ] {
+            assert!(
+                super::APPIMAGE_STRIP_ENV_VARS.contains(&expected),
+                "missing {expected} from APPIMAGE_STRIP_ENV_VARS"
+            );
+        }
     }
 }
 

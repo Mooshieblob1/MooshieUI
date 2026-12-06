@@ -43,8 +43,17 @@
       "allowDowngrades": true
     },
     "linux": {
+      "appimage": {
+        "bundleMediaFramework": true
+      },
       "deb": {
-        "recommends": ["git"],
+        "recommends": [
+          "git",
+          "gstreamer1.0-plugins-good",
+          "gstreamer1.0-plugins-bad",
+          "gstreamer1.0-libav",
+          "gstreamer1.0-alsa"
+        ],
         "provides": ["mooshieui"]
       },
       "rpm": {
