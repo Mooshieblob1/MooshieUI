@@ -1,3 +1,16 @@
+## What's New in v2.4.24
+
+### NovelAI Parity & Clean Imports
+- **Variety+ model parity**: gated **Variety+** (`skip_cfg_above_sigma`) off on V5 models (and hid the **Variety+** and **Disable Variety+ on crops** controls while a V5 model is selected), aligned V4.5 (`58.0`) and V4 (`19.0`) sigma scaling to NovelAI's `832x1216` reference area, and imported explicit `"skip_cfg_above_sigma": null` metadata as disabled instead of leaving Variety+ active.
+- **V4.5 quality tags**: aligned V4.5 Full (`very aesthetic, masterpiece, no text`) and V4.5 Curated (`very aesthetic, masterpiece, no text, -0.8::feet::, rating:general`) **Quality tags** with `novelai.net` by removing the stale `location` prefix.
+- **Lossless Clean Imports**: replaced global comma-splitting on NovelAI PNG imports with structure-preserving **Clean Imports** that keep line breaks, `Text:` blocks, and your own quality tags intact, skip stripping when `tag_hint_qt` is `0`, strip active **Undesired content preset** prefixes (and the automatic `nsfw` guard), and sync **Quality tags** and **Undesired content preset** toggles cleanly.
+
+### Prompt Assistant & UI Fixes
+- **Baked-in reasoning tiers & companion Enhance**: honored reasoning tiers baked into model IDs/names (such as Gemini Neon Low or `o3-mini-high`) instead of overriding them in Antigravity ACP, hid the redundant **Reasoning effort** dropdown for those models, skipped uncached companion skill round-trips on Enhance, added ACP model fallback and structural timing diagnostics, and fixed Markdown V5 section/heading labels (`**BASE:**`, `### BASE`, `**Text:**`) and `<thought>` block stripping.
+- **Your Queue popup & artist pills**: restored the **Your Queue** panel popup as a portaled overlay anchored cleanly above the button so sidebars never clip it, and loaded the artist index on idle when a prompt is non-empty so artist heart pills appear even with the bottom drawer collapsed.
+
+---
+
 ## What's New in v2.4.23
 
 ### Model Picker & Comfy Credits UI
