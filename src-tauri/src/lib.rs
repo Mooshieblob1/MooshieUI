@@ -67,6 +67,49 @@ use std::sync::Arc;
 use config::load_persisted_config;
 use state::AppState;
 
+#[cfg(any(all(feature = "desktop", target_os = "linux"), test))]
+fn appimage_gstreamer_registry_path(
+    xdg_cache_home: Option<&str>,
+    home: Option<&str>,
+) -> Option<std::path::PathBuf> {
+    let base = xdg_cache_home
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(std::path::PathBuf::from)
+        .or_else(|| {
+            home.map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(|h| std::path::PathBuf::from(h).join(".cache"))
+        })?;
+    Some(
+        base.join("mooshieui")
+            .join("gstreamer-1.0")
+            .join("registry.bin"),
+    )
+}
+
+/// Isolate GStreamer's plugin registry cache when running inside an AppImage.
+///
+/// An AppImage built on Ubuntu 22.04 ships GStreamer 1.20 plugins, while newer
+/// host distros (Arch, Fedora, Ubuntu 24.04+) have GStreamer 1.24-1.28. Sharing
+/// `~/.cache/gstreamer-1.0/registry.x86_64.bin` makes the AppImage read stale host
+/// plugin metadata or overwrite the host's registry cache.
+#[cfg(all(feature = "desktop", target_os = "linux"))]
+fn isolate_appimage_gstreamer_registry() {
+    if std::env::var_os("APPIMAGE").is_none() || std::env::var_os("GST_REGISTRY_1_0").is_some() {
+        return;
+    }
+    let xdg = std::env::var("XDG_CACHE_HOME").ok();
+    let home = std::env::var("HOME").ok();
+    let Some(path) = appimage_gstreamer_registry_path(xdg.as_deref(), home.as_deref()) else {
+        return;
+    };
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    std::env::set_var("GST_REGISTRY_1_0", &path);
+}
+
 /// Fix Wayland rendering in AppImage builds.
 ///
 /// The linuxdeploy GTK plugin sets `GDK_BACKEND=x11` and bundles its own
@@ -267,6 +310,7 @@ pub fn run() {
         if std::env::var("WEBKIT_DISABLE_DMABUF_RENDERER").is_err() {
             std::env::set_var("WEBKIT_DISABLE_DMABUF_RENDERER", "1");
         }
+        isolate_appimage_gstreamer_registry();
         fix_wayland_appimage_env();
     }
 
@@ -1001,4 +1045,34 @@ pub fn run() {
             tauri::async_runtime::block_on(state.prompt_assistant.server.unload());
         }
     });
+}
+
+#[cfg(test)]
+mod appimage_tests {
+    use super::appimage_gstreamer_registry_path;
+    use std::path::PathBuf;
+
+    #[test]
+    fn appimage_gstreamer_registry_path_prefers_xdg_cache_then_home() {
+        assert_eq!(
+            appimage_gstreamer_registry_path(Some("/tmp/xdg-cache"), Some("/home/alice")),
+            Some(PathBuf::from(
+                "/tmp/xdg-cache/mooshieui/gstreamer-1.0/registry.bin"
+            ))
+        );
+        assert_eq!(
+            appimage_gstreamer_registry_path(Some("   "), Some("/home/alice")),
+            Some(PathBuf::from(
+                "/home/alice/.cache/mooshieui/gstreamer-1.0/registry.bin"
+            ))
+        );
+        assert_eq!(
+            appimage_gstreamer_registry_path(None, Some("/home/alice")),
+            Some(PathBuf::from(
+                "/home/alice/.cache/mooshieui/gstreamer-1.0/registry.bin"
+            ))
+        );
+        assert_eq!(appimage_gstreamer_registry_path(None, None), None);
+        assert_eq!(appimage_gstreamer_registry_path(Some(""), Some("")), None);
+    }
 }

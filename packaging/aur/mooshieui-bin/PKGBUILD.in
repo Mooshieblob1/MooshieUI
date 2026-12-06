@@ -13,6 +13,12 @@ url="https://github.com/Mooshieblob1/MooshieUI"
 license=('AGPL-3.0-or-later')
 # git: first-run setup clones and updates ComfyUI with the system git.
 depends=('webkit2gtk-4.1' 'gtk3' 'git' 'hicolor-icon-theme')
+optdepends=(
+  'gst-plugins-good: in-app audio and video playback'
+  'gst-plugins-bad: H.264/H.265 video playback in gallery'
+  'gst-libav: FFmpeg codec support for in-app media playback'
+  'gst-plugin-pipewire: PipeWire audio output'
+)
 provides=('mooshieui' 'mooshie-ui')
 conflicts=('mooshieui' 'mooshie-ui')
 options=('!strip' '!debug')
