@@ -302,17 +302,12 @@ export function classifyGenerationError(input: ErrorInput): ClassifiedGeneration
     }
   }
 
-  // 9a. INT8/ConvRot loader error: the stock UNETLoader cannot load a
-  // pre-quantized INT8 file. The symptom is "Unknown quantization format for
-  // layer ..." raised by the OTUNetLoaderW8A8 code path *or* by the stock
-  // loader when it encounters the INT8 weight format without the right handler.
-  // The fix is to enable the INT8-Fast toggle, not to update ComfyUI.
-  if (
-    haystack.includes("unknown quantization format for layer") ||
-    (haystack.includes("otunetloaderw8a8") && haystack.includes("quantiz")) ||
-    (haystack.includes("int8") && haystack.includes("quantization format") && haystack.includes("layer"))
-  ) {
-    return { messageKey: "generation.error.int8_fast_required", durationMs: ACTIONABLE_MS };
+  // 9a. Legacy pre-native INT8/ConvRot file missing the native "format" field
+  // in its .comfy_quant layers (raised when an un-upgraded ComfyUI-INT8-Fast
+  // file reaches ComfyUI without mooshie-nodes' int8_compat shim, e.g. on an
+  // external server whose custom nodes need updating).
+  if (haystack.includes("unknown quantization format for layer")) {
+    return { messageKey: "generation.error.legacy_int8_quant", durationMs: ACTIONABLE_MS };
   }
 
   // 9. The checkpoint is quantized in a format the pinned ComfyUI predates

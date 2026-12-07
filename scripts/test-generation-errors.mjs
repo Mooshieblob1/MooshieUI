@@ -18,7 +18,7 @@ function promptError(details, message = "Value not in list", type = "value_not_i
     error: { type: "prompt_outputs_failed_validation", message: "Prompt outputs failed validation" },
     node_errors: {
       "1": {
-        class_type: "OTUNetLoaderW8A8",
+        class_type: "UNETLoader",
         errors: [{ type, message, details }],
       },
     },
@@ -34,7 +34,7 @@ for (const details of [
   const plain = `Value not in list: ${details}`;
   for (const [input, expectedMessage] of [
     [plain, plain],
-    [{ exception_message: plain, node_type: "OTUNetLoaderW8A8" }, plain],
+    [{ exception_message: plain, node_type: "UNETLoader" }, plain],
     [promptError(details), details],
     [{ error: promptError(details) }, details],
   ]) {
@@ -85,7 +85,7 @@ assert.deepEqual(classifyGenerationError('API error (400): {"error":{"type":"pro
 checked++;
 
 for (const [input, messageKey] of [
-  ["Unknown quantization format for layer double_blocks.0.img_attn.qkv", "generation.error.int8_fast_required"],
+  ["Unknown quantization format for layer double_blocks.0.img_attn.qkv", "generation.error.legacy_int8_quant"],
   ["CUDA out of memory", "generation.error.out_of_memory"],
   ["RFInversion is not installed", "generation.style_transfer.execution_failed"],
   ["An unrelated error", "generation.toast.failed"],

@@ -35,7 +35,6 @@ function makeArch(id: string, family: string, splitOnly: boolean): ArchitectureS
     model_slots: [],
     core_nodes: [],
     min_comfyui: null,
-    int8_fast_model_type: null,
     modes: [],
     negative_prompt: true,
     resolution_multiple: 8,

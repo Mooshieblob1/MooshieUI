@@ -1872,6 +1872,9 @@ NODE_CLASS_MAPPINGS.update(ANIMA_ART_STYLE_NODES)
 from .gguf_compat import install as install_gguf_compat
 install_gguf_compat()
 
+from .int8_compat import install as install_int8_compat
+install_int8_compat()
+
 NODE_DISPLAY_NAME_MAPPINGS = {
     "MooshieH3LivePreview": "Mooshie H3 Live Preview (taeh3)",
     "MooshieYuE2Plan": "Mooshie YuE2 Score and Status",

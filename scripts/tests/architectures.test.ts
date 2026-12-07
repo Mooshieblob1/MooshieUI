@@ -51,7 +51,6 @@ const fixture: ArchitectureSpec = {
   ],
   core_nodes: [],
   min_comfyui: null,
-  int8_fast_model_type: null,
   modes: [
     { mode: "txt2img", max_references: 0, required_files: [], sampling: null },
     {

@@ -164,7 +164,6 @@ pub static SPEC: ArchitectureSpec = ArchitectureSpec {
     custom_nodes: &[],
     core_nodes: &["EmptyHiDreamO1LatentImage", "HiDreamO1ReferenceImages"],
     min_comfyui: Some("0.45.0"),
-    int8_fast_model_type: None,
     modes: &[
         ModeSpec {
             mode: "txt2img",

@@ -106,7 +106,6 @@ pub static SPEC: ArchitectureSpec = ArchitectureSpec {
     custom_nodes: &[],
     core_nodes: &[],
     min_comfyui: None,
-    int8_fast_model_type: None,
     modes: MODES,
     negative_prompt: true,
     // Patch size 2 on an 8x VAE.
@@ -175,7 +174,6 @@ pub static ALPHA_SPEC: ArchitectureSpec = ArchitectureSpec {
     custom_nodes: &[],
     core_nodes: &[],
     min_comfyui: None,
-    int8_fast_model_type: None,
     modes: MODES,
     negative_prompt: true,
     resolution_multiple: 16,

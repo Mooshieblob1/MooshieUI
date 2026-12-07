@@ -106,7 +106,6 @@ pub static SPEC: ArchitectureSpec = ArchitectureSpec {
         "ComfySwitchNode",
     ],
     min_comfyui: Some("0.46.0"),
-    int8_fast_model_type: None,
     modes: &[
         ModeSpec {
             mode: "txt2img",

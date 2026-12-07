@@ -689,11 +689,6 @@ export interface GenerationParams {
   comfy_partner_quality?: string;
   comfy_partner_resolution?: string;
   comfy_partner_aspect_ratio?: string;
-  /** INT8-Fast (ConvRot) loader: uses OTUNetLoaderW8A8 (ComfyUI-INT8-Fast) for
-   *  pre-quantized INT8/ConvRot diffusion models. NVIDIA only. */
-  int8_fast_enabled?: boolean;
-  /** Enable ConvRot within the INT8-Fast loader (default true). */
-  int8_fast_convrot?: boolean;
   /** Present only for NovelAI generations; its presence is not the backend
    *  switch, `checkpoint` naming a NovelAI model is. */
   novelai?: NovelAiParams | null;

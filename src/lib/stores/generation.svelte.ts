@@ -913,11 +913,6 @@ class GenerationStore {
    * Range: 0-10, sweet spot 2-4. Default matches ComfyUI's FluxGuidance node.
    */
   fluxGuidance = $state(3.5);
-  /** INT8-Fast (ComfyUI-INT8-Fast) loader: uses OTUNetLoaderW8A8 instead of
-   *  UNETLoader for pre-quantized INT8/ConvRot diffusion models. NVIDIA only. */
-  int8FastEnabled = $state(false);
-  /** Enable ConvRot within the INT8-Fast loader (default true). */
-  int8FastConvrot = $state(true);
   /** Krea 2: prefer an installed abliterated (uncensored) Qwen3-VL-4B text
    *  encoder over the stock one. See utils/krea2Encoder.ts. */
   krea2UncensoredEncoder = $state(false);
@@ -3530,8 +3525,6 @@ class GenerationStore {
     if (saved.apgNormThreshold !== undefined) this.apgNormThreshold = saved.apgNormThreshold;
     if (saved.apgMomentum !== undefined) this.apgMomentum = saved.apgMomentum;
     if (saved.fluxGuidance !== undefined) this.fluxGuidance = saved.fluxGuidance;
-    if (saved.int8FastEnabled !== undefined) this.int8FastEnabled = saved.int8FastEnabled;
-    if (saved.int8FastConvrot !== undefined) this.int8FastConvrot = saved.int8FastConvrot;
     if (saved.krea2UncensoredEncoder !== undefined) this.krea2UncensoredEncoder = saved.krea2UncensoredEncoder;
     if (saved.useSplitModel !== undefined) this.useSplitModel = saved.useSplitModel;
     if (saved.diffusionModel !== undefined) this.diffusionModel = saved.diffusionModel;
@@ -3921,8 +3914,6 @@ class GenerationStore {
         apgNormThreshold: this.apgNormThreshold,
         apgMomentum: this.apgMomentum,
         fluxGuidance: this.fluxGuidance,
-        int8FastEnabled: this.int8FastEnabled,
-        int8FastConvrot: this.int8FastConvrot,
         krea2UncensoredEncoder: this.krea2UncensoredEncoder,
         useSplitModel: this.useSplitModel,
         diffusionModel: this.diffusionModel,
@@ -4142,8 +4133,6 @@ class GenerationStore {
       apgNormThreshold: this.apgNormThreshold,
       apgMomentum: this.apgMomentum,
       fluxGuidance: this.fluxGuidance,
-      int8FastEnabled: this.int8FastEnabled,
-      int8FastConvrot: this.int8FastConvrot,
       krea2UncensoredEncoder: this.krea2UncensoredEncoder,
       useSplitModel: this.useSplitModel,
       diffusionModel: this.diffusionModel,
@@ -5250,8 +5239,6 @@ class GenerationStore {
       apg_norm_threshold: this.apgNormThreshold,
       apg_momentum: this.apgMomentum,
       flux_guidance: this.fluxGuidance,
-      int8_fast_enabled: this.int8FastEnabled,
-      int8_fast_convrot: this.int8FastConvrot,
       upscale_positive_prompt: upscalePositivePrompt,
       upscale_negative_prompt: upscaleNegativePrompt,
       use_split_model: this.useSplitModel,

@@ -70,7 +70,7 @@ pub fn validate_generation_params(params: &GenerationParams) -> Result<(), Strin
         return Ok(());
     }
     // Registered architectures: supported modes, strict encoder and model
-    // slots, INT8-Fast and reference count (see `crate::architectures`).
+    // slots, and reference count (see `crate::architectures`).
     // Wan first: an image-to-video file should hear that, not an encoder hint.
     crate::architectures::wan::validate(params)?;
     crate::architectures::validate(params)?;
@@ -485,44 +485,6 @@ pub fn validate_generation_params(params: &GenerationParams) -> Result<(), Strin
         }
     }
 
-    // INT8-Fast guard: when enabled for a split-model family, the family must
-    // have a known OTUNetLoaderW8A8 model_type mapping. GGUF diffusion models
-    // are incompatible with the INT8-Fast loader (they route through
-    // UnetLoaderGGUF, not OTUNetLoaderW8A8) so that combination is rejected
-    // here as a hard error rather than silently ignored.
-    if params.int8_fast_enabled && params.use_split_model {
-        let unet = params
-            .diffusion_model
-            .as_deref()
-            .unwrap_or("")
-            .to_ascii_lowercase();
-        if unet.ends_with(".gguf") {
-            return Err(
-                "INT8-Fast loader is not compatible with GGUF diffusion models. \
-                 Disable the INT8-Fast loader in Settings before using a GGUF checkpoint."
-                    .to_string(),
-            );
-        }
-        if matches!(
-            params.model_architecture.as_str(),
-            "flux3klein" | "flux3kleinbase"
-        ) {
-            return Err(
-                "FLUX 3 Klein loads its INT8 files without the INT8-Fast loader (ComfyUI handles them natively). Turn the INT8-Fast toggle off in the model panel and generate again."
-                    .to_string(),
-            );
-        }
-        if int8_fast_model_type(&params.model_architecture).is_none() {
-            return Err(format!(
-                "INT8-Fast loader does not support the '{}' model family. \
-                 Supported families: Flux.2 (Klein/Dev), Z-Image, Chroma, Krea 2, \
-                 Qwen, Anima, Ideogram 4. Disable the INT8-Fast loader or pick a \
-                 supported model.",
-                params.model_architecture
-            ));
-        }
-    }
-
     Ok(())
 }
 
@@ -727,39 +689,15 @@ pub(crate) fn misplaced_model_path(params: &GenerationParams) -> Option<&str> {
         .filter(|p| !p.is_empty())
 }
 
-/// Map a model-architecture family string to the `model_type` enum value
-/// expected by `OTUNetLoaderW8A8` (ComfyUI-INT8-Fast). Returns `None` for
-/// families the node does not support, which causes `validate_params` to
-/// reject the combination before workflow construction.
-fn int8_fast_model_type(family: &str) -> Option<&'static str> {
-    if let Some(model_type) = crate::architectures::int8_fast_model_type(family) {
-        return model_type;
-    }
-    match family {
-        // Flux.2 Dev (Flux.2 Klein declares its own in the registry)
-        "flux2d" => Some("flux2"),
-        // Z-Image variants (turbo and base)
-        "zit" | "zib" => Some("z-image"),
-        // Other mapped families
-        "chroma" => Some("chroma"),
-        "krea2" => Some("krea2"),
-        "qwen" | "qwen_edit" | "qwen_edit_plus" => Some("qwen"),
-        "anima" => Some("anima"),
-        "ideogram4" => Some("ideogram4"),
-        // Everything else is unsupported by the OTUNetLoaderW8A8 node
-        _ => None,
-    }
-}
-
 /// Loader node for a split diffusion model: GGUF, a file outside its folder
-/// (by absolute path), INT8-Fast, or the stock `UNETLoader`.
+/// (by absolute path), or the stock `UNETLoader`.
 ///
 /// GGUF quantized models cannot be loaded by core UNETLoader, so they go
 /// through the ComfyUI-GGUF custom node (installed at ComfyUI setup).
 pub(crate) fn unet_loader_node(
     unet_name: &str,
     misplaced_path: Option<&str>,
-    params: &GenerationParams,
+    _params: &GenerationParams,
 ) -> Value {
     if unet_name.to_ascii_lowercase().ends_with(".gguf") {
         json!({
@@ -777,22 +715,6 @@ pub(crate) fn unet_loader_node(
             "inputs": {
                 "unet_path": path,
                 "weight_dtype": "default"
-            }
-        })
-    } else if params.int8_fast_enabled {
-        // INT8/ConvRot pre-quantized model: requires OTUNetLoaderW8A8 from
-        // ComfyUI-INT8-Fast (NVIDIA only). validate_params guarantees the
-        // family has a known model_type mapping before we reach here.
-        let model_type = int8_fast_model_type(&params.model_architecture).unwrap_or("flux2");
-        json!({
-            "class_type": "OTUNetLoaderW8A8",
-            "inputs": {
-                "unet_name": unet_name,
-                "weight_dtype": "default",
-                "model_type": model_type,
-                "on_the_fly_quantization": false,
-                "enable_convrot": params.int8_fast_convrot,
-                "lora_mode": "None"
             }
         })
     } else {
@@ -2062,11 +1984,6 @@ mod validation_and_seed_tests {
         p.clip_model = Some("qwen_3_4b.safetensors".to_string());
         let err = validate_generation_params(&p).unwrap_err();
         assert!(err.contains("Qwen3-VL 4B"), "{err}");
-
-        p.clip_model = Some("qwen3vl_4b_fp8_scaled.safetensors".to_string());
-        p.int8_fast_enabled = true;
-        let err = validate_generation_params(&p).unwrap_err();
-        assert!(err.contains("INT8-Fast"), "{err}");
     }
 
     #[test]
@@ -2091,11 +2008,6 @@ mod validation_and_seed_tests {
             p.clip_model = Some("qwen3vl_4b_fp8_scaled.safetensors".to_string());
             let err = validate_generation_params(&p).unwrap_err();
             assert!(err.contains("qwen3.5_9b_w4a8_gptq"), "{err}");
-
-            p.clip_model = Some("qwen3.5_9b_w4a8_gptq.safetensors".to_string());
-            p.int8_fast_enabled = true;
-            let err = validate_generation_params(&p).unwrap_err();
-            assert!(err.contains("INT8-Fast"), "{err}");
         }
     }
 
@@ -2718,10 +2630,10 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    /// Minimal params for a split-model INT8-Fast generation targeting a
-    /// Flux2-Klein-9B file. `serde_json::from_value` gives us the `Default`
-    /// semantics of all the `#[serde(default)]` fields we don't care about.
-    fn klein_int8_params(family: &str, enabled: bool) -> GenerationParams {
+    /// Minimal params for a split-model generation targeting a Flux2-Klein-9B
+    /// file. `serde_json::from_value` gives us the `Default` semantics of all
+    /// the `#[serde(default)]` fields we don't care about.
+    fn klein_split_params(family: &str) -> GenerationParams {
         let mut value = json!({
             "mode": "txt2img",
             "positive_prompt": "a red fox",
@@ -2746,9 +2658,7 @@ mod tests {
             "upscale_tiling": false,
             "use_split_model": true,
             "diffusion_model": "flux2-klein-9b-int8-convrot.safetensors",
-            "model_architecture": family,
-            "int8_fast_enabled": enabled,
-            "int8_fast_convrot": true
+            "model_architecture": family
         });
         // Krea 2 split-model validation requires clip_type = "krea2".
         if family == "krea2" {
@@ -2767,50 +2677,11 @@ mod tests {
         serde_json::from_value(value).expect("test params must deserialize")
     }
 
-    #[test]
-    fn int8_fast_emits_otunetloader_for_klein() {
-        let params = klein_int8_params("flux2klein9b", true);
-        let mut workflow = serde_json::Map::new();
-        let result = load_model_nodes(&mut workflow, 1, &params);
-        // The first node inserted must be OTUNetLoaderW8A8.
-        let node = workflow
-            .get(&result.model_source.0)
-            .expect("model source node must be present");
-        assert_eq!(
-            node["class_type"],
-            json!("OTUNetLoaderW8A8"),
-            "INT8-Fast mode must emit OTUNetLoaderW8A8, not UNETLoader"
-        );
-        assert_eq!(
-            node["inputs"]["model_type"],
-            json!("flux2"),
-            "Klein 9b family must map to 'flux2' model_type"
-        );
-        assert_eq!(
-            node["inputs"]["enable_convrot"],
-            json!(true),
-            "enable_convrot must follow int8_fast_convrot param"
-        );
-        assert_eq!(
-            node["inputs"]["on_the_fly_quantization"],
-            json!(false),
-            "on_the_fly_quantization must be false for pre-quantized files"
-        );
-        // OTUNetLoaderW8A8.INPUT_TYPES accepts None/Stochastic/Dynamic.
-        // "default" is valid for weight_dtype, but rejects the entire prompt
-        // when used as lora_mode (issue #647).
-        assert_eq!(
-            node["inputs"]["lora_mode"],
-            json!("None"),
-            "Use the INT8-Fast loader's default LoRA mode"
-        );
-    }
-
     /// MOSS-Image txt2img as in Comfy-Org's template: UNETLoader, CLIPLoader
     /// with type moss_image, the Flux 2 VAE and an EmptyFlux2LatentImage.
     #[test]
     fn moss_image_txt2img_wires_the_moss_clip_type_and_flux2_latent() {
-        let mut value = serde_json::to_value(klein_int8_params("mossimage", false)).unwrap();
+        let mut value = serde_json::to_value(klein_split_params("mossimage")).unwrap();
         value["diffusion_model"] = json!("moss_image_sft_int8_convrot.safetensors");
         value["clip_model"] = json!("qwen3.5_9b_w4a8_gptq.safetensors");
         value["clip_type"] = json!("moss_image");
@@ -2844,7 +2715,7 @@ mod tests {
     }
 
     fn moody_moss_params(steps: u32) -> GenerationParams {
-        let mut value = serde_json::to_value(klein_int8_params("mossimage", false)).unwrap();
+        let mut value = serde_json::to_value(klein_split_params("mossimage")).unwrap();
         value["diffusion_model"] = json!("Moody-Moss-Mix-V4.1_00001__clean-fp8.safetensors");
         value["clip_model"] = json!("qwen3.5_9b_w4a8_gptq.safetensors");
         value["clip_type"] = json!("moss_image");
@@ -2860,7 +2731,7 @@ mod tests {
     }
 
     fn kolors_params() -> serde_json::Value {
-        let mut value = serde_json::to_value(klein_int8_params("kolors", false)).unwrap();
+        let mut value = serde_json::to_value(klein_split_params("kolors")).unwrap();
         value["diffusion_model"] = json!("kolors_unet_fp16.safetensors");
         value["clip_model"] = json!("kolors_chatglm3.fp16-00001-of-00003.safetensors");
         value["clip_type"] = json!("kolors");
@@ -3099,8 +2970,14 @@ mod tests {
     }
 
     #[test]
-    fn int8_fast_disabled_emits_unetloader() {
-        let params = klein_int8_params("flux2klein9b", false);
+    fn int8_convrot_split_model_emits_stock_unetloader_and_ignores_legacy_flags() {
+        let mut value = serde_json::to_value(klein_split_params("flux2klein9b")).unwrap();
+        value["diffusion_model"] = json!("flux2-klein-9b-int8-convrot.safetensors");
+        value["int8_fast_enabled"] = json!(true);
+        value["int8_fast_convrot"] = json!(true);
+        let params: GenerationParams =
+            serde_json::from_value(value).expect("legacy int8_fast fields must be ignored");
+        assert!(validate_generation_params(&params).is_ok());
         let mut workflow = serde_json::Map::new();
         let result = load_model_nodes(&mut workflow, 1, &params);
         let node = workflow
@@ -3109,86 +2986,8 @@ mod tests {
         assert_eq!(
             node["class_type"],
             json!("UNETLoader"),
-            "When INT8-Fast is disabled, UNETLoader must be used"
+            "INT8 ConvRot models must load through stock UNETLoader"
         );
-    }
-
-    #[test]
-    fn validate_params_rejects_unsupported_family_with_int8_fast() {
-        let params = klein_int8_params("illustrious", true);
-        let err = validate_generation_params(&params);
-        assert!(err.is_err(), "Unsupported family must be rejected");
-        let msg = err.unwrap_err();
-        assert!(
-            msg.contains("INT8-Fast loader does not support"),
-            "Error must mention INT8-Fast: {msg}"
-        );
-        assert!(
-            msg.contains("illustrious"),
-            "Error must name the offending family: {msg}"
-        );
-    }
-
-    #[test]
-    fn validate_params_rejects_int8_fast_with_gguf_model() {
-        // INT8-Fast + GGUF diffusion model must be a hard error: the GGUF loader
-        // and the INT8-Fast loader are mutually exclusive code paths, so allowing
-        // this combination would silently ignore the INT8-Fast toggle.
-        let mut params = klein_int8_params("flux2d", true);
-        params.diffusion_model = Some("flux1-dev-Q4_K_M.gguf".to_string());
-        let err = validate_generation_params(&params);
-        assert!(err.is_err(), "INT8-Fast + GGUF must be rejected");
-        let msg = err.unwrap_err();
-        assert!(
-            msg.contains("INT8-Fast loader is not compatible with GGUF"),
-            "Error must explain the GGUF incompatibility: {msg}"
-        );
-    }
-
-    #[test]
-    fn validate_params_accepts_supported_families() {
-        // krea2 is excluded here because it has a separate CLIP-encoder guard in
-        // validate_generation_params that rejects params without the Qwen3-VL 4B
-        // encoder set; it would fail that guard, not the INT8-Fast guard.
-        // The int8_fast_model_type mapping for krea2 is verified in
-        // int8_fast_model_type_maps_correctly below.
-        for family in &[
-            "flux2klein9b",
-            "flux2klein4b",
-            "flux2klein9bbase",
-            "flux2klein4bbase",
-            "flux2d",
-            "zit",
-            "zib",
-            "chroma",
-            "qwen",
-            "anima",
-            "ideogram4",
-        ] {
-            let params = klein_int8_params(family, true);
-            assert!(
-                validate_generation_params(&params).is_ok(),
-                "Family '{}' must be accepted by INT8-Fast validate_params",
-                family
-            );
-        }
-    }
-
-    #[test]
-    fn int8_fast_model_type_maps_correctly() {
-        assert_eq!(int8_fast_model_type("flux2klein9b"), Some("flux2"));
-        assert_eq!(int8_fast_model_type("flux2klein4bbase"), Some("flux2"));
-        assert_eq!(int8_fast_model_type("flux2d"), Some("flux2"));
-        assert_eq!(int8_fast_model_type("zit"), Some("z-image"));
-        assert_eq!(int8_fast_model_type("zib"), Some("z-image"));
-        assert_eq!(int8_fast_model_type("chroma"), Some("chroma"));
-        assert_eq!(int8_fast_model_type("krea2"), Some("krea2"));
-        assert_eq!(int8_fast_model_type("qwen_edit"), Some("qwen"));
-        assert_eq!(int8_fast_model_type("anima"), Some("anima"));
-        assert_eq!(int8_fast_model_type("ideogram4"), Some("ideogram4"));
-        assert_eq!(int8_fast_model_type("illustrious"), None);
-        assert_eq!(int8_fast_model_type("sd15"), None);
-        assert_eq!(int8_fast_model_type("unknown"), None);
     }
 
     // ----- pause / resume -----

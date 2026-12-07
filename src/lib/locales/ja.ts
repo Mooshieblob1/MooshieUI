@@ -4227,7 +4227,7 @@ const ja: Record<string, string> = {
   "generation.error.missing_node": "このワークフローには未インストールのカスタムノードが必要です: {node}。ComfyUIにインストールして再起動してください。",
   "generation.error.component_mismatch": "これらのモデルコンポーネントは組み合わせできません。チェックポイント、VAE、LoRA、CLIPがすべて同じモデルファミリー(例: すべてSDXL)であることを確認してください。",
   "generation.error.quant_format_unsupported": "このモデルは量子化形式「{format}」を使用していますが、インストール済みのComfyUIは対応していません。設定 > パフォーマンスでComfyUIを更新するか、量子化されていないバージョンのモデルを選んでください。",
-  "generation.error.int8_fast_required": "このモデルは標準ローダーでは扱えないINT8/ConvRot量子化を使用しています。モデル設定の「INT8-Fastローダー」トグルを有効にしてください（ComfyUI-INT8-Fastが自動インストールされます）。NVIDIAのGPUが必要です。",
+  "generation.error.legacy_int8_quant": "このファイルはComfyUIの量子化ヘッダーを持たない古い非ネイティブINT8形式を使用しています。管理下のComfyUIを再起動する（外部サーバーの場合はMooshieUIのカスタムノードを更新する）か、ComfyUIネイティブ対応のINT8版をダウンロードしてください。",
 
   // ── Synced from en.ts (missing keys) ──
   "checkpoint.civitai_image_ref_placeholder": "CivitAI image URL or id",
@@ -5049,18 +5049,6 @@ const ja: Record<string, string> = {
   "generation.video.pick_refs_title": "参照画像を選択",
 
   "generation.model.architecture_auto": "Auto",
-  "generation.model.int8_fast_label": "INT8-Fastローダー",
-  "generation.model.int8_fast_tip": "プリ量子化INT8/ConvRot拡散モデルに、標準UNETLoaderの代わりにOTUNetLoaderW8A8ノード（ComfyUI-INT8-Fast）を使用します。NVIDIAのGPUが必要です。.ggufモデルには影響しません。",
-  "generation.model.int8_fast_convrot_label": "ConvRotを有効化",
-  "generation.model.int8_fast_convrot_tip": "OTUNetLoaderW8A8にenable_convrot=trueを渡します。INT8-ConvRotファイルには有効のままにしてください。ConvRot最適化なしの通常INT8ファイルは無効にしてください。",
-  "generation.model.int8_fast_hint": "このモデルのファイル名はINT8-ConvRotファイルのようです。上のINT8-Fastローダートグルを有効にして正しく読み込んでください。",
-  "generation.model.int8_fast_not_installed": "ComfyUI-INT8-Fastがインストールされていません。",
-  "generation.model.int8_fast_install": "ComfyUI-INT8-Fastをインストール",
-  "generation.model.int8_fast_installing": "インストール中...",
-  "generation.model.int8_fast_install_error": "インストール失敗: {error}",
-  "generation.model.int8_fast_nvidia_only": "NVIDIAのGPUのみ対応 -- INT8-FastはAMDとApple Siliconをサポートしていません。",
-  "generation.model.int8_fast_unavailable": "ComfyUI-INT8-FastノードはComfyUIにありません。パックをインストールしてComfyUIを再起動してください。",
-  "generation.model.int8_fast_gguf_hint": ".ggufモデルには使用不可（すでに最適化済み）",
   "generation.lora.enable": "Enable",
   "generation.lora.disable": "Disable",
   "gallery.date.unknown": "Unknown",

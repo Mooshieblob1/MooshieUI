@@ -199,7 +199,6 @@ pub static SPEC: ArchitectureSpec = ArchitectureSpec {
     custom_nodes: &[],
     core_nodes: &[],
     min_comfyui: None,
-    int8_fast_model_type: None,
     modes: &[
         ModeSpec {
             mode: "txt2img",

@@ -27,3 +27,10 @@ test("classifyGenerationError prioritizes node_errors details over top-level mes
   assert.equal(res.messageKey, "generation.error.model_not_found");
   assert.deepEqual(res.params, { model: "missing_model.safetensors" });
 });
+
+test("classifyGenerationError identifies legacy INT8 missing-format quantization errors", () => {
+  const res = classifyGenerationError(
+    "Unknown quantization format for layer double_blocks.0.img_attn.qkv",
+  );
+  assert.equal(res.messageKey, "generation.error.legacy_int8_quant");
+});

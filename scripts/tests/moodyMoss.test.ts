@@ -36,7 +36,6 @@ const mossImage: ArchitectureSpec = {
   model_slots: [],
   core_nodes: ["TextEncodeMOSSImageEdit"],
   min_comfyui: "0.43.0",
-  int8_fast_model_type: null,
   modes: [
     { mode: "txt2img", max_references: 0, required_files: [], sampling: null },
     {

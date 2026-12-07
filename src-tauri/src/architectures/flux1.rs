@@ -155,7 +155,6 @@ const BASE: ArchitectureSpec = ArchitectureSpec {
     custom_nodes: &[],
     core_nodes: &[],
     min_comfyui: None,
-    int8_fast_model_type: None,
     modes: GENERIC_MODES,
     negative_prompt: true,
     // Flux.1 ControlNets (Union Pro, XLabs, InstantX) load as before.
