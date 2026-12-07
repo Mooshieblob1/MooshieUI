@@ -246,8 +246,6 @@ pub static SPEC: ArchitectureSpec = ArchitectureSpec {
         "GetImageSize",
     ],
     min_comfyui: Some("0.45.0"),
-    // ComfyUI loads the INT8 ConvRot and W4A8 files natively.
-    int8_fast_model_type: None,
     modes: &[
         ModeSpec {
             mode: "txt2img",

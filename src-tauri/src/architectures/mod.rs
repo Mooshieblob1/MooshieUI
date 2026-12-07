@@ -10,7 +10,7 @@
 //!   filename / CivitAI chain, and [`family_from_tensor_architecture`] /
 //!   [`architecture_class`] for structural detection;
 //! - text encoder and VAE pairing: [`recommended_clip`] / [`recommended_vae`];
-//! - generation: [`validate`] (modes, strict encoder, INT8-Fast), the
+//! - generation: [`validate`] (modes, strict encoder), the
 //!   [`LoaderFn`] hook in `templates::load_model_nodes`, the per-mode
 //!   [`BuildFn`] in `templates::build_image_stage`, and the [`TextEncodeFn`]
 //!   rewrite of every `CLIPTextEncode` in the finished graph;
@@ -298,8 +298,6 @@ pub struct ArchitectureSpec {
     /// is older than `min_comfyui`.
     pub core_nodes: &'static [&'static str],
     pub min_comfyui: Option<&'static str>,
-    /// `OTUNetLoaderW8A8` `model_type`, or `None` when INT8-Fast cannot load it.
-    pub int8_fast_model_type: Option<&'static str>,
     /// Supported modes. Any other mode is refused before building.
     pub modes: &'static [ModeSpec],
     /// False when the model ignores the negative prompt (CFG 1 distilled, or a
@@ -411,12 +409,6 @@ pub fn requires_separate_clip(family: &str) -> Option<bool> {
 /// `Some(prompt style)` for a registered family.
 pub fn prompt_style(family: &str) -> Option<PromptStyle> {
     find(family).map(|(arch, _)| arch.prompt_style)
-}
-
-/// `Some(INT8-Fast model_type)` for a registered family; the inner `None`
-/// means INT8-Fast cannot load it.
-pub fn int8_fast_model_type(family: &str) -> Option<Option<&'static str>> {
-    find(family).map(|(arch, _)| arch.int8_fast_model_type)
 }
 
 /// The text encoder spec of a registered family.
@@ -587,12 +579,6 @@ fn validate_in(registry: &[&ArchitectureSpec], params: &GenerationParams) -> Res
             }
         }
     }
-    if params.int8_fast_enabled && params.use_split_model && arch.int8_fast_model_type.is_none() {
-        return Err(format!(
-            "{} loads without the INT8-Fast loader. Turn the INT8-Fast toggle off in the model panel and generate again.",
-            family.label
-        ));
-    }
     if params.mode == "image_edit" {
         if let Some(mode) = arch.mode("image_edit") {
             // Slot 0 of `edit_reference_images` is the edit source itself.
@@ -624,7 +610,7 @@ fn validate_in(registry: &[&ArchitectureSpec], params: &GenerationParams) -> Res
 }
 
 /// Registry checks for a request: supported mode, strict encoder and slots,
-/// INT8-Fast and the reference count. Unregistered families pass.
+/// and the reference count. Unregistered families pass.
 pub fn validate(params: &GenerationParams) -> Result<(), String> {
     validate_in(ALL, params)
 }
@@ -893,7 +879,6 @@ mod tests {
         }],
         core_nodes: &["FixtureCore"],
         min_comfyui: Some("0.99.0"),
-        int8_fast_model_type: None,
         negative_prompt: true,
         resolution_multiple: 16,
         controlnet: false,
@@ -1031,10 +1016,6 @@ mod tests {
         );
         assert!(validate_in(&r, &p).unwrap_err().contains("ControlNet"));
 
-        let mut p = params("fixture", "txt2img");
-        p.int8_fast_enabled = true;
-        assert!(validate_in(&r, &p).unwrap_err().contains("INT8-Fast"));
-
         let mut p = params("fixture", "image_edit");
         p.input_image = Some("a.png".into());
         p.edit_reference_images = vec!["a.png".into(), "b.png".into(), "c.png".into()];
@@ -1050,7 +1031,6 @@ mod tests {
         p.clip_type = Some("wrong_clip".into());
         p.clip_model = None;
         p.architecture_files.clear();
-        p.int8_fast_enabled = true;
         p.controlnet = Some(
             serde_json::from_value(
                 json!({"enabled": true, "controlnet_model": null, "image": null, "preprocessor": null}),

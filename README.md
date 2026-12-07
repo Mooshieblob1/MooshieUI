@@ -80,7 +80,7 @@ Technical references and project planning documents are indexed in [docs/README.
 - **AI assistants (MCP, off by default)** - a local, token-protected [MCP server](docs/MCP.md) lets Claude Code, Claude Desktop, Cursor and similar assistants generate images and music, check the queue and search the gallery. Cloud assistants connect through an opt-in Cloudflare tunnel or your own address.
 - **Pause and continue** - pause ComfyUI text-to-image sampling, inspect a preview, change prompts or sampling settings, or paint a masked correction before continuing. Keep a pause to try different endings.
 - **Full generation controls** - searchable checkpoint/VAE/LoRA pickers with auto-download, all ComfyUI samplers and schedulers, steps/CFG/seed/batch, and smart dimension presets.
-- **Smart model detection** - 30+ model families, including Krea 2, FLUX 3 Klein, MOSS-Image, MiniMax-H3-Image and Kolors, identified through hashes, model metadata, tensor structure and filenames, with sampler/scheduler/CFG presets, split components, GGUF support and optional INT8-Fast loading.
+- **Smart model detection** - 30+ model families, including Krea 2, FLUX 3 Klein, MOSS-Image, MiniMax-H3-Image and Kolors, identified through hashes, model metadata, tensor structure and filenames, with sampler/scheduler/CFG presets, split components, GGUF and native INT8/ConvRot support.
 - **Prompt and style tools** - autocomplete, Prompt Chunks and wildcards, seeded random prompt syntax, scheduling, regional prompts, a local or external Prompt Assistant, Style Creator rounds for discovering artist combinations, and an image interrogator that returns tags, detected artists (Kaloscope) or a description in words.
 - **Characters** - save characters with a name, prompt, portraits and Markdown memory files, and reuse them across sessions and in NovelAI character boxes.
 - **Refinement and references** - MultiDiffusion/SpotDiffusion upscaling, SeedVR2 restoration, face detailing, ControlNet, IP-Adapter/Flux Redux style references, sampler guidance and the SDXL DMD2 preset.
@@ -241,7 +241,6 @@ Auto-installed into ComfyUI alongside MooshieUI's own nodes:
 - **[ComfyUI-Frame-Interpolation](https://github.com/Fannovel16/ComfyUI-Frame-Interpolation)** (Fannovel16) - RIFE and GMFSS video frame interpolation.
 - **[ComfyUI_IPAdapter_plus](https://github.com/cubiq/ComfyUI_IPAdapter_plus)** (cubiq) - IP-Adapter style references.
 - **[ComfyUI-GGUF](https://github.com/city96/ComfyUI-GGUF)** (city96) - GGUF diffusion model and text encoder loading.
-- **[ComfyUI-INT8-Fast](https://github.com/BobJohnson24/ComfyUI-INT8-Fast)** (BobJohnson24) - the optional INT8 loader.
 - **[ComfyUI-MiniMax-H3-Turbo](https://github.com/Larryvrh/ComfyUI-MiniMax-H3-Turbo)** (Larryvrh) and **[ComfyUI-MiniMaxH3-TeaCache](https://github.com/Icyoung/ComfyUI-MiniMaxH3-TeaCache)** (Icyoung) - H3 video Turbo methods and TeaCache.
 - **[ComfyUI-Anima-Ref-Adapter](https://github.com/ElectronGirl/ComfyUI-Anima-Ref-Adapter)** (ElectronGirl) - Anima character references in the Style Reference panel.
 - **[ComfyUI-Cosmos-Reference](https://github.com/Mirumo0u0/ComfyUI-Cosmos-Reference)** (Mirumo0u0) - the reference latent behind Anima ReStyler in Image Edit.

@@ -37,7 +37,6 @@ hand.
 | `model_slots` | Further files (second encoder, second expert, stage B...). Picked or downloaded by the model panel, sent as `GenerationParams.architecture_files[key]` |
 | `custom_nodes` | Third-party packs, installed at their pinned commit on ComfyUI start, checked before generating |
 | `core_nodes`, `min_comfyui` | Core node classes the graph needs; a missing one asks the user to update ComfyUI |
-| `int8_fast_model_type` | `OTUNetLoaderW8A8` model type, or `None` to refuse INT8-Fast |
 | `modes` | Supported modes (others are refused), Image Edit reference count, files a mode loads by fixed name, per-mode sampling, optional dedicated builder |
 | `negative_prompt` | `false` hides the negative prompt box |
 | `resolution_multiple` | Size multiple the model needs (served to the frontend; round in the builder too) |

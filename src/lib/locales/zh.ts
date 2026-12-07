@@ -4244,7 +4244,7 @@ const zh: Record<string, string> = {
   "generation.error.missing_node": "此工作流需要一个尚未安装的自定义节点：{node}。请在 ComfyUI 中安装并重启。",
   "generation.error.component_mismatch": "这些模型组件互不匹配。请确保检查点、VAE、LoRA 和 CLIP 都属于同一模型系列（例如都是 SDXL）。",
   "generation.error.quant_format_unsupported": "该模型使用了 '{format}' 量化格式，你安装的 ComfyUI 不支持。请在 设置 > 效能 中更新 ComfyUI，或改用未量化的模型版本。",
-  "generation.error.int8_fast_required": "该模型使用标准加载器无法处理的INT8/ConvRot量化。请在模型设置中启用「INT8-Fast加载器」开关（会自动安装ComfyUI-INT8-Fast）。需要NVIDIA显卡。",
+  "generation.error.legacy_int8_quant": "此文件使用了缺少 ComfyUI 量化头的旧版非原生 INT8 格式。请重启托管的 ComfyUI（或更新外部服务器上的 MooshieUI 自定义节点），或者下载原生支持 ComfyUI 的 INT8 版本。",
 
   // ── Synced from en.ts (missing keys) ──
   "checkpoint.civitai_image_ref_placeholder": "CivitAI image URL or id",
@@ -5025,18 +5025,6 @@ const zh: Record<string, string> = {
   "generation.video.pick_refs_title": "选择参考图像",
 
   "generation.model.architecture_auto": "Auto",
-  "generation.model.int8_fast_label": "INT8-Fast加载器",
-  "generation.model.int8_fast_tip": "对预量化的INT8/ConvRot扩散模型使用OTUNetLoaderW8A8节点（ComfyUI-INT8-Fast）而非标准UNETLoader。需要NVIDIA显卡。对.gguf模型无效。",
-  "generation.model.int8_fast_convrot_label": "启用ConvRot",
-  "generation.model.int8_fast_convrot_tip": "向OTUNetLoaderW8A8传递enable_convrot=true。对INT8-ConvRot文件保持启用；对不含ConvRot优化的普通INT8文件请禁用。",
-  "generation.model.int8_fast_hint": "此模型文件名看起来像INT8-ConvRot文件。请启用上方的INT8-Fast加载器开关以正确加载。",
-  "generation.model.int8_fast_not_installed": "ComfyUI-INT8-Fast未安装。",
-  "generation.model.int8_fast_install": "安装ComfyUI-INT8-Fast",
-  "generation.model.int8_fast_installing": "安装中...",
-  "generation.model.int8_fast_install_error": "安装失败：{error}",
-  "generation.model.int8_fast_nvidia_only": "仅限NVIDIA显卡 -- INT8-Fast不支持AMD或Apple Silicon。",
-  "generation.model.int8_fast_unavailable": "ComfyUI-INT8-Fast节点不可用。安装该包后重启ComfyUI。",
-  "generation.model.int8_fast_gguf_hint": ".gguf 模型不适用（已优化）",
   "generation.lora.enable": "Enable",
   "generation.lora.disable": "Disable",
   "gallery.date.unknown": "Unknown",

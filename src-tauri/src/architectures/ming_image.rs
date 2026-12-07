@@ -311,8 +311,6 @@ pub static SPEC: ArchitectureSpec = ArchitectureSpec {
     custom_nodes: &[],
     core_nodes: DESIGN_CORE_NODES,
     min_comfyui: Some("0.38.0"),
-    // ComfyUI loads the INT8 ConvRot files natively.
-    int8_fast_model_type: None,
     modes: DESIGN_MODES,
     // CFG 1, positive conditioning only.
     negative_prompt: false,
@@ -366,7 +364,6 @@ pub static SPEC_02: ArchitectureSpec = ArchitectureSpec {
     custom_nodes: &[],
     core_nodes: DESIGN_CORE_NODES,
     min_comfyui: Some("0.38.0"),
-    int8_fast_model_type: None,
     modes: DESIGN_MODES,
     negative_prompt: false,
     resolution_multiple: SIZE_STEP,
@@ -418,7 +415,6 @@ pub static LAYER_SPEC: ArchitectureSpec = ArchitectureSpec {
     custom_nodes: &[],
     core_nodes: LAYER_CORE_NODES,
     min_comfyui: Some("0.38.0"),
-    int8_fast_model_type: None,
     modes: LAYER_MODES,
     // The unconditional side is the image with an empty prompt.
     negative_prompt: false,
@@ -472,7 +468,6 @@ pub static LAYER_SPEC_02: ArchitectureSpec = ArchitectureSpec {
     custom_nodes: &[],
     core_nodes: LAYER_CORE_NODES,
     min_comfyui: Some("0.38.0"),
-    int8_fast_model_type: None,
     modes: LAYER_MODES,
     negative_prompt: false,
     resolution_multiple: SIZE_STEP,

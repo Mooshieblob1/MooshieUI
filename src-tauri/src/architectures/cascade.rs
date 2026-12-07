@@ -100,7 +100,6 @@ pub static SPEC: ArchitectureSpec = ArchitectureSpec {
         "StableCascade_StageC_VAEEncode",
     ],
     min_comfyui: None,
-    int8_fast_model_type: None,
     modes: &[
         ModeSpec {
             build: Some(build_txt2img),

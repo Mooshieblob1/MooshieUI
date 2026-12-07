@@ -189,8 +189,6 @@ pub static SPEC: ArchitectureSpec = ArchitectureSpec {
     custom_nodes: &[],
     core_nodes: &["TextEncodeQwenImage21"],
     min_comfyui: Some("0.37.0"),
-    // ComfyUI loads the INT8 ConvRot files natively.
-    int8_fast_model_type: None,
     modes: &[
         ModeSpec::generic("txt2img"),
         ModeSpec::generic("img2img"),

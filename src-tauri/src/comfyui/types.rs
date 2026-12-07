@@ -685,16 +685,6 @@ pub struct GenerationParams {
     /// freely.
     #[serde(default)]
     pub krea2_edit_beside: bool,
-    /// INT8-Fast (ComfyUI-INT8-Fast) loader. When true and the model is not
-    /// .gguf, emits `OTUNetLoaderW8A8` instead of `UNETLoader` for pre-quantized
-    /// INT8/ConvRot diffusion models. NVIDIA only; requires the
-    /// BobJohnson24/ComfyUI-INT8-Fast custom node pack.
-    #[serde(default)]
-    pub int8_fast_enabled: bool,
-    /// Enable the ConvRot optimization within OTUNetLoaderW8A8.
-    /// Defaults true (the typical setting for ConvRot files).
-    #[serde(default = "default_int8_fast_convrot")]
-    pub int8_fast_convrot: bool,
     /// NovelAI-specific parameters. Present only when `checkpoint` names a
     /// NovelAI model.
     #[serde(default)]
@@ -831,10 +821,6 @@ pub struct StageContext {
 }
 
 fn default_true() -> bool {
-    true
-}
-
-fn default_int8_fast_convrot() -> bool {
     true
 }
 

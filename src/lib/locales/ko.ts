@@ -4202,7 +4202,7 @@ const ko: Record<string, string> = {
   "generation.error.missing_node": "이 워크플로에는 설치되지 않은 커스텀 노드가 필요합니다: {node}. ComfyUI에 설치하고 다시 시작하세요.",
   "generation.error.component_mismatch": "이 모델 구성 요소들이 서로 맞지 않습니다. 체크포인트, VAE, LoRA, CLIP이 모두 같은 모델 계열(예: 모두 SDXL)인지 확인하세요.",
   "generation.error.quant_format_unsupported": "이 모델은 '{format}' 양자화 형식을 사용하지만 설치된 ComfyUI가 지원하지 않습니다. 설정 > 성능에서 ComfyUI를 업데이트하거나 양자화되지 않은 버전의 모델을 선택하세요.",
-  "generation.error.int8_fast_required": "이 모델은 표준 로더가 처리할 수 없는 INT8/ConvRot 양자화를 사용합니다. 모델 설정에서 'INT8-Fast 로더' 토글을 활성화하세요(ComfyUI-INT8-Fast가 자동으로 설치됩니다). NVIDIA GPU가 필요합니다.",
+  "generation.error.legacy_int8_quant": "이 파일은 ComfyUI 양자화 헤더가 없는 구형 사전 네이티브 INT8 형식을 사용합니다. 관리형 ComfyUI를 재시작하거나(외부 서버인 경우 MooshieUI 커스텀 노드를 업데이트) 네이티브 ComfyUI INT8 빌드를 다운로드하세요.",
 
   // ── Synced from en.ts (missing keys) ──
   "checkpoint.civitai_image_ref_placeholder": "CivitAI image URL or id",
@@ -5024,18 +5024,6 @@ const ko: Record<string, string> = {
   "generation.video.pick_refs_title": "참조 이미지 선택",
 
   "generation.model.architecture_auto": "Auto",
-  "generation.model.int8_fast_label": "INT8-Fast 로더",
-  "generation.model.int8_fast_tip": "사전 양자화된 INT8/ConvRot 확산 모델에 표준 UNETLoader 대신 OTUNetLoaderW8A8 노드(ComfyUI-INT8-Fast)를 사용합니다. NVIDIA GPU가 필요합니다. .gguf 모델에는 영향이 없습니다.",
-  "generation.model.int8_fast_convrot_label": "ConvRot 활성화",
-  "generation.model.int8_fast_convrot_tip": "OTUNetLoaderW8A8에 enable_convrot=true를 전달합니다. INT8-ConvRot 파일에는 활성화 상태를 유지하고, ConvRot 최적화가 없는 일반 INT8 파일에는 비활성화하세요.",
-  "generation.model.int8_fast_hint": "이 모델의 파일 이름이 INT8-ConvRot 파일처럼 보입니다. 올바르게 로드하려면 위의 INT8-Fast 로더 토글을 활성화하세요.",
-  "generation.model.int8_fast_not_installed": "ComfyUI-INT8-Fast가 설치되어 있지 않습니다.",
-  "generation.model.int8_fast_install": "ComfyUI-INT8-Fast 설치",
-  "generation.model.int8_fast_installing": "설치 중...",
-  "generation.model.int8_fast_install_error": "설치 실패: {error}",
-  "generation.model.int8_fast_nvidia_only": "NVIDIA GPU 전용 -- INT8-Fast는 AMD 및 Apple Silicon을 지원하지 않습니다.",
-  "generation.model.int8_fast_unavailable": "ComfyUI-INT8-Fast 노드를 사용할 수 없습니다. 팩을 설치한 후 ComfyUI를 재시작하세요.",
-  "generation.model.int8_fast_gguf_hint": ".gguf 모델에서는 사용 불가 (이미 최적화됨)",
   "generation.lora.enable": "Enable",
   "generation.lora.disable": "Disable",
   "gallery.date.unknown": "Unknown",

@@ -44,6 +44,7 @@ SOURCES=(
     "$SCRIPT_DIR/anima_art_style.LICENSE"
     "$SCRIPT_DIR/h3_preview.py"
     "$SCRIPT_DIR/gguf_compat.py"
+    "$SCRIPT_DIR/int8_compat.py"
     "$SCRIPT_DIR/skin_contrast_1x.safetensors"
     "$SCRIPT_DIR/skin_contrast_1x.LICENSE"
     "$SCRIPT_DIR/nodes_tiled_diffusion.py"
@@ -88,7 +89,7 @@ echo "  - mooshie-nodes/"
 mkdir -p "$CUSTOM_NODES/mooshie-nodes"
 cp "$MOOSHIE_NODES_INIT" "$CUSTOM_NODES/mooshie-nodes/__init__.py"
 for name in h3_drafts.py h3_upscaler.py h3_upscaler.LICENSE anima_art_style.py \
-    anima_art_style.LICENSE h3_preview.py gguf_compat.py \
+    anima_art_style.LICENSE h3_preview.py gguf_compat.py int8_compat.py \
     skin_contrast_1x.safetensors skin_contrast_1x.LICENSE; do
     cp "$SCRIPT_DIR/$name" "$CUSTOM_NODES/mooshie-nodes/$name"
 done

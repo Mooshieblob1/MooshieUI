@@ -153,7 +153,6 @@ pub static SPEC: ArchitectureSpec = ArchitectureSpec {
     custom_nodes: &[],
     core_nodes: &["TripleCLIPLoader", "ModelSamplingSD3", "EmptySD3LatentImage"],
     min_comfyui: None,
-    int8_fast_model_type: None,
     modes: &[
         ModeSpec::generic("txt2img"),
         ModeSpec::generic("img2img"),

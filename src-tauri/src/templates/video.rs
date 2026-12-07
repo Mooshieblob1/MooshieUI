@@ -2582,7 +2582,6 @@ mod tests {
         params.model_architecture = "mingimage".into();
         params.use_split_model = true;
         params.clip_model = None;
-        params.int8_fast_enabled = true;
         params.refine_only = true;
         params.upscale_enabled = true;
         params.upscale_method = "seedvr2".into();

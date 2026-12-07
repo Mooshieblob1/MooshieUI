@@ -211,7 +211,6 @@ pub fn build_params(params: &GenerationParams, input_filename: &str) -> Option<G
     out.positive_regions = Vec::new();
     out.positive_segments = Vec::new();
     out.negative_segments = Vec::new();
-    out.int8_fast_enabled = false;
     out.smart_guidance = false;
     out.nag_enabled = false;
     out.apg_enabled = false;
@@ -968,7 +967,6 @@ mod tests {
     #[test]
     fn hidden_local_flags_are_cleared_for_novelai_refiners() {
         let mut p = with_nai(local_nai());
-        p.int8_fast_enabled = true;
         p.smart_guidance = true;
         p.nag_enabled = true;
         p.apg_enabled = true;
@@ -983,7 +981,6 @@ mod tests {
         p.pause_at_step = Some(10);
 
         let out = build_params(&p, "nai.png").expect("derived");
-        assert!(!out.int8_fast_enabled);
         assert!(!out.smart_guidance);
         assert!(!out.nag_enabled);
         assert!(!out.apg_enabled);

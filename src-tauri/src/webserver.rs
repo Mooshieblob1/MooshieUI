@@ -682,7 +682,7 @@ const ADMIN_COMMANDS: &[&str] = &[
 ];
 
 /// Node packs the UI offers to install on demand (IP-Adapter, ControlNet aux,
-/// INT8, style transfer). Moderators may install only these: any other repo
+/// style transfer). Moderators may install only these: any other repo
 /// runs its own code, and its pip requirements, on the host.
 const STAFF_INSTALLABLE_NODE_PACKS: &[(&str, &str)] = &[
     (
@@ -692,10 +692,6 @@ const STAFF_INSTALLABLE_NODE_PACKS: &[(&str, &str)] = &[
     (
         "https://github.com/Fannovel16/comfyui_controlnet_aux.git",
         "comfyui_controlnet_aux",
-    ),
-    (
-        "https://github.com/BobJohnson24/ComfyUI-INT8-Fast.git",
-        "ComfyUI-INT8-Fast",
     ),
     (
         "https://github.com/BigStationW/ComfyUi-Untwisting-RoPE.git",

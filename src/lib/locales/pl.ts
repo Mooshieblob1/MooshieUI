@@ -478,7 +478,7 @@ const pl: Record<string, string> = {
   "generation.error.missing_node": "Ten przepływ pracy wymaga niestandardowego węzła, który nie jest zainstalowany: {node}. Zainstaluj go w ComfyUI i uruchom ponownie.",
   "generation.error.component_mismatch": "Te komponenty modelu nie pasują do siebie. Upewnij się, że checkpoint, VAE, LoRA i CLIP są przeznaczone dla tej samej rodziny modeli (np. wszystkie SDXL).",
   "generation.error.quant_format_unsupported": "Ten model używa formatu kwantyzacji '{format}', którego zainstalowane ComfyUI nie obsługuje. Zaktualizuj ComfyUI w Ustawienia > Wydajność albo wybierz nieskwantyzowaną wersję modelu.",
-  "generation.error.int8_fast_required": "Ten model używa kwantyzacji INT8/ConvRot, której standardowy ładownik nie obsługuje. Włącz przełącznik 'Ładownik INT8-Fast' w ustawieniach modelu (automatycznie instaluje ComfyUI-INT8-Fast). Wymagany GPU NVIDIA.",
+  "generation.error.legacy_int8_quant": "Ten plik używa starszego formatu INT8 sprzed natywnego wsparcia bez nagłówka kwantyzacji ComfyUI. Uruchom ponownie zarządzane ComfyUI (lub zaktualizuj niestandardowe węzły MooshieUI na zewnętrznym serwerze) albo pobierz natywną wersję ComfyUI INT8.",
 
   // ── App Status ─────────────────────────────────────────
   "app.status.starting": "Uruchamianie...",
@@ -5063,18 +5063,6 @@ const pl: Record<string, string> = {
   "generation.video.pick_refs_title": "Wybierz obrazy referencyjne",
 
   "generation.model.architecture_auto": "Auto",
-  "generation.model.int8_fast_label": "Ladownik INT8-Fast",
-  "generation.model.int8_fast_tip": "Uzywa wezla OTUNetLoaderW8A8 (ComfyUI-INT8-Fast) zamiast standardowego UNETLoader dla wstepnie skwantyzowanych modeli dyfuzji INT8/ConvRot. Wymagany GPU NVIDIA. Brak efektu na modele .gguf.",
-  "generation.model.int8_fast_convrot_label": "Wlacz ConvRot",
-  "generation.model.int8_fast_convrot_tip": "Przekazuje enable_convrot=true do OTUNetLoaderW8A8. Pozostaw wlaczone dla plikow INT8-ConvRot; wylacz dla zwyklych plikow INT8 bez ConvRot.",
-  "generation.model.int8_fast_hint": "Nazwa pliku modelu wyglada jak plik INT8-ConvRot. Wlacz przelacznik ladownika INT8-Fast powyzej, aby zaladowac go poprawnie.",
-  "generation.model.int8_fast_not_installed": "ComfyUI-INT8-Fast nie jest zainstalowany.",
-  "generation.model.int8_fast_install": "Zainstaluj ComfyUI-INT8-Fast",
-  "generation.model.int8_fast_installing": "Instalowanie...",
-  "generation.model.int8_fast_install_error": "Instalacja nie powiodla sie: {error}",
-  "generation.model.int8_fast_nvidia_only": "Tylko GPU NVIDIA -- INT8-Fast nie obsługuje AMD ani Apple Silicon.",
-  "generation.model.int8_fast_unavailable": "Wezel ComfyUI-INT8-Fast nie jest dostepny. Zainstaluj paczke i uruchom ponownie ComfyUI.",
-  "generation.model.int8_fast_gguf_hint": "Niedostępne dla modeli .gguf (już zoptymalizowane)",
   "generation.lora.enable": "Enable",
   "generation.lora.disable": "Disable",
   "gallery.date.unknown": "Unknown",

@@ -87,7 +87,6 @@ export interface ArchitectureSpec {
   model_slots: ArchitectureModelSlot[];
   core_nodes: string[];
   min_comfyui: string | null;
-  int8_fast_model_type: string | null;
   modes: ArchitectureMode[];
   negative_prompt: boolean;
   resolution_multiple: number;

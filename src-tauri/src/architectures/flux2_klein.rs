@@ -4,10 +4,9 @@
 //! them are spec-level: the text encoder size (4B vs 9B) and whether the
 //! negative prompt is used (Base runs real CFG, distilled runs at CFG 1).
 //! The four share everything else: the `flux2` CLIP type, the 32-channel
-//! Flux 2 VAE, the Flux 2 latent, INT8-Fast's `flux2` model type and the
-//! multi-reference Image Edit graph ([`crate::templates::image_edit::build_klein`],
-//! shared with FLUX 3 Klein), which mirrors ComfyUI's bundled
-//! `image_flux2_klein_image_edit_*` templates. The 9B KV checkpoint also runs
+//! Flux 2 VAE, the Flux 2 latent and the multi-reference Image Edit graph
+//! ([`crate::templates::image_edit::build_klein`], shared with FLUX 3 Klein),
+//! which mirrors ComfyUI's bundled `image_flux2_klein_image_edit_*` templates. The 9B KV checkpoint also runs
 //! through core `FluxKVCache` there.
 //!
 //! Tensor keys tell the sizes apart (`flux2_klein_4b` / `flux2_klein_9b` in
@@ -158,7 +157,6 @@ const fn spec(
         custom_nodes: &[],
         core_nodes: &[],
         min_comfyui: None,
-        int8_fast_model_type: Some("flux2"),
         modes: MODES,
         negative_prompt,
         resolution_multiple: 16,
