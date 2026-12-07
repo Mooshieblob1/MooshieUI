@@ -52,7 +52,7 @@ class ValidationTests(unittest.TestCase):
         self.assertEqual(nb.get("nbformat"), 4)
         self.assertGreaterEqual(len(nb.get("cells", [])), 2)
         code = "".join(nb["cells"][1]["source"])
-        self.assertIn('COMFYUI_REF = "v0.46.2"', code)
+        self.assertIn('COMFYUI_REF = "v0.47.0"', code)
         self.assertIn("PAID_COMPUTE_UNITS_CONFIRMED", code)
         self.assertIn("MOUNT_GOOGLE_DRIVE", code)
         self.assertIn("runtime.unassign()", code)
@@ -72,7 +72,7 @@ class ProxyServerTests(unittest.IsolatedAsyncioTestCase):
         async def handle_stats(_req: web.Request) -> web.Response:
             return web.json_response(
                 {
-                    "system": {"comfyui_version": "0.46.2"},
+                    "system": {"comfyui_version": "0.47.0"},
                     "devices": [
                         {
                             "name": "cuda:0 NVIDIA L4",
@@ -188,7 +188,7 @@ class ProxyServerTests(unittest.IsolatedAsyncioTestCase):
         ) as resp:
             self.assertEqual(resp.status, 200)
             data = await resp.json()
-            self.assertEqual(data["system"]["comfyui_version"], "0.46.2")
+            self.assertEqual(data["system"]["comfyui_version"], "0.47.0")
 
         async with self.client.get(
             f"{self.base_url}/object_info_gz", headers=self.auth_headers()
