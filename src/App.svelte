@@ -124,6 +124,8 @@
   import StyleEditor from "./lib/components/generation/StyleEditor.svelte";
   import StyleThumbnailLightbox from "./lib/components/generation/StyleThumbnailLightbox.svelte";
   import PresetEditor from "./lib/components/generation/PresetEditor.svelte";
+  import ModelCategoriesModal from "./lib/components/generation/ModelCategoriesModal.svelte";
+  import { modelCategories } from "./lib/stores/modelCategories.svelte.js";
   import { styleEditors } from "./lib/stores/styleEditors.svelte.js";
   import ReportErrorModal from "./lib/components/errors/ReportErrorModal.svelte";
   import ErrorGallery from "./lib/components/errors/ErrorGallery.svelte";
@@ -5767,3 +5769,7 @@
 
 <!-- Same reason: the style list that opens this lives in the bottom panel. -->
 <StyleThumbnailLightbox />
+
+{#if modelCategories.modalOpen}
+  <ModelCategoriesModal onclose={() => modelCategories.closeModal()} />
+{/if}

@@ -1,14 +1,18 @@
 <script lang="ts">
   import { untrack } from "svelte";
   import { locale } from "../../stores/locale.svelte.js";
+  import { modelCategories, type ModelCategoryTarget } from "../../stores/modelCategories.svelte.js";
+  import { categoryContrastText } from "../../utils/modelCategorySearch.js";
   import { formatUsd } from "../../utils/openrouterUi.js";
   import { portal } from "../../utils/portal.js";
+  import CategoryAssignPopover, { type CategoryAssignItem } from "./CategoryAssignPopover.svelte";
   import {
     countByTab,
     extractLocalFolders,
     filterModelEntries,
     groupEntriesBySource,
     resolveQuickEntries,
+    type ModelPickerCategoryFilter,
     type ModelPickerEntry,
     type ModelPickerSource,
     type ModelPickerTab,
@@ -43,10 +47,48 @@
   let search = $state("");
   let activeTab = $state<ModelPickerTab>("all");
   let folderFilter = $state<string | null>(null);
+  let selectedCategoryIds = $state<string[]>([]);
+  let uncategorizedOnly = $state(false);
+  let assignTarget = $state<{
+    items: CategoryAssignItem[];
+    x: number;
+    y: number;
+    anchorRect?: { left: number; top: number; right: number; bottom: number };
+  } | null>(null);
   let highlightedIndex = $state(-1);
   let listBodyEl = $state<HTMLDivElement | null>(null);
 
-  const counts = $derived(countByTab(entries, search));
+  const activeCategoryIds = $derived(
+    selectedCategoryIds.filter((id) => modelCategories.categories.some((c) => c.id === id)),
+  );
+
+  const categoryFilter = $derived<ModelPickerCategoryFilter>({
+    categories: modelCategories.categories,
+    assignments: modelCategories.assignments,
+    activeCategoryIds,
+    uncategorizedOnly,
+  });
+
+  const localCategoryTargets = $derived<ModelCategoryTarget[]>(
+    entries
+      .filter((e): e is ModelPickerEntry & { categoryKind: "checkpoint" | "diffusion"; categoryFilename: string } =>
+        Boolean(e.categoryKind && e.categoryFilename),
+      )
+      .map((e) => ({ kind: e.categoryKind, filename: e.categoryFilename })),
+  );
+
+  const categoryCounts = $derived(modelCategories.countsForItems(localCategoryTargets));
+
+  function toggleCategoryFilter(categoryId: string) {
+    uncategorizedOnly = false;
+    if (selectedCategoryIds.includes(categoryId)) {
+      selectedCategoryIds = selectedCategoryIds.filter((id) => id !== categoryId);
+    } else {
+      selectedCategoryIds = [...selectedCategoryIds, categoryId];
+    }
+  }
+
+  const counts = $derived(countByTab(entries, search, categoryFilter));
   const localFolders = $derived(extractLocalFolders(entries));
 
   const tabDefinitions: { id: ModelPickerTab; labelKey: string }[] = [
@@ -71,7 +113,7 @@
   });
 
   const filteredEntries = $derived(
-    filterModelEntries(entries, activeTab, search, folderFilter),
+    filterModelEntries(entries, activeTab, search, folderFilter, categoryFilter),
   );
 
   const groupedSections = $derived(
@@ -89,7 +131,7 @@
   const pinSet = $derived(new Set(pinnedKeys));
 
   const quickEntries = $derived(
-    activeTab === "all" && search.trim() === ""
+    activeTab === "all" && search.trim() === "" && activeCategoryIds.length === 0 && !uncategorizedOnly
       ? resolveQuickEntries(entries, pinnedKeys, recentKeys, 5)
       : { pinned: [] as ModelPickerEntry[], recent: [] as ModelPickerEntry[] },
   );
@@ -142,6 +184,7 @@
 
   $effect(() => {
     const onKey = (e: KeyboardEvent) => {
+      if (assignTarget || modelCategories.modalOpen) return;
       if (e.key === "Escape") {
         e.preventDefault();
         e.stopImmediatePropagation();
@@ -166,7 +209,10 @@
       }
       if (e.key === "Enter") {
         const active = document.activeElement;
-        if (active instanceof HTMLElement && active.dataset.pinBtn === "true") {
+        if (
+          active instanceof HTMLElement &&
+          (active.dataset.pinBtn === "true" || active.dataset.catBtn === "true")
+        ) {
           return;
         }
         const idx =
@@ -193,12 +239,26 @@
   {@const isHighlighted = idx >= 0 && idx === highlightedIndex}
   {@const isPinned = pinSet.has(entry.key)}
   {@const dlHint = entry.source === "download" ? downloadStatusHint(entry) : null}
+  {@const entryCategories = entry.categoryKind && entry.categoryFilename
+    ? modelCategories.categoriesFor(entry.categoryKind, entry.categoryFilename)
+    : []}
   <div
+    role="group"
     class="group flex items-stretch rounded-lg border transition-colors {isSelected
       ? 'border-indigo-500 bg-indigo-500/15'
       : isHighlighted
         ? 'border-indigo-500/70 bg-neutral-800/90'
         : 'border-neutral-800 bg-neutral-950/60 hover:border-neutral-600 hover:bg-neutral-800/70'}"
+    oncontextmenu={(e) => {
+      if (!entry.categoryKind || !entry.categoryFilename) return;
+      e.preventDefault();
+      e.stopPropagation();
+      assignTarget = {
+        items: [{ kind: entry.categoryKind, filename: entry.categoryFilename, label: entry.label }],
+        x: e.clientX,
+        y: e.clientY,
+      };
+    }}
   >
     <button
       type="button"
@@ -217,7 +277,7 @@
         {/if}
       </div>
 
-      {#if entry.source === "local" && (entry.folder || entry.isDiffusion)}
+      {#if entry.source === "local" && (entry.folder || entry.isDiffusion || entryCategories.length > 0)}
         <div class="mt-1 flex flex-wrap items-center gap-1">
           {#if entry.folder}
             <span class="truncate max-w-44 rounded bg-neutral-800 px-1.5 py-px text-[10px] text-neutral-400">
@@ -229,6 +289,15 @@
               {locale.t("generation.model.picker_split_badge")}
             </span>
           {/if}
+          {#each entryCategories as cat (cat.id)}
+            <span
+              class="inline-flex max-w-32 items-center truncate rounded-full px-1.5 py-px text-[9px] font-medium leading-tight"
+              style="background-color: {cat.color}; color: {categoryContrastText(cat.color)};"
+              title={cat.name}
+            >
+              {cat.name}
+            </span>
+          {/each}
         </div>
       {:else if entry.source === "download"}
         <div class="mt-1 flex flex-wrap items-center gap-1">
@@ -293,6 +362,39 @@
         {/if}
       {/if}
     </button>
+
+    {#if entry.categoryKind && entry.categoryFilename}
+      {@const catKind = entry.categoryKind}
+      {@const catFile = entry.categoryFilename}
+      <button
+        type="button"
+        data-cat-btn="true"
+        aria-label={locale.t("model_categories.set_categories")}
+        title={locale.t("model_categories.set_categories")}
+        onclick={(e) => {
+          e.stopPropagation();
+          const rect = e.currentTarget.getBoundingClientRect();
+          assignTarget = {
+            items: [{ kind: catKind, filename: catFile, label: entry.label }],
+            x: rect.left,
+            y: rect.bottom + 4,
+            anchorRect: {
+              left: rect.left,
+              top: rect.top,
+              right: rect.right,
+              bottom: rect.bottom,
+            },
+          };
+        }}
+        class="flex shrink-0 items-center justify-center px-1.5 text-xs transition-colors cursor-pointer {entryCategories.length > 0
+          ? 'text-indigo-300 hover:text-indigo-200'
+          : 'text-neutral-600 opacity-0 group-hover:opacity-100 focus:opacity-100 hover:text-neutral-300'}"
+      >
+        <svg xmlns="http://www.w3.org/2000/svg" class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M12.586 2.586A2 2 0 0 0 11.172 2H4a2 2 0 0 0-2 2v7.172a2 2 0 0 0 .586 1.414l8.704 8.704a2.426 2.426 0 0 0 3.42 0l6.58-6.58a2.426 2.426 0 0 0 0-3.42z"/><circle cx="7.5" cy="7.5" r=".5" fill="currentColor"/>
+        </svg>
+      </button>
+    {/if}
 
     <button
       type="button"
@@ -373,6 +475,7 @@
           use:autofocus
           placeholder={locale.t("generation.model.search_placeholder")}
           aria-label={locale.t("generation.model.search_placeholder")}
+          title={locale.t("model_categories.search_hint")}
           class="w-full rounded-lg border border-neutral-700 bg-neutral-950 pl-3 pr-8 py-1.5 text-xs text-neutral-100 placeholder:text-neutral-500 focus:border-indigo-500 focus:outline-none"
         />
         {#if search}
@@ -429,6 +532,57 @@
           {/each}
         </div>
       {/if}
+
+      <div class="flex flex-wrap items-center gap-1 pt-0.5">
+        <button
+          type="button"
+          onclick={() => { selectedCategoryIds = []; uncategorizedOnly = false; }}
+          class="rounded-full border px-2 py-0.5 text-[10px] transition-colors cursor-pointer {activeCategoryIds.length === 0 && !uncategorizedOnly
+            ? 'border-indigo-500 bg-indigo-500/20 text-indigo-100 font-medium'
+            : 'border-neutral-800 bg-neutral-950/60 text-neutral-400 hover:border-neutral-600 hover:text-neutral-200'}"
+        >
+          {locale.t("model_categories.filter_all")}
+        </button>
+        {#each modelCategories.categories as cat (cat.id)}
+          {@const active = activeCategoryIds.includes(cat.id)}
+          {@const count = categoryCounts.byCategory[cat.id] ?? 0}
+          <button
+            type="button"
+            onclick={() => toggleCategoryFilter(cat.id)}
+            title={cat.name}
+            class="inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] transition-colors cursor-pointer {active
+              ? 'font-medium'
+              : 'border-neutral-800 bg-neutral-950/60 text-neutral-300 hover:border-neutral-600'}"
+            style={active ? `background-color: ${cat.color}; border-color: ${cat.color}; color: ${categoryContrastText(cat.color)};` : ''}
+          >
+            {#if !active}
+              <span class="h-2 w-2 shrink-0 rounded-full" style="background-color: {cat.color};" aria-hidden="true"></span>
+            {/if}
+            <span class="max-w-32 truncate">{cat.name}</span>
+            <span class="tabular-nums opacity-75">{count}</span>
+          </button>
+        {/each}
+        {#if modelCategories.categories.length > 0}
+          <button
+            type="button"
+            onclick={() => { uncategorizedOnly = !uncategorizedOnly; if (uncategorizedOnly) selectedCategoryIds = []; }}
+            class="rounded-full border px-2 py-0.5 text-[10px] transition-colors cursor-pointer {uncategorizedOnly
+              ? 'border-indigo-500 bg-indigo-500/20 text-indigo-100 font-medium'
+              : 'border-neutral-800 bg-neutral-950/60 text-neutral-400 hover:border-neutral-600 hover:text-neutral-200'}"
+          >
+            {locale.t("model_categories.filter_uncategorized")}
+            <span class="ml-0.5 tabular-nums opacity-75">{categoryCounts.uncategorized}</span>
+          </button>
+        {/if}
+        <button
+          type="button"
+          onclick={() => modelCategories.openModal()}
+          title={locale.t("model_categories.manage_tip")}
+          class="ml-auto rounded-full border border-neutral-800 bg-neutral-950/60 px-2 py-0.5 text-[10px] text-indigo-300 transition-colors hover:border-indigo-500/60 hover:text-indigo-200 cursor-pointer"
+        >
+          + {locale.t("model_categories.manage")}
+        </button>
+      </div>
     </div>
 
     {#if showQuickStrip}
@@ -510,3 +664,13 @@
     </div>
   </div>
 </div>
+
+{#if assignTarget}
+  <CategoryAssignPopover
+    items={assignTarget.items}
+    x={assignTarget.x}
+    y={assignTarget.y}
+    anchorRect={assignTarget.anchorRect}
+    onclose={() => { assignTarget = null; }}
+  />
+{/if}

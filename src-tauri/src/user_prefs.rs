@@ -71,6 +71,8 @@ pub struct UserPrefs {
     pub anime_scene: Option<serde_json::Value>,
     /// Custom keyboard shortcut bindings.
     pub shortcuts: Option<serde_json::Value>,
+    /// User-defined model categories and checkpoint/diffusion/LoRA assignments.
+    pub model_categories: Option<serde_json::Value>,
     /// True once the desktop app has merged its own saved data into this file
     /// (the one-time move from per-mode storage to this shared file).
     pub desktop_merged: Option<bool>,
@@ -250,5 +252,40 @@ mod tests {
             Some("prefs.before-merge-etc.json")
         );
         assert_eq!(pre_merge_backup_name("../.."), None);
+    }
+
+    #[test]
+    fn merge_over_keeps_and_replaces_model_categories() {
+        let cats = json!({
+            "categories": [{ "id": "cat_1", "name": "Anime", "color": "#4f46e5" }],
+            "assignments": { "checkpoint:anime/model.safetensors": ["cat_1"] }
+        });
+        let existing = UserPrefs {
+            notes: Some(json!({ "text": "keep" })),
+            model_categories: Some(cats.clone()),
+            ..Default::default()
+        };
+        let keep_incoming = UserPrefs {
+            notes: Some(json!({ "text": "updated" })),
+            ..Default::default()
+        };
+        let kept = merge_over(existing.clone(), keep_incoming).unwrap();
+        assert_eq!(kept.model_categories, Some(cats));
+        assert_eq!(kept.notes, Some(json!({ "text": "updated" })));
+
+        let next_cats = json!({
+            "categories": [
+                { "id": "cat_1", "name": "Anime", "color": "#4f46e5" },
+                { "id": "cat_2", "name": "Realistic", "color": "#22c55e" }
+            ],
+            "assignments": { "lora:style.safetensors": ["cat_2"] }
+        });
+        let replace_incoming = UserPrefs {
+            model_categories: Some(next_cats.clone()),
+            ..Default::default()
+        };
+        let replaced = merge_over(existing, replace_incoming).unwrap();
+        assert_eq!(replaced.model_categories, Some(next_cats));
+        assert_eq!(replaced.notes, Some(json!({ "text": "keep" })));
     }
 }

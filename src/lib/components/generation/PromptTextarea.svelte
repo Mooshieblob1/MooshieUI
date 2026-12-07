@@ -5,9 +5,20 @@
   import { locale } from "../../stores/locale.svelte.js";
   import { shortcuts } from "../../stores/shortcuts.svelte.js";
   import { generation } from "../../stores/generation.svelte.js";
+  import { models } from "../../stores/models.svelte.js";
+  import { modelCategories } from "../../stores/modelCategories.svelte.js";
   import { promptPresets } from "../../stores/promptPresets.svelte.js";
   import { loraKeywords, normalizeKeyword } from "../../stores/loraKeywords.svelte.js";
   import { loraTriggers } from "../../stores/loraTriggers.svelte.js";
+  import { h3UserLoraChoices } from "../../utils/h3Models.js";
+  import {
+    categoryContrastText,
+    filterLoraAutocomplete,
+    findLoraAutocompleteContext,
+    formatLoraInsertion,
+    type LoraAutocompleteContext,
+    type LoraAutocompleteMatch,
+  } from "../../utils/modelCategorySearch.js";
   import { triggerParts } from "../../utils/loraTriggerText.js";
   import {
     renderHighlightedPrompt,
@@ -166,6 +177,10 @@
     }
   }
   let suggestions = $state<Suggestion[]>([]);
+  let loraAutocompleteActive = $state(false);
+  let loraSuggestions = $state<LoraAutocompleteMatch[]>([]);
+  let loraCategoryFilterId = $state<string | null>(null);
+  let loraContext = $state<LoraAutocompleteContext | null>(null);
   let selectedIndex = $state(0);
   let showSuggestions = $state(false);
   let dropdownTop = $state(0);
@@ -430,10 +445,55 @@
     if (!tagAssist) {
       showSuggestions = false;
       suggestions = [];
+      loraAutocompleteActive = false;
+      loraSuggestions = [];
+      loraContext = null;
       return;
     }
-    const result = getCurrentTagFragment();
     const pos = textareaEl?.selectionStart ?? 0;
+
+    if (autocomplete.enabled) {
+      const ctx = findLoraAutocompleteContext(value, pos);
+      if (ctx) {
+        const availableLoras =
+          generation.mode === "video"
+            ? h3UserLoraChoices(
+                models.h3VideoLoras,
+                generation.videoTurboEnabled ? generation.videoTurboLora : null,
+              )
+            : models.imageLorasFor(generation.modelFamily);
+        const activeIds =
+          loraCategoryFilterId && modelCategories.categories.some((c) => c.id === loraCategoryFilterId)
+            ? [loraCategoryFilterId]
+            : [];
+        loraAutocompleteActive = true;
+        loraContext = ctx;
+        suggestions = [];
+        loraSuggestions = filterLoraAutocomplete(
+          availableLoras,
+          ctx.query,
+          modelCategories.categories,
+          modelCategories.assignments,
+          activeIds,
+          Math.max(autocomplete.maxResults, 30),
+        );
+        selectedIndex = 0;
+        showSuggestions =
+          loraSuggestions.length > 0 ||
+          modelCategories.categories.length > 0 ||
+          ctx.query.length > 0;
+        if (showSuggestions) {
+          positionDropdown();
+        }
+        return;
+      }
+    }
+
+    loraAutocompleteActive = false;
+    loraSuggestions = [];
+    loraContext = null;
+
+    const result = getCurrentTagFragment();
 
     // The caret has to be on the tag name itself: inside a weight opener like
     // `1.2::` there is nothing to complete yet, and past a closer like `::` or
@@ -519,6 +579,34 @@
     const maxTop = Math.max(VIEWPORT_MARGIN, viewportHeight - VIEWPORT_MARGIN - DROPDOWN_MAX_HEIGHT);
     const desiredDropdownTop = rect.top;
     dropdownTop = Math.min(Math.max(desiredDropdownTop, minTop), maxTop);
+  }
+
+  function acceptLoraSuggestion(match: LoraAutocompleteMatch) {
+    if (!textareaEl) return;
+    const ctx = findLoraAutocompleteContext(value, textareaEl.selectionStart) ?? loraContext;
+    if (!ctx) return;
+
+    undoStack = [...undoStack, value];
+    redoStack = [];
+
+    const before = value.slice(0, ctx.replaceStart);
+    const after = value.slice(ctx.replaceEnd);
+    const inserted = formatLoraInsertion(match.name, ctx.hasTrailingWeight);
+    const needsCommaSuffix = !ctx.hasTrailingWeight && !/^\s*,/.test(after);
+    const suffix = needsCommaSuffix ? ", " : "";
+
+    value = before + inserted + suffix + after;
+    showSuggestions = false;
+    loraAutocompleteActive = false;
+    loraSuggestions = [];
+    loraContext = null;
+
+    const cursorPos = (before + inserted + suffix).length;
+    requestAnimationFrame(() => {
+      textareaEl?.focus();
+      textareaEl?.setSelectionRange(cursorPos, cursorPos);
+      syncSelectionRange();
+    });
   }
 
   function acceptSuggestion(tag: Suggestion) {
@@ -735,19 +823,30 @@
 
     // Autocomplete navigation
     if (showSuggestions) {
+      const count = loraAutocompleteActive ? loraSuggestions.length : suggestions.length;
       if (e.key === "ArrowDown") {
         e.preventDefault();
-        selectedIndex = (selectedIndex + 1) % suggestions.length;
+        if (count > 0) selectedIndex = (selectedIndex + 1) % count;
         return;
       }
       if (e.key === "ArrowUp") {
         e.preventDefault();
-        selectedIndex = (selectedIndex - 1 + suggestions.length) % suggestions.length;
+        if (count > 0) selectedIndex = (selectedIndex - 1 + count) % count;
         return;
       }
       if (e.key === "Tab" || (e.key === "Enter" && !e.ctrlKey && !e.metaKey && !e.shiftKey)) {
-        e.preventDefault();
-        acceptSuggestion(suggestions[selectedIndex]);
+        if (loraAutocompleteActive) {
+          const hit = loraSuggestions[selectedIndex];
+          if (hit) {
+            e.preventDefault();
+            acceptLoraSuggestion(hit);
+          }
+          return;
+        }
+        if (suggestions[selectedIndex]) {
+          e.preventDefault();
+          acceptSuggestion(suggestions[selectedIndex]);
+        }
         return;
       }
       if (e.key === "Enter" && e.shiftKey) {
@@ -1393,6 +1492,45 @@
     };
   }
 
+  function bindLoraCategoryButton(node: HTMLButtonElement, value: string | null) {
+    const offMouseDown = on(node, "mousedown", (e) => e.preventDefault());
+    const offClick = on(node, "click", () => {
+      loraCategoryFilterId = value === null ? null : (loraCategoryFilterId === value ? null : value);
+    });
+    return {
+      update(nextValue: string | null) {
+        value = nextValue;
+      },
+      destroy() {
+        offMouseDown();
+        offClick();
+      },
+    };
+  }
+
+  function bindLoraSuggestionButton(
+    node: HTMLButtonElement,
+    initial: { match: LoraAutocompleteMatch; index: number },
+  ) {
+    let current = initial;
+    const offMouseDown = on(node, "mousedown", (e) => {
+      e.preventDefault();
+      acceptLoraSuggestion(current.match);
+    });
+    const offMouseEnter = on(node, "mouseenter", () => {
+      selectedIndex = current.index;
+    });
+    return {
+      update(next: { match: LoraAutocompleteMatch; index: number }) {
+        current = next;
+      },
+      destroy() {
+        offMouseDown();
+        offMouseEnter();
+      },
+    };
+  }
+
   $effect(() => {
     if (!showSuggestions) return;
     const reposition = () => positionDropdown();
@@ -1405,9 +1543,10 @@
   });
 
   $effect(() => {
-    // Only re-run when categoryFilter changes; avoid re-tracking value/showSuggestions
+    // Only re-run when categoryFilter or loraCategoryFilterId changes; avoid re-tracking value/showSuggestions
     // (handleInput already drives updateSuggestions on typing).
     categoryFilter;
+    loraCategoryFilterId;
     untrack(() => {
       if (showSuggestions) {
         updateSuggestions();
@@ -1421,6 +1560,10 @@
     // silently hides the panel for later tags with no match in it (issue #342).
     if (!showSuggestions) {
       categoryFilter = null;
+      loraCategoryFilterId = null;
+      loraAutocompleteActive = false;
+      loraSuggestions = [];
+      loraContext = null;
     }
   });
 </script>
@@ -1727,43 +1870,113 @@
       class="fixed z-[200] w-80 max-h-60 overflow-y-auto bg-neutral-800 border border-neutral-600 rounded-lg shadow-xl"
       style="top: {dropdownTop}px; left: {dropdownLeft}px;"
     >
-      <div class="sticky top-0 z-10 border-b border-neutral-700 bg-neutral-800/95 p-2 backdrop-blur-sm">
-        <div class="flex flex-wrap gap-1">
-          {#each categoryOptions as option (option.value ?? "all")}
+      {#if loraAutocompleteActive}
+        <div class="sticky top-0 z-10 border-b border-neutral-700 bg-neutral-800/95 p-2 backdrop-blur-sm">
+          <div class="flex flex-wrap items-center gap-1">
+            <span class="mr-1 text-[10px] font-medium uppercase tracking-wide text-neutral-400">
+              {locale.t("generation.prompt.lora_autocomplete_title")}
+            </span>
+            {#if modelCategories.categories.length > 0}
+              <button
+                type="button"
+                class="rounded-full border px-2 py-0.5 text-[10px] transition-colors cursor-pointer {loraCategoryFilterId === null
+                  ? 'border-indigo-500/60 bg-indigo-500/15 text-indigo-200'
+                  : 'border-neutral-700 text-neutral-400 hover:border-neutral-500 hover:text-neutral-200'}"
+                use:bindLoraCategoryButton={null}
+              >
+                {locale.t("model_categories.filter_all")}
+              </button>
+              {#each modelCategories.categories as cat (cat.id)}
+                {@const active = loraCategoryFilterId === cat.id}
+                <button
+                  type="button"
+                  class="inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] transition-colors cursor-pointer {active
+                    ? 'font-medium'
+                    : 'border-neutral-700 text-neutral-300 hover:border-neutral-500'}"
+                  style={active ? `background-color: ${cat.color}; border-color: ${cat.color}; color: ${categoryContrastText(cat.color)};` : ''}
+                  use:bindLoraCategoryButton={cat.id}
+                >
+                  {#if !active}
+                    <span class="h-1.5 w-1.5 shrink-0 rounded-full" style="background-color: {cat.color};" aria-hidden="true"></span>
+                  {/if}
+                  <span class="max-w-24 truncate">{cat.name}</span>
+                </button>
+              {/each}
+            {/if}
+          </div>
+        </div>
+        {#if loraSuggestions.length === 0}
+          <div class="px-3 py-3 text-center text-xs text-neutral-500">
+            {locale.t("generation.prompt.lora_autocomplete_empty")}
+          </div>
+        {:else}
+          {#each loraSuggestions as match, i (match.name)}
             <button
               type="button"
-              class="rounded-full border px-2 py-0.5 text-[10px] transition-colors cursor-pointer {categoryFilter === option.value
-                ? 'border-indigo-500/60 bg-indigo-500/15 text-indigo-200'
-                : 'border-neutral-700 text-neutral-400 hover:border-neutral-500 hover:text-neutral-200'}"
-              use:bindCategoryButton={option.value}
+              class="w-full text-left px-3 py-1.5 text-xs flex flex-col gap-0.5 transition-colors cursor-pointer
+                {i === selectedIndex ? 'bg-indigo-600/40 text-white' : 'text-neutral-200 hover:bg-neutral-700'}"
+              use:bindLoraSuggestionButton={{ match, index: i }}
             >
-              {option.label}
+              <div class="flex items-center justify-between gap-2 min-w-0">
+                <span class="truncate font-medium">{match.displayName}</span>
+                {#if match.folder}
+                  <span class="shrink-0 max-w-28 truncate text-[10px] text-neutral-400">{match.folder}</span>
+                {/if}
+              </div>
+              {#if match.categories.length > 0}
+                <div class="flex flex-wrap gap-1">
+                  {#each match.categories as cat (cat.id)}
+                    <span
+                      class="inline-flex max-w-28 items-center truncate rounded-full px-1.5 py-px text-[9px] font-medium leading-tight"
+                      style="background-color: {cat.color}; color: {categoryContrastText(cat.color)};"
+                    >
+                      {cat.name}
+                    </span>
+                  {/each}
+                </div>
+              {/if}
             </button>
           {/each}
+        {/if}
+      {:else}
+        <div class="sticky top-0 z-10 border-b border-neutral-700 bg-neutral-800/95 p-2 backdrop-blur-sm">
+          <div class="flex flex-wrap gap-1">
+            {#each categoryOptions as option (option.value ?? "all")}
+              <button
+                type="button"
+                class="rounded-full border px-2 py-0.5 text-[10px] transition-colors cursor-pointer {categoryFilter === option.value
+                  ? 'border-indigo-500/60 bg-indigo-500/15 text-indigo-200'
+                  : 'border-neutral-700 text-neutral-400 hover:border-neutral-500 hover:text-neutral-200'}"
+                use:bindCategoryButton={option.value}
+              >
+                {option.label}
+              </button>
+            {/each}
+          </div>
         </div>
-      </div>
-      {#each suggestions as tag, i (tag.n)}
-        <button
-          type="button"
-          class="w-full text-left px-3 py-1.5 text-sm flex items-center justify-between gap-2 transition-colors cursor-pointer
-            {i === selectedIndex ? 'bg-indigo-600/40 text-white' : 'text-neutral-300 hover:bg-neutral-700'}"
-          use:bindSuggestionButton={{ tag, index: i }}
-        >
-          {#if tag.loraFile}
-            <span class="text-amber-300 truncate" title={locale.t("generation.prompt.lora_keyword_title", { lora: tag.loraLabel ?? tag.loraFile })}>
-              {tag.n}
-            </span>
-            <span class="text-[10px] px-1.5 py-0.5 rounded border border-amber-500/40 bg-amber-500/10 text-amber-300 shrink-0">
-              {locale.t("generation.prompt.lora_keyword_badge")}
-            </span>
-          {:else}
-            <span class={CATEGORY_COLORS[tag.c] ?? "text-neutral-300"}>
-              {formatTagForDisplay(tag.n)}
-            </span>
-            <span class="text-xs text-neutral-500 shrink-0">{formatTagCount(tag)}</span>
-          {/if}
-        </button>
-      {/each}
+        {#each suggestions as tag, i (tag.n)}
+          <button
+            type="button"
+            class="w-full text-left px-3 py-1.5 text-sm flex items-center justify-between gap-2 transition-colors cursor-pointer
+              {i === selectedIndex ? 'bg-indigo-600/40 text-white' : 'text-neutral-300 hover:bg-neutral-700'}"
+            use:bindSuggestionButton={{ tag, index: i }}
+          >
+            {#if tag.loraFile}
+              <span class="text-amber-300 truncate" title={locale.t("generation.prompt.lora_keyword_title", { lora: tag.loraLabel ?? tag.loraFile })}>
+                {tag.n}
+              </span>
+              <span class="text-[10px] px-1.5 py-0.5 rounded border border-amber-500/40 bg-amber-500/10 text-amber-300 shrink-0">
+                {locale.t("generation.prompt.lora_keyword_badge")}
+              </span>
+            {:else}
+              <span class={CATEGORY_COLORS[tag.c] ?? "text-neutral-300"}>
+                {formatTagForDisplay(tag.n)}
+              </span>
+              <span class="text-xs text-neutral-500 shrink-0">{formatTagCount(tag)}</span>
+            {/if}
+          </button>
+        {/each}
+      {/if}
     </div>
   {/if}
   <ContextMenu

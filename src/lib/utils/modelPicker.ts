@@ -1,4 +1,11 @@
 import { estimateComfyImageUsd, type ComfyPartnerImageSpec } from "./comfyImageModels.js";
+import {
+  matchesModelCategoryFilter,
+  modelCategoryKey,
+  parseCategoryQuery,
+  type ModelCategoryKind,
+  type ModelCategoryTag,
+} from "./modelCategorySearch.js";
 import { formatUsd } from "./openrouterUi.js";
 
 export type ModelPickerSource = "local" | "download" | "comfy" | "novelai";
@@ -28,6 +35,15 @@ export interface ModelPickerEntry {
   costLabel?: string;
   isDiffusion?: boolean;
   isCurated?: boolean;
+  categoryKind?: Extract<ModelCategoryKind, "checkpoint" | "diffusion">;
+  categoryFilename?: string;
+}
+
+export interface ModelPickerCategoryFilter {
+  categories: readonly ModelCategoryTag[];
+  assignments: Record<string, readonly string[]>;
+  activeCategoryIds: readonly string[];
+  uncategorizedOnly?: boolean;
 }
 
 export const MODEL_PICKER_RECENTS_KEY = "mooshieui.modelPicker.recents.v1";
@@ -58,16 +74,55 @@ export function formatPartnerEntryCost(
   return usd !== null ? `~${formatUsd(usd)}` : gpuSecLabel;
 }
 
-export function matchesModelQuery(entry: ModelPickerEntry, query: string): boolean {
-  const terms = query
-    .trim()
-    .toLowerCase()
-    .split(/\s+/)
-    .filter(Boolean);
-  if (terms.length === 0) return true;
-  const haystack = [entry.label, entry.folder ?? "", entry.value, entry.gateHint ?? ""]
-    .join(" ")
-    .toLowerCase();
+export function matchesModelQuery(
+  entry: ModelPickerEntry,
+  query: string,
+  categoryFilter?: ModelPickerCategoryFilter,
+): boolean {
+  if (!categoryFilter) {
+    const terms = query
+      .trim()
+      .toLowerCase()
+      .split(/\s+/)
+      .filter(Boolean);
+    if (terms.length === 0) return true;
+    const haystack = [entry.label, entry.folder ?? "", entry.value, entry.gateHint ?? ""]
+      .join(" ")
+      .toLowerCase();
+    return terms.every((t) => haystack.includes(t));
+  }
+
+  const parsed = parseCategoryQuery(query, categoryFilter.categories);
+  const validIds = new Set(categoryFilter.categories.map((c) => c.id));
+  const searchTexts = [entry.label, entry.folder ?? "", entry.value, entry.gateHint ?? ""];
+
+  if (entry.categoryKind && entry.categoryFilename) {
+    const key = modelCategoryKey(entry.categoryKind, entry.categoryFilename);
+    return matchesModelCategoryFilter(
+      key,
+      categoryFilter.assignments,
+      categoryFilter.activeCategoryIds,
+      parsed,
+      searchTexts,
+      {
+        uncategorizedOnly: categoryFilter.uncategorizedOnly,
+        validCategoryIds: validIds,
+      },
+    );
+  }
+
+  if (
+    categoryFilter.uncategorizedOnly ||
+    categoryFilter.activeCategoryIds.length > 0 ||
+    parsed.matchedCategoryIds.length > 0 ||
+    parsed.unknownTokens.length > 0
+  ) {
+    return false;
+  }
+
+  if (!parsed.remainingQuery) return true;
+  const haystack = searchTexts.join(" ").toLowerCase();
+  const terms = parsed.remainingQuery.toLowerCase().split(/\s+/).filter(Boolean);
   return terms.every((t) => haystack.includes(t));
 }
 
@@ -76,17 +131,19 @@ export function filterModelEntries(
   tab: ModelPickerTab,
   query: string,
   folderFilter: string | null = null,
+  categoryFilter?: ModelPickerCategoryFilter,
 ): ModelPickerEntry[] {
   return entries.filter((entry) => {
     if (tab !== "all" && entry.source !== tab) return false;
     if (tab === "local" && folderFilter && entry.folder !== folderFilter) return false;
-    return matchesModelQuery(entry, query);
+    return matchesModelQuery(entry, query, categoryFilter);
   });
 }
 
 export function countByTab(
   entries: readonly ModelPickerEntry[],
   query: string,
+  categoryFilter?: ModelPickerCategoryFilter,
 ): Record<ModelPickerTab, number> {
   const counts: Record<ModelPickerTab, number> = {
     all: 0,
@@ -96,7 +153,7 @@ export function countByTab(
     novelai: 0,
   };
   for (const entry of entries) {
-    if (!matchesModelQuery(entry, query)) continue;
+    if (!matchesModelQuery(entry, query, categoryFilter)) continue;
     counts.all += 1;
     counts[entry.source] += 1;
   }
