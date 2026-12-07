@@ -548,8 +548,8 @@ generate_image reuses the owner's last setup for a model (loaders, upscale, face
 and UC preset), so only models listed with a saved setup in get_status can be used; generating once with a model in \
 MooshieUI saves its setup. NovelAI images over MCP are always free ones (Opus, at most 1 megapixel and 28 steps). \
 Prompts take __wildcards__ and {a|b} choices, and saved characters, artist styles and prompt chunks can be added by \
-name (list_library). Images land in the MooshieUI gallery. generate_music makes songs with YuE2 \
-(list_models category music shows whether it is installed) and saves FLAC files on the MooshieUI machine. \
+name (list_library). Images land in the MooshieUI gallery. generate_music makes songs locally with YuE2, ACE-Step 1.5, or MiniMax Music 3 \
+(list_models category music shows which engines and assets are installed) and saves FLAC files on the MooshieUI machine. \
 Check get_status first.";
 
 async fn dispatch(

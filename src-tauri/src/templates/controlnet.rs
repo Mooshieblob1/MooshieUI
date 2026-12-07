@@ -25,13 +25,14 @@ pub fn inject_controlnet(result: &mut WorkflowResult, params: &ControlNetParam) 
 
     // 2. Preprocessor (optional — only when a preset with preprocessing is selected)
     let image_source: (String, u32) = if let Some(ref preprocessor) = params.preprocessor {
-        if !preprocessor.is_empty() {
+        let trimmed = preprocessor.trim();
+        if !trimmed.is_empty() && !trimmed.eq_ignore_ascii_case("none") {
             let preprocess_id = next_id.to_string();
             workflow.insert(
                 preprocess_id.clone(),
                 json!({
-                    "class_type": preprocessor,
-                    "inputs": preprocessor_inputs(preprocessor, &load_img_id, 0)
+                    "class_type": trimmed,
+                    "inputs": preprocessor_inputs(trimmed, &load_img_id, 0)
                 }),
             );
             *next_id += 1;
@@ -115,13 +116,14 @@ pub fn inject_anima_lllite(
     *next_id += 1;
 
     let image_source: (String, u32) = if let Some(ref preprocessor) = params.preprocessor {
-        if !preprocessor.is_empty() {
+        let trimmed = preprocessor.trim();
+        if !trimmed.is_empty() && !trimmed.eq_ignore_ascii_case("none") {
             let preprocess_id = next_id.to_string();
             workflow.insert(
                 preprocess_id.clone(),
                 json!({
-                    "class_type": preprocessor,
-                    "inputs": preprocessor_inputs(preprocessor, &load_img_id, 0)
+                    "class_type": trimmed,
+                    "inputs": preprocessor_inputs(trimmed, &load_img_id, 0)
                 }),
             );
             *next_id += 1;
@@ -297,20 +299,21 @@ pub fn build_preprocessor_preview_workflow(image: &str, preprocessor: &str) -> V
     );
     next_id += 1;
 
-    let image_source = if preprocessor.trim().is_empty() {
-        (load_img_id, 0)
-    } else {
-        let preprocess_id = next_id.to_string();
-        workflow.insert(
-            preprocess_id.clone(),
-            json!({
-                "class_type": preprocessor,
-                "inputs": preprocessor_inputs(preprocessor, &load_img_id, 0)
-            }),
-        );
-        next_id += 1;
-        (preprocess_id, 0)
-    };
+    let image_source =
+        if preprocessor.trim().is_empty() || preprocessor.trim().eq_ignore_ascii_case("none") {
+            (load_img_id, 0)
+        } else {
+            let preprocess_id = next_id.to_string();
+            workflow.insert(
+                preprocess_id.clone(),
+                json!({
+                    "class_type": preprocessor,
+                    "inputs": preprocessor_inputs(preprocessor, &load_img_id, 0)
+                }),
+            );
+            next_id += 1;
+            (preprocess_id, 0)
+        };
 
     append_preprocessor_preview_save(&mut workflow, &mut next_id, &image_source);
 

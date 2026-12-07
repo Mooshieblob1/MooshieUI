@@ -183,6 +183,12 @@ export const DEFAULT_SHORTCUTS: readonly ShortcutDef[] = [
     defaultCombo: "Q",
   },
   {
+    id: "canvas.tool_sam3",
+    scope: "canvas",
+    labelKey: "canvas.sam3.tool",
+    defaultCombo: "W",
+  },
+  {
     id: "canvas.tool_eyedropper",
     scope: "canvas",
     labelKey: "canvas.eyedropper",

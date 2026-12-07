@@ -2717,3 +2717,35 @@ export function onSemanticIndexProgress(
     callback(event.payload as SemanticIndexProgress);
   });
 }
+
+export interface Sam3Point {
+  x: number;
+  y: number;
+}
+
+export interface Sam3MaskResult {
+  mask_base64: string;
+  width: number;
+  height: number;
+}
+
+export async function sam3SegmentImage(params: {
+  imageBase64: string;
+  positivePoints: Sam3Point[];
+  negativePoints: Sam3Point[];
+  textPrompt?: string | null;
+  threshold?: number;
+  modelName?: string | null;
+  workerId?: number | null;
+}): Promise<Sam3MaskResult> {
+  const wid = resolveWorkerArg(params.workerId);
+  return ipcInvoke<Sam3MaskResult>("sam3_segment_image", {
+    imageBase64: params.imageBase64,
+    positivePoints: params.positivePoints,
+    negativePoints: params.negativePoints,
+    textPrompt: params.textPrompt ?? null,
+    threshold: params.threshold ?? null,
+    modelName: params.modelName ?? null,
+    ...(wid != null ? { workerId: wid } : {}),
+  });
+}

@@ -20,17 +20,35 @@ pub struct MusicCapabilities {
     extended: bool,
     cover_missing_nodes: Vec<String>,
     audio_encoders: Vec<String>,
-    workers: Vec<MusicWorkerCapabilities>,
+    pub(crate) ace_step_15_missing_nodes: Vec<String>,
+    pub(crate) ace_step_15_checkpoints: Vec<String>,
+    pub(crate) ace_step_15_diffusion_models: Vec<String>,
+    pub(crate) ace_step_15_text_encoders: Vec<String>,
+    pub(crate) ace_step_15_vaes: Vec<String>,
+    pub(crate) minimax_music_3_missing_nodes: Vec<String>,
+    pub(crate) minimax_music_3_diffusion_models: Vec<String>,
+    pub(crate) minimax_music_3_text_encoders: Vec<String>,
+    pub(crate) minimax_music_3_vaes: Vec<String>,
+    pub(crate) workers: Vec<MusicWorkerCapabilities>,
 }
 
 #[derive(Clone, Serialize)]
 pub struct MusicWorkerCapabilities {
-    worker_id: u32,
+    pub(crate) worker_id: u32,
     missing_nodes: Vec<String>,
     checkpoints: Vec<String>,
     extended: bool,
     cover_missing_nodes: Vec<String>,
     audio_encoders: Vec<String>,
+    ace_step_15_missing_nodes: Vec<String>,
+    ace_step_15_checkpoints: Vec<String>,
+    ace_step_15_diffusion_models: Vec<String>,
+    ace_step_15_text_encoders: Vec<String>,
+    ace_step_15_vaes: Vec<String>,
+    minimax_music_3_missing_nodes: Vec<String>,
+    minimax_music_3_diffusion_models: Vec<String>,
+    minimax_music_3_text_encoders: Vec<String>,
+    minimax_music_3_vaes: Vec<String>,
 }
 
 pub(crate) fn model_names(info: &Value, node: &str, field: &str) -> Vec<String> {
@@ -51,31 +69,125 @@ pub(crate) fn model_names(info: &Value, node: &str, field: &str) -> Vec<String> 
         .collect()
 }
 
+fn is_ace_step_15_model(name: &str) -> bool {
+    let lower = name.to_lowercase();
+    (lower.contains("ace_step") || lower.contains("acestep") || lower.contains("ace-step"))
+        && !(lower.contains("v1_") || lower.contains("1.0") || lower.contains("v1.0"))
+}
+
+fn is_ace_step_15_text_encoder(name: &str) -> bool {
+    let lower = name.to_lowercase();
+    lower.contains("ace15")
+        || lower.contains("ace_1.5")
+        || lower.contains("ace1.5")
+        || lower.contains("acestep")
+        || lower.contains("ace_step")
+        || lower.contains("ace-step")
+}
+
+fn is_ace_step_15_vae(name: &str) -> bool {
+    let lower = name.to_lowercase();
+    lower.contains("ace_1.5")
+        || lower.contains("ace1.5")
+        || lower.contains("ace15")
+        || lower.contains("acestep")
+        || lower.contains("ace_step")
+        || lower.contains("ace-step")
+}
+
+fn is_minimax_music_3_model(name: &str) -> bool {
+    let lower = name.to_lowercase();
+    lower.contains("minimax_music3")
+        || lower.contains("minimax-music-3")
+        || lower.contains("minimax_music_3")
+        || lower.contains("minimax-music3")
+}
+
+fn missing_nodes_from(info: &Value, nodes: &[&str]) -> Vec<String> {
+    nodes
+        .iter()
+        .filter(|name| !info[**name].is_object())
+        .map(|name| (*name).to_string())
+        .collect()
+}
+
 pub(crate) fn capabilities_from_info(info: &Value) -> MusicCapabilities {
+    let all_checkpoints = model_names(info, "CheckpointLoaderSimple", "ckpt_name");
+    let all_unets = model_names(info, "UNETLoader", "unet_name");
+    let mut all_clips = model_names(info, "CLIPLoader", "clip_name");
+    if all_clips.is_empty() {
+        all_clips = model_names(info, "DualCLIPLoader", "clip_name1");
+    }
+    let all_vaes = model_names(info, "VAELoader", "vae_name");
+
     MusicCapabilities {
-        missing_nodes: music::REQUIRED_NODES
+        missing_nodes: missing_nodes_from(info, music::REQUIRED_NODES),
+        checkpoints: all_checkpoints
             .iter()
-            .filter(|name| !info[**name].is_object())
-            .map(|name| name.to_string())
-            .collect(),
-        checkpoints: model_names(info, "CheckpointLoaderSimple", "ckpt_name")
-            .into_iter()
             .filter(|name| name.to_lowercase().contains("yue2"))
+            .cloned()
             .collect(),
         extended: music::EXTENDED_NODES
             .iter()
             .all(|node| info[*node].is_object()),
-        cover_missing_nodes: music::COVER_NODES
-            .iter()
-            .filter(|node| !info[**node].is_object())
-            .map(|s| s.to_string())
-            .collect(),
+        cover_missing_nodes: missing_nodes_from(info, music::COVER_NODES),
         audio_encoders: model_names(info, "AudioEncoderLoader", "audio_encoder_name")
             .into_iter()
             .filter(|name| name.to_lowercase().contains("sheetsage2"))
             .collect(),
+        ace_step_15_missing_nodes: missing_nodes_from(info, music::ACE_STEP_15_REQUIRED_NODES),
+        ace_step_15_checkpoints: all_checkpoints
+            .into_iter()
+            .filter(|name| is_ace_step_15_model(name))
+            .collect(),
+        ace_step_15_diffusion_models: all_unets
+            .iter()
+            .filter(|name| is_ace_step_15_model(name))
+            .cloned()
+            .collect(),
+        ace_step_15_text_encoders: all_clips
+            .iter()
+            .filter(|name| is_ace_step_15_text_encoder(name))
+            .cloned()
+            .collect(),
+        ace_step_15_vaes: all_vaes
+            .iter()
+            .filter(|name| is_ace_step_15_vae(name))
+            .cloned()
+            .collect(),
+        minimax_music_3_missing_nodes: missing_nodes_from(
+            info,
+            music::MINIMAX_MUSIC_3_REQUIRED_NODES,
+        ),
+        minimax_music_3_diffusion_models: all_unets
+            .into_iter()
+            .filter(|name| is_minimax_music_3_model(name))
+            .collect(),
+        minimax_music_3_text_encoders: all_clips
+            .into_iter()
+            .filter(|name| is_minimax_music_3_model(name))
+            .collect(),
+        minimax_music_3_vaes: all_vaes
+            .into_iter()
+            .filter(|name| is_minimax_music_3_model(name))
+            .collect(),
         workers: Vec::new(),
     }
+}
+
+fn collect_sorted_dedup(
+    workers: &[MusicWorkerCapabilities],
+    predicate: impl Fn(&MusicWorkerCapabilities) -> bool,
+    extract: impl Fn(&MusicWorkerCapabilities) -> &[String],
+) -> Vec<String> {
+    let mut items: Vec<String> = workers
+        .iter()
+        .filter(|w| predicate(w))
+        .flat_map(|w| extract(w).iter().cloned())
+        .collect();
+    items.sort();
+    items.dedup();
+    items
 }
 
 pub(crate) async fn capabilities(state: &AppState) -> Result<MusicCapabilities, AppError> {
@@ -113,6 +225,15 @@ pub(crate) async fn capabilities(state: &AppState) -> Result<MusicCapabilities, 
                 extended: caps.extended,
                 cover_missing_nodes: caps.cover_missing_nodes,
                 audio_encoders: caps.audio_encoders,
+                ace_step_15_missing_nodes: caps.ace_step_15_missing_nodes,
+                ace_step_15_checkpoints: caps.ace_step_15_checkpoints,
+                ace_step_15_diffusion_models: caps.ace_step_15_diffusion_models,
+                ace_step_15_text_encoders: caps.ace_step_15_text_encoders,
+                ace_step_15_vaes: caps.ace_step_15_vaes,
+                minimax_music_3_missing_nodes: caps.minimax_music_3_missing_nodes,
+                minimax_music_3_diffusion_models: caps.minimax_music_3_diffusion_models,
+                minimax_music_3_text_encoders: caps.minimax_music_3_text_encoders,
+                minimax_music_3_vaes: caps.minimax_music_3_vaes,
             },
         ))
     }))
@@ -128,6 +249,8 @@ pub(crate) async fn capabilities(state: &AppState) -> Result<MusicCapabilities, 
     caps.workers = candidates.into_iter().map(|(_, caps)| caps).collect();
     if caps.workers.iter().any(|w| w.missing_nodes.is_empty()) {
         caps.missing_nodes.clear();
+    } else if let Some(first) = caps.workers.first() {
+        caps.missing_nodes = first.missing_nodes.clone();
     }
     if caps
         .workers
@@ -140,22 +263,71 @@ pub(crate) async fn capabilities(state: &AppState) -> Result<MusicCapabilities, 
         .workers
         .iter()
         .any(|w| w.extended && w.missing_nodes.is_empty());
-    caps.checkpoints = caps
+    caps.checkpoints = collect_sorted_dedup(
+        &caps.workers,
+        |w| w.missing_nodes.is_empty(),
+        |w| &w.checkpoints,
+    );
+    caps.audio_encoders = collect_sorted_dedup(
+        &caps.workers,
+        |w| w.cover_missing_nodes.is_empty(),
+        |w| &w.audio_encoders,
+    );
+
+    if caps
         .workers
         .iter()
-        .filter(|w| w.missing_nodes.is_empty())
-        .flat_map(|w| w.checkpoints.clone())
-        .collect();
-    caps.audio_encoders = caps
+        .any(|w| w.ace_step_15_missing_nodes.is_empty())
+    {
+        caps.ace_step_15_missing_nodes.clear();
+    } else if let Some(first) = caps.workers.first() {
+        caps.ace_step_15_missing_nodes = first.ace_step_15_missing_nodes.clone();
+    }
+    caps.ace_step_15_checkpoints = collect_sorted_dedup(
+        &caps.workers,
+        |w| w.ace_step_15_missing_nodes.is_empty(),
+        |w| &w.ace_step_15_checkpoints,
+    );
+    caps.ace_step_15_diffusion_models = collect_sorted_dedup(
+        &caps.workers,
+        |w| w.ace_step_15_missing_nodes.is_empty(),
+        |w| &w.ace_step_15_diffusion_models,
+    );
+    caps.ace_step_15_text_encoders = collect_sorted_dedup(
+        &caps.workers,
+        |w| w.ace_step_15_missing_nodes.is_empty(),
+        |w| &w.ace_step_15_text_encoders,
+    );
+    caps.ace_step_15_vaes = collect_sorted_dedup(
+        &caps.workers,
+        |w| w.ace_step_15_missing_nodes.is_empty(),
+        |w| &w.ace_step_15_vaes,
+    );
+
+    if caps
         .workers
         .iter()
-        .filter(|w| w.cover_missing_nodes.is_empty())
-        .flat_map(|w| w.audio_encoders.clone())
-        .collect();
-    caps.checkpoints.sort();
-    caps.checkpoints.dedup();
-    caps.audio_encoders.sort();
-    caps.audio_encoders.dedup();
+        .any(|w| w.minimax_music_3_missing_nodes.is_empty())
+    {
+        caps.minimax_music_3_missing_nodes.clear();
+    } else if let Some(first) = caps.workers.first() {
+        caps.minimax_music_3_missing_nodes = first.minimax_music_3_missing_nodes.clone();
+    }
+    caps.minimax_music_3_diffusion_models = collect_sorted_dedup(
+        &caps.workers,
+        |w| w.minimax_music_3_missing_nodes.is_empty(),
+        |w| &w.minimax_music_3_diffusion_models,
+    );
+    caps.minimax_music_3_text_encoders = collect_sorted_dedup(
+        &caps.workers,
+        |w| w.minimax_music_3_missing_nodes.is_empty(),
+        |w| &w.minimax_music_3_text_encoders,
+    );
+    caps.minimax_music_3_vaes = collect_sorted_dedup(
+        &caps.workers,
+        |w| w.minimax_music_3_missing_nodes.is_empty(),
+        |w| &w.minimax_music_3_vaes,
+    );
     Ok(caps)
 }
 
@@ -169,34 +341,184 @@ pub(crate) async fn submit(
     }
     music::validate(&params).map_err(AppError::InvalidWorkflow)?;
     let caps = capabilities(state).await?;
-    if !caps.missing_nodes.is_empty() {
-        return Err(AppError::InvalidWorkflow(format!(
-            "YuE2 support is missing from the running ComfyUI server: {}. Update MooshieUI's managed runtime from the Music page, or update ComfyUI on the remote host, then restart it.",
-            caps.missing_nodes.join(", ")
-        )));
-    }
-    if !caps.checkpoints.contains(&params.checkpoint) {
-        return Err(AppError::InvalidWorkflow(
-            "The selected YuE2 checkpoint is no longer available. Refresh the model list.".into(),
-        ));
-    }
     let seed = if params.seed == -1 {
         (rand::random::<u64>() >> 1) as i64
     } else {
         params.seed
     };
-    let worker = caps.workers.iter().find(|w| w.missing_nodes.is_empty()
-        && w.checkpoints.contains(&params.checkpoint)
-        && (params.sampling.cfg_scale == -1.0 || w.extended))
-        .ok_or_else(|| AppError::InvalidWorkflow("No worker has this checkpoint and the requested music controls. Update MooshieUI's nodes or use automatic guidance.".into()))?;
+
+    let (target_worker_id, graph, backend) = match params.engine.as_str() {
+        music::ENGINE_ACE_STEP_15 => {
+            if !caps.ace_step_15_missing_nodes.is_empty() {
+                return Err(AppError::InvalidWorkflow(format!(
+                    "ACE-Step 1.5 support is missing from the running ComfyUI server: {}. Update ComfyUI (v0.46.2+) and restart it.",
+                    caps.ace_step_15_missing_nodes.join(", ")
+                )));
+            }
+            let te1 = params
+                .text_encoder
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let te2 = params
+                .text_encoder_2
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let vae = params
+                .vae
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+
+            if let Some(worker) = caps.workers.iter().find(|w| {
+                w.ace_step_15_missing_nodes.is_empty()
+                    && w.ace_step_15_checkpoints.contains(&params.checkpoint)
+            }) {
+                (
+                    worker.worker_id,
+                    music::build_ace_step_15_with_loader(&params, seed, true),
+                    "native-acestep15",
+                )
+            } else if caps
+                .ace_step_15_diffusion_models
+                .contains(&params.checkpoint)
+            {
+                let (Some(te1), Some(vae)) = (te1, vae) else {
+                    return Err(AppError::InvalidWorkflow(
+                        "ACE-Step 1.5 split diffusion models require a text encoder and VAE (ace_1.5_vae.safetensors)."
+                            .into(),
+                    ));
+                };
+                let worker = caps
+                    .workers
+                    .iter()
+                    .find(|w| {
+                        w.ace_step_15_missing_nodes.is_empty()
+                            && w.ace_step_15_diffusion_models.contains(&params.checkpoint)
+                            && w.ace_step_15_text_encoders.iter().any(|e| e == te1)
+                            && te2.is_none_or(|t| {
+                                w.ace_step_15_text_encoders.iter().any(|e| e == t)
+                            })
+                            && w.ace_step_15_vaes.iter().any(|v| v == vae)
+                    })
+                    .ok_or_else(|| {
+                        AppError::InvalidWorkflow(
+                            "No worker has the selected ACE-Step 1.5 model, text encoder(s), and VAE installed together. Refresh the model list."
+                                .into(),
+                        )
+                    })?;
+                (
+                    worker.worker_id,
+                    music::build_ace_step_15_with_loader(&params, seed, false),
+                    "native-acestep15",
+                )
+            } else {
+                return Err(AppError::InvalidWorkflow(
+                    "The selected ACE-Step 1.5 model is no longer available. Refresh the model list."
+                        .into(),
+                ));
+            }
+        }
+        music::ENGINE_MINIMAX_MUSIC_3 => {
+            if !caps.minimax_music_3_missing_nodes.is_empty() {
+                return Err(AppError::InvalidWorkflow(format!(
+                    "MiniMax Music 3 support is missing from the running ComfyUI server: {}. Update ComfyUI (v0.46.2+) and restart it.",
+                    caps.minimax_music_3_missing_nodes.join(", ")
+                )));
+            }
+            if !caps
+                .minimax_music_3_diffusion_models
+                .contains(&params.checkpoint)
+            {
+                return Err(AppError::InvalidWorkflow(
+                    "The selected MiniMax Music 3 diffusion model is no longer available. Refresh the model list."
+                        .into(),
+                ));
+            }
+            let te = params
+                .text_encoder
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| {
+                    AppError::InvalidWorkflow("Select a MiniMax Music 3 text encoder.".into())
+                })?;
+            let vae = params
+                .vae
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| {
+                    AppError::InvalidWorkflow(
+                        "Select the MiniMax Music 3 VAE (minimax_music3_dav).".into(),
+                    )
+                })?;
+            let worker = caps
+                .workers
+                .iter()
+                .find(|w| {
+                    w.minimax_music_3_missing_nodes.is_empty()
+                        && w.minimax_music_3_diffusion_models
+                            .contains(&params.checkpoint)
+                        && w.minimax_music_3_text_encoders.iter().any(|e| e == te)
+                        && w.minimax_music_3_vaes.iter().any(|v| v == vae)
+                })
+                .ok_or_else(|| {
+                    AppError::InvalidWorkflow(
+                        "No worker has the selected MiniMax Music 3 model, text encoder, and VAE installed together. Refresh the model list."
+                            .into(),
+                    )
+                })?;
+            (
+                worker.worker_id,
+                music::build_minimax_music_3(&params, seed),
+                "native-minimax-music3",
+            )
+        }
+        _ => {
+            if !caps.missing_nodes.is_empty() {
+                return Err(AppError::InvalidWorkflow(format!(
+                    "YuE2 support is missing from the running ComfyUI server: {}. Update MooshieUI's managed runtime from the Music page, or update ComfyUI on the remote host, then restart it.",
+                    caps.missing_nodes.join(", ")
+                )));
+            }
+            if !caps.checkpoints.contains(&params.checkpoint) {
+                return Err(AppError::InvalidWorkflow(
+                    "The selected YuE2 checkpoint is no longer available. Refresh the model list."
+                        .into(),
+                ));
+            }
+            let worker = caps
+                .workers
+                .iter()
+                .find(|w| {
+                    w.missing_nodes.is_empty()
+                        && w.checkpoints.contains(&params.checkpoint)
+                        && (params.sampling.cfg_scale == -1.0 || w.extended)
+                })
+                .ok_or_else(|| {
+                    AppError::InvalidWorkflow(
+                        "No worker has this checkpoint and the requested music controls. Update MooshieUI's nodes or use automatic guidance."
+                            .into(),
+                    )
+                })?;
+            (
+                worker.worker_id,
+                music::build_with_capabilities(&params, seed, worker.extended),
+                if worker.extended {
+                    "mooshie-yue2-1"
+                } else {
+                    "native-comfyui"
+                },
+            )
+        }
+    };
+
     state.free_llm_vram_for_generation().await;
     let (worker_id, response) = state
         .gpu_manager
-        .submit_prompt_to_worker(
-            worker.worker_id,
-            music::build_with_capabilities(&params, seed, worker.extended),
-            &state.client_id,
-        )
+        .submit_prompt_to_worker(target_worker_id, graph, &state.client_id)
         .await?;
     state.prompt_queue.mark_music(&response.prompt_id);
     state.prompt_queue.insert(&response.prompt_id, owner);
@@ -207,7 +529,7 @@ pub(crate) async fn submit(
     Ok(
         json!({"prompt_id": response.prompt_id, "worker_id": worker_id, "seed": seed.to_string(),
         "kind": if params.task == music::MusicTask::Plan { "plan" } else { "audio" },
-        "backend": if worker.extended { "mooshie-yue2-1" } else { "native-comfyui" }}),
+        "backend": backend}),
     )
 }
 
@@ -341,6 +663,8 @@ async fn history(
     .await?)
 }
 
+const VALID_AUDIO_PREFIXES: &[&str] = &["mooshie_yue2_", "mooshie_acestep15_", "mooshie_mm3_"];
+
 fn audio_output(entry: &Value) -> Result<Option<&Value>, AppError> {
     let Some(output) = entry["outputs"]["8"]["audio"]
         .as_array()
@@ -349,13 +673,15 @@ fn audio_output(entry: &Value) -> Result<Option<&Value>, AppError> {
         return Ok(None);
     };
     let filename = output["filename"].as_str().unwrap_or("");
-    if !filename.starts_with("mooshie_yue2_")
+    if !VALID_AUDIO_PREFIXES
+        .iter()
+        .any(|prefix| filename.starts_with(prefix))
         || !filename.ends_with(".flac")
         || !crate::commands::api::is_single_safe_filename(filename)
         || output["subfolder"] != "audio"
         || output["type"] != "output"
     {
-        return Err(AppError::Other("Unexpected YuE2 audio output path".into()));
+        return Err(AppError::Other("Unexpected music audio output path".into()));
     }
     Ok(Some(output))
 }
@@ -390,9 +716,10 @@ fn completed_status(entry: &Value) -> Result<Value, AppError> {
     let metadata = json!({"abc_truncated": planner["abc_truncated"].as_bool(),
         "semantic_truncated": semantic["semantic_truncated"].as_bool(),
         "score_source": receipt["score_source"].as_str(),
+        "engine": receipt["engine"].as_str(),
         "abc_tokens": planner["abc_tokens"].as_u64(),
         "semantic_frames": semantic["semantic_frames"].as_u64(),
-        "generated_seconds": semantic["generated_seconds"].as_f64(),
+        "generated_seconds": semantic["generated_seconds"].as_f64().or_else(|| receipt["generated_seconds"].as_f64()),
         "cfg_scale": semantic["cfg_scale"].as_f64()});
     if matches!(receipt["kind"].as_str(), Some("plan" | "transcription")) {
         if abc.trim().is_empty() {
@@ -403,9 +730,7 @@ fn completed_status(entry: &Value) -> Result<Value, AppError> {
         );
     }
     let Some(audio) = audio_output(entry)? else {
-        return Ok(
-            json!({"status": "error", "error": "ComfyUI finished without a YuE2 audio file."}),
-        );
+        return Ok(json!({"status": "error", "error": "ComfyUI finished without an audio file."}));
     };
     Ok(
         json!({"status": "completed", "kind": "audio", "filename": audio["filename"], "abc": abc, "metadata": metadata}),
@@ -472,7 +797,7 @@ pub(crate) async fn audio(
     let (base, auth) = worker_endpoint(state, worker_id, prompt_id)?;
     let history = history(state, &base, auth.as_deref(), prompt_id).await?;
     let output = audio_output(&history[prompt_id])?.ok_or_else(|| {
-        AppError::Other("The YuE2 audio is not available in ComfyUI history.".into())
+        AppError::Other("The generated audio is not available in ComfyUI history.".into())
     })?;
     let mut response = crate::comfyui::gpu_manager::apply_bearer_auth(
         state
@@ -877,5 +1202,88 @@ mod tests {
         assert!(state
             .prompt_queue
             .is_owned_by("song", &Some("alice".into())));
+    }
+
+    #[test]
+    fn discovers_ace_step_15_and_minimax_music_3_assets_and_audio_prefixes() {
+        let mut info = json!({
+            "CheckpointLoaderSimple": {"input": {"required": {"ckpt_name": [[
+                "sdxl.safetensors",
+                "ace_step_v1_3.5b.safetensors",
+                "ace_step_1.5_turbo_aio.safetensors",
+                "yue2_3b_bf16.safetensors"
+            ], {}]}}},
+            "UNETLoader": {"input": {"required": {"unet_name": ["COMBO", {"options": [
+                "flux_dev.safetensors",
+                "acestep_v1.5_turbo.safetensors",
+                "minimax_music3_dit_int8_convrot.safetensors"
+            ]}]}}},
+            "CLIPLoader": {"input": {"required": {"clip_name": ["COMBO", {"options": [
+                "clip_l.safetensors",
+                "qwen_0.6b_ace15.safetensors",
+                "qwen_1.7b_ace15.safetensors",
+                "qwen_4b_ace15.safetensors",
+                "minimax_music3_text_encoder_pruned_int8_convrot.safetensors"
+            ]}]}}},
+            "VAELoader": {"input": {"required": {"vae_name": ["COMBO", {"options": [
+                "ae.safetensors",
+                "ace_1.5_vae.safetensors",
+                "minimax_music3_dav.safetensors"
+            ]}]}}}
+        });
+        for node in music::ACE_STEP_15_REQUIRED_NODES
+            .iter()
+            .chain(music::MINIMAX_MUSIC_3_REQUIRED_NODES.iter())
+        {
+            if info[*node].is_null() {
+                info[*node] = json!({});
+            }
+        }
+        let caps = capabilities_from_info(&info);
+        assert!(caps.ace_step_15_missing_nodes.is_empty());
+        assert!(caps.minimax_music_3_missing_nodes.is_empty());
+        assert_eq!(caps.checkpoints, vec!["yue2_3b_bf16.safetensors"]);
+        assert_eq!(
+            caps.ace_step_15_checkpoints,
+            vec!["ace_step_1.5_turbo_aio.safetensors"]
+        );
+        assert_eq!(
+            caps.ace_step_15_diffusion_models,
+            vec!["acestep_v1.5_turbo.safetensors"]
+        );
+        assert_eq!(
+            caps.ace_step_15_text_encoders,
+            vec![
+                "qwen_0.6b_ace15.safetensors",
+                "qwen_1.7b_ace15.safetensors",
+                "qwen_4b_ace15.safetensors"
+            ]
+        );
+        assert_eq!(caps.ace_step_15_vaes, vec!["ace_1.5_vae.safetensors"]);
+        assert_eq!(
+            caps.minimax_music_3_diffusion_models,
+            vec!["minimax_music3_dit_int8_convrot.safetensors"]
+        );
+        assert_eq!(
+            caps.minimax_music_3_text_encoders,
+            vec!["minimax_music3_text_encoder_pruned_int8_convrot.safetensors"]
+        );
+        assert_eq!(
+            caps.minimax_music_3_vaes,
+            vec!["minimax_music3_dav.safetensors"]
+        );
+
+        for prefix in ["mooshie_yue2_", "mooshie_acestep15_", "mooshie_mm3_"] {
+            let entry = json!({
+                "status": {"status_str": "success"},
+                "outputs": {
+                    "8": {"audio": [{"filename": format!("{prefix}00001_.flac"), "subfolder": "audio", "type": "output"}]},
+                    "12": {"text": [json!({"kind": "audio", "score_source": "none", "generated_seconds": 90.0, "engine": "ace_step_15"}).to_string()]}
+                }
+            });
+            let res = completed_status(&entry).unwrap();
+            assert_eq!(res["status"], "completed");
+            assert_eq!(res["metadata"]["generated_seconds"], 90.0);
+        }
     }
 }

@@ -589,6 +589,14 @@
     return () => window.removeEventListener("mooshie:reveal-image-input", handler);
   });
 
+  $effect(() => {
+    const handler = () => {
+      void revealControlNetSection();
+    };
+    window.addEventListener("mooshie:reveal-controlnet", handler);
+    return () => window.removeEventListener("mooshie:reveal-controlnet", handler);
+  });
+
   let collapseSaveTimer: ReturnType<typeof setTimeout> | null = null;
   $effect(() => {
     const state: Record<string, boolean> = {
@@ -885,6 +893,12 @@
     imageSectionOpen = true;
     await tick();
     sectionRefs['imageInputs']?.scrollIntoView({ behavior: "smooth", block: "center" });
+  }
+
+  async function revealControlNetSection() {
+    controlnetSectionOpen = true;
+    await tick();
+    sectionRefs['controlnet']?.scrollIntoView({ behavior: "smooth", block: "center" });
   }
 
   async function refineImage(image: OutputImage) {

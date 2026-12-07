@@ -22,6 +22,8 @@
     imageUrlToPngBytes,
     addOutputImageAsPreciseReference,
     sendImageToTab,
+    useOutputImageAsControl,
+    useImageUrlAsControl,
   } from "../../utils/galleryActions.js";
   import { formatTabTargetLabel, listOtherTabTargets } from "../../utils/sendToTab.js";
   import { fileToNovelAiBase64 } from "../../utils/novelaiImage.js";
@@ -629,6 +631,17 @@
       { label: locale.t("gallery.send_to_img2img"), action: () => void sendToImg2img() },
       { label: locale.t("gallery.send_to_inpaint"), action: () => void sendToInpaint() },
       { label: locale.t("gallery.send_to_outpaint"), action: () => void sendToOutpaint() },
+      ...(!generation.isNovelAi && !generation.isComfyPartner && (savedImage || fallbackUrl)
+        ? [
+            {
+              label: locale.t("gallery.use_as_control"),
+              action: () =>
+                void (savedImage
+                  ? useOutputImageAsControl(savedImage)
+                  : useImageUrlAsControl(fallbackUrl!)),
+            },
+          ]
+        : []),
       ...(otherTabs.length > 0 && (savedImage || fallbackUrl)
         ? [
             {

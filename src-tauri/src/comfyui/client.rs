@@ -337,7 +337,7 @@ fn percent_decode(input: &str) -> String {
 /// (ComfyUI reports `audio` or `a/b`, with backslashes on Windows), but it must
 /// be relative and every piece of it a plain component: no `..`, no root, no
 /// drive prefix.
-fn is_safe_view_target(filename: &str, subfolder: &str) -> bool {
+pub(crate) fn is_safe_view_target(filename: &str, subfolder: &str) -> bool {
     use crate::commands::api::is_single_safe_filename;
     is_single_safe_filename(filename)
         && !subfolder.starts_with(['/', '\\'])

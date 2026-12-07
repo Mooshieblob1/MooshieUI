@@ -492,3 +492,135 @@ export async function sendImageToTab(
     return false;
   }
 }
+
+async function applyControlNetBytes(
+  bytes: number[],
+  filename: string,
+  previewUrl?: string,
+): Promise<boolean> {
+  const response = await uploadImageBytes(
+    bytes,
+    pngFilename(filename, "controlnet_input.png"),
+    false,
+  );
+  const resolvedPreview =
+    previewUrl ?? URL.createObjectURL(new Blob([new Uint8Array(bytes)], { type: "image/png" }));
+  generation.setControlNetImage(response.name, resolvedPreview);
+  generation.controlnetEnabled = true;
+  generation.styleTransferEnabled = false;
+  if (generation.mode === "video") {
+    generation.mode = "txt2img";
+  }
+  generation.saveSettings();
+  window.dispatchEvent(new CustomEvent("mooshie:reveal-controlnet"));
+  gallery.showToast(locale.t("gallery.toast.loaded_controlnet"), "success");
+  return true;
+}
+
+/** Upload a gallery/session OutputImage into ControlNet and enable it. */
+export async function useOutputImageAsControl(image: OutputImage): Promise<boolean> {
+  try {
+    const { bytes, filename } = await loadOutputImageForGenerationInput(
+      image,
+      "controlnet_input.png",
+    );
+    return await applyControlNetBytes(bytes, filename);
+  } catch (e) {
+    console.error("Failed to load image for ControlNet:", e);
+    gallery.showToast(locale.t("gallery.toast.failed_load"), "error");
+    return false;
+  }
+}
+
+/** Upload an image URL into ControlNet and enable it. */
+export async function useImageUrlAsControl(
+  url: string,
+  fallbackFilename = "controlnet_input.png",
+): Promise<boolean> {
+  try {
+    const bytes = await imageUrlToPngBytes(url);
+    return await applyControlNetBytes(bytes, fallbackFilename);
+  } catch (e) {
+    console.error("Failed to load URL for ControlNet:", e);
+    gallery.showToast(locale.t("gallery.toast.failed_load"), "error");
+    return false;
+  }
+}
+
+/** Upload PNG bytes (e.g. flattened from ImageEditor) into ControlNet and enable it. */
+export async function useImageBytesAsControl(
+  bytes: number[],
+  filename = "controlnet_input.png",
+): Promise<boolean> {
+  try {
+    return await applyControlNetBytes(bytes, filename);
+  } catch (e) {
+    console.error("Failed to load editor image for ControlNet:", e);
+    gallery.showToast(locale.t("gallery.toast.failed_load"), "error");
+    return false;
+  }
+}
+
+/** Upload PNG bytes (e.g. flattened from ImageEditor) into Img2Img or Inpaint mode. */
+export async function sendImageBytesToEditMode(
+  bytes: number[],
+  filename: string,
+  mode: "img2img" | "inpainting",
+): Promise<boolean> {
+  try {
+    const normalized = await normalizeGenerationInputBytes(
+      bytes,
+      pngFilename(filename, `${mode}_input.png`),
+      mode === "img2img" ? undefined : MAX_INPUT_PIXELS_INPAINT,
+    );
+    const response = await uploadImageBytes(
+      normalized.bytes,
+      normalized.filename,
+      generation.isNovelAi || generation.isComfyPartner,
+    );
+    generation.inputImage = response.name;
+    canvas.clearMask();
+    canvas.clearStaging();
+    canvas.clearInpaintSession();
+    canvas.setReferenceImage(normalized.previewUrl);
+    generation.mode = mode;
+    generation.upscaleEnabled = false;
+    if (mode === "inpainting") {
+      generation.width = normalized.width;
+      generation.height = normalized.height;
+      progress.setLastOutputForMode("inpainting", null);
+      canvas.setInpaintDrawMode("mask");
+      canvas.isCanvasMode = true;
+      canvas.setInpaintOriginalSource({
+        previewUrl: normalized.previewUrl,
+        width: normalized.width,
+        height: normalized.height,
+        uploadedInputName: response.name,
+      });
+      if (
+        canvas.layers.length === 0 ||
+        canvas.canvasWidth !== normalized.width ||
+        canvas.canvasHeight !== normalized.height
+      ) {
+        canvas.initCanvas(normalized.width, normalized.height);
+      }
+    }
+    generation.saveSettings();
+    window.dispatchEvent(
+      new CustomEvent("mooshie:reveal-image-input", {
+        detail: { width: normalized.width, height: normalized.height },
+      }),
+    );
+    gallery.showToast(
+      mode === "inpainting"
+        ? locale.t("gallery.toast.loaded_inpaint")
+        : locale.t("gallery.toast.loaded_img2img"),
+      "success",
+    );
+    return true;
+  } catch (e) {
+    console.error(`Failed to load editor image into ${mode}:`, e);
+    gallery.showToast(locale.t("gallery.toast.failed_load"), "error");
+    return false;
+  }
+}

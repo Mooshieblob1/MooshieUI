@@ -7977,6 +7977,50 @@ async fn dispatch_command(
             .map_err(|e| e.to_string())?;
             Ok(serde_json::json!({ "prompt_id": prompt_id }))
         }
+        "sam3_segment_image" => {
+            let image_base64 = args["imageBase64"]
+                .as_str()
+                .ok_or("Missing imageBase64")?
+                .to_string();
+            let positive_points = serde_json::from_value(
+                args.get("positivePoints")
+                    .cloned()
+                    .unwrap_or_else(|| serde_json::json!([])),
+            )
+            .map_err(|e| format!("Invalid positivePoints: {e}"))?;
+            let negative_points = serde_json::from_value(
+                args.get("negativePoints")
+                    .cloned()
+                    .unwrap_or_else(|| serde_json::json!([])),
+            )
+            .map_err(|e| format!("Invalid negativePoints: {e}"))?;
+            let text_prompt = args
+                .get("textPrompt")
+                .and_then(|v| v.as_str())
+                .map(str::to_string);
+            let threshold = args.get("threshold").and_then(|v| v.as_f64());
+            let model_name = args
+                .get("modelName")
+                .and_then(|v| v.as_str())
+                .map(str::to_string);
+            let worker_id = args
+                .get("workerId")
+                .and_then(|v| v.as_u64())
+                .and_then(|id| u32::try_from(id).ok());
+            let result = crate::commands::sam3::segment_image(
+                &state,
+                image_base64,
+                positive_points,
+                negative_points,
+                text_prompt,
+                threshold,
+                model_name,
+                worker_id,
+            )
+            .await
+            .map_err(|e| e.to_string())?;
+            serde_json::to_value(result).map_err(|e| e.to_string())
+        }
         "probe_video_export" => {
             let cap = crate::commands::video_export::probe_export_inner(&state).await;
             serde_json::to_value(cap).map_err(|e| e.to_string())
