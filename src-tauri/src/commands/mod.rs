@@ -6,6 +6,7 @@ pub mod cloud;
 pub mod colab;
 #[cfg(feature = "desktop")]
 pub mod config;
+pub mod huggingface;
 #[cfg(feature = "desktop")]
 pub mod interrogator;
 #[cfg(feature = "desktop")]

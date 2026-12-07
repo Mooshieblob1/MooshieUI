@@ -187,6 +187,12 @@ pub struct AppConfig {
     /// fetching. This and every other owner key field below may instead hold
     /// `env:NAME`; read them through `civitai_key()` and its siblings.
     pub civitai_api_key: Option<String>,
+    /// Optional Hugging Face access token for gated model repositories and
+    /// authenticated downloads. May hold `env:NAME`; read through
+    /// `hf_token_resolved()`. Never sent to any client, and only changed
+    /// through `set_hf_token`.
+    #[serde(default)]
+    pub hf_token: Option<String>,
     /// Optional HTTP/HTTPS/SOCKS5 proxy URL used only for CivitAI API requests
     /// and CivitAI model downloads. Example: `socks5://127.0.0.1:1080`.
     #[serde(default)]
@@ -454,6 +460,10 @@ impl AppConfig {
         crate::key_source::resolve(self.civitai_api_key.as_deref())
     }
 
+    pub fn hf_token_resolved(&self) -> Option<String> {
+        crate::key_source::resolve(self.hf_token.as_deref())
+    }
+
     pub fn novelai_key(&self) -> Option<String> {
         crate::key_source::resolve(self.novelai_api_key.as_deref())
     }
@@ -511,6 +521,7 @@ impl Default for AppConfig {
             prompt_assistant_idle_timeout_secs: 30,
             prompt_assistant_setup_done: false,
             civitai_api_key: None,
+            hf_token: None,
             civitai_proxy: None,
             novelai_api_key: None,
             elevenlabs_api_key: None,
@@ -645,6 +656,10 @@ pub fn config_to_client_json(
         configured_flags.push((name, is_set(field)));
         *field = None;
     }
+    // The Hugging Face token is never returned to any client and is only
+    // updated through `set_hf_token`, so clients see `hf_token_configured`.
+    configured_flags.push(("hf_token", is_set(&redacted.hf_token)));
+    redacted.hf_token = None;
     if !include_secrets {
         // The NovelAI key spends the owner's money, so the client learns only
         // whether one is set.
@@ -1129,6 +1144,7 @@ pub(crate) fn preserve_secrets(incoming: &mut AppConfig, current: &AppConfig) {
         .segmind_api_key
         .clone_from(&current.segmind_api_key);
     incoming.comfy_api_key.clone_from(&current.comfy_api_key);
+    incoming.hf_token.clone_from(&current.hf_token);
     // Blanked for non-admin clients, so an absent or empty NovelAI key is a
     // stale echo rather than an intent to clear. Clearing goes through
     // `set_novelai_api_key("")`.
@@ -1430,6 +1446,7 @@ mod secret_handling_tests {
     use super::*;
 
     const CIVITAI: &str = "civitai-owner-key";
+    const HF_TOKEN: &str = "hf_owner_secret_token";
     const WEBHOOK: &str = "https://hooks.example/abc?token=webhook-secret";
     const PROXY: &str = "http://proxyuser:proxy-secret@10.0.0.2:3128";
     const PIP: &str = "https://pipuser:pip-secret@pypi.internal/simple";
@@ -1445,6 +1462,7 @@ mod secret_handling_tests {
     fn owner_config() -> AppConfig {
         AppConfig {
             civitai_api_key: Some(CIVITAI.into()),
+            hf_token: Some(HF_TOKEN.into()),
             webhook_url: Some(WEBHOOK.into()),
             network_proxy: Some(PROXY.into()),
             pip_index_url: Some(PIP.into()),
@@ -1494,6 +1512,7 @@ mod secret_handling_tests {
         let text = view.to_string();
         for secret in [
             CIVITAI,
+            HF_TOKEN,
             "webhook-secret",
             "proxy-secret",
             "pip-secret",
@@ -1509,6 +1528,7 @@ mod secret_handling_tests {
         }
         for name in [
             "civitai_api_key",
+            "hf_token",
             "webhook_url",
             "network_proxy",
             "pip_index_url",
@@ -1545,6 +1565,22 @@ mod secret_handling_tests {
         let view = config_to_client_json(&AppConfig::default(), true).unwrap();
         assert_eq!(view["fal_api_key_configured"], serde_json::json!(false));
         assert_eq!(view["comfy_api_key_configured"], serde_json::json!(false));
+        assert_eq!(view["hf_token_configured"], serde_json::json!(false));
+    }
+
+    #[test]
+    fn hf_token_never_reaches_any_client_and_survives_full_config_save() {
+        let current = owner_config();
+        for include_secrets in [false, true] {
+            let view = config_to_client_json(&current, include_secrets).unwrap();
+            assert!(!view.to_string().contains(HF_TOKEN));
+            assert_eq!(view["hf_token"], serde_json::Value::Null);
+            assert_eq!(view["hf_token_configured"], serde_json::json!(true));
+        }
+        let mut incoming = echo(config_to_client_json(&current, true).unwrap());
+        incoming.hf_token = Some("attacker".into());
+        preserve_secrets(&mut incoming, &current);
+        assert_eq!(incoming.hf_token.as_deref(), Some(HF_TOKEN));
     }
 
     #[test]

@@ -682,6 +682,13 @@ export async function disconnectWs(): Promise<void> {
   return ipcInvoke("disconnect_ws");
 }
 
+export interface DownloadModelResult {
+  status: "downloaded" | "deduplicated" | "reused";
+  deduplicated: boolean;
+  filename: string;
+  existing_path?: string | null;
+}
+
 export async function downloadModel(
   url: string,
   category: string,
@@ -689,7 +696,7 @@ export async function downloadModel(
   installDir?: string,
   expectedSha256?: string,
   workerId?: number | null,
-): Promise<void> {
+): Promise<DownloadModelResult> {
   return ipcInvoke("download_model", {
     url,
     category,
@@ -947,6 +954,72 @@ export async function listCivitaiArchitectures(
   apiKey?: string
 ): Promise<string[]> {
   return ipcInvoke("civitai_list_architectures", { apiKey });
+}
+
+export type HfSortOption = "downloads" | "likes" | "lastModified" | "trendingScore";
+
+export interface HfModelSummary {
+  id: string;
+  author: string;
+  downloads: number;
+  likes: number;
+  last_modified: string | null;
+  gated: boolean;
+  tags: string[];
+  pipeline_tag: string | null;
+}
+
+export interface HfRepoFile {
+  path: string;
+  filename: string;
+  suggested_filename: string;
+  size: number;
+  sha256: string | null;
+  is_model_file: boolean;
+  suggested_category: string;
+  download_url: string;
+  already_installed: boolean;
+  installed_path: string | null;
+}
+
+export interface HfRepoTree {
+  repo_id: string;
+  revision: string;
+  gated: boolean;
+  has_hf_token: boolean;
+  has_masked_hashes: boolean;
+  highlighted_file: string | null;
+  author: string | null;
+  downloads: number;
+  likes: number;
+  tags: string[];
+  pipeline_tag: string | null;
+  files: HfRepoFile[];
+}
+
+/** Store or clear the Hugging Face access token. Returns whether one is configured. */
+export async function setHfToken(token: string): Promise<boolean> {
+  return ipcInvoke("set_hf_token", { token });
+}
+
+/** Whether a Hugging Face access token is active (via config or environment). */
+export async function hasHfToken(): Promise<boolean> {
+  return ipcInvoke("has_hf_token", {});
+}
+
+export async function searchHuggingfaceModels(
+  query: string,
+  sort: HfSortOption = "downloads",
+  limit = 24,
+): Promise<HfModelSummary[]> {
+  return ipcInvoke("search_huggingface_models", { query, sort, limit });
+}
+
+export async function listHuggingfaceRepoFiles(
+  repoInput: string,
+  revision?: string,
+): Promise<HfRepoTree> {
+  return ipcInvoke("list_huggingface_repo_files", { repoInput, revision });
 }
 
 export async function saveImageFile(

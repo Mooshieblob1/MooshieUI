@@ -338,6 +338,11 @@ jobs:
           npx esbuild scripts/tests/rangeProgress.test.ts --bundle --platform=node --format=esm --outfile="$RUNNER_TEMP/rangeProgress.test.mjs" --log-level=warning
           node --test "$RUNNER_TEMP/rangeProgress.test.mjs"
 
+      - name: HuggingFace browser helper tests
+        run: |
+          npx esbuild scripts/tests/huggingface.test.ts --bundle --platform=node --format=esm --outfile="$RUNNER_TEMP/huggingface.test.mjs" --log-level=warning
+          node --test "$RUNNER_TEMP/huggingface.test.mjs"
+
       - name: Semantic gallery helper tests
         run: |
           npx esbuild scripts/tests/semanticGallery.test.ts --bundle --platform=node --format=esm --outfile="$RUNNER_TEMP/semanticGallery.test.mjs" --log-level=warning

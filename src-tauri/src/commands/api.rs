@@ -640,9 +640,130 @@ pub(crate) fn validate_model_download_target(
     Ok(())
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct DownloadModelResult {
+    /// "downloaded" | "deduplicated" | "reused"
+    pub status: String,
+    pub deduplicated: bool,
+    pub filename: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub existing_path: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct DeduplicatedModelMatch {
+    pub relative_filename: String,
+    pub full_path: std::path::PathBuf,
+    pub size_bytes: u64,
+}
+
+pub(crate) fn normalize_sha256_hex(raw: &str) -> Option<String> {
+    let normalized = raw.trim().to_ascii_uppercase();
+    if normalized.len() == 64 && normalized.bytes().all(|b| b.is_ascii_hexdigit()) {
+        Some(normalized)
+    } else {
+        None
+    }
+}
+
+pub(crate) fn find_existing_model_by_sha256_in_dirs(
+    dirs: &[ModelInstallDir],
+    category: &str,
+    expected_sha256: &str,
+) -> Result<Option<DeduplicatedModelMatch>, AppError> {
+    let Some(needle) = normalize_sha256_hex(expected_sha256) else {
+        return Ok(None);
+    };
+
+    let mut files = Vec::new();
+    for dir in dirs {
+        let root = std::path::Path::new(&dir.path);
+        if root.is_dir() {
+            let _ = collect_model_files_from_dir(category, dir, root, root, &mut files);
+        }
+    }
+
+    let mut uncached = Vec::new();
+    // Pass 1: fast lookup via model_hash_cache without reading model bytes.
+    for file in files {
+        if file.size_bytes == 0 {
+            continue;
+        }
+        let path = std::path::PathBuf::from(&file.path);
+        if let Some(cached) = crate::model_hash_cache::cached_sha256_if_fresh(&path) {
+            if cached.eq_ignore_ascii_case(&needle)
+                && crate::comfyui::client::validate_downloaded_model_file(&path, &file.filename)
+                    .is_ok()
+            {
+                return Ok(Some(DeduplicatedModelMatch {
+                    relative_filename: file.filename,
+                    full_path: path,
+                    size_bytes: file.size_bytes,
+                }));
+            }
+        } else {
+            uncached.push(file);
+        }
+    }
+
+    // Pass 2: hash remaining uncached files in this category (populating cache).
+    for file in uncached {
+        let path = std::path::PathBuf::from(&file.path);
+        let Ok(computed) = crate::model_hash_cache::sha256(&path) else {
+            continue;
+        };
+        if computed.eq_ignore_ascii_case(&needle)
+            && crate::comfyui::client::validate_downloaded_model_file(&path, &file.filename).is_ok()
+        {
+            return Ok(Some(DeduplicatedModelMatch {
+                relative_filename: file.filename,
+                full_path: path,
+                size_bytes: file.size_bytes,
+            }));
+        }
+    }
+
+    Ok(None)
+}
+
+pub(crate) async fn find_existing_model_by_sha256_for_category(
+    comfyui_path: &str,
+    extra_model_paths: Option<&str>,
+    category: &str,
+    install_dir: Option<&str>,
+    expected_sha256: &str,
+) -> Result<Option<DeduplicatedModelMatch>, AppError> {
+    if normalize_sha256_hex(expected_sha256).is_none() {
+        return Ok(None);
+    }
+    let mut dirs = model_install_dirs_for_config(comfyui_path, extra_model_paths, category)?;
+    if let Some(dir) = install_dir {
+        let target = std::path::Path::new(dir);
+        if !dirs.iter().any(|d| std::path::Path::new(&d.path) == target) {
+            dirs.insert(
+                0,
+                ModelInstallDir {
+                    path: dir.to_string(),
+                    label: "Target".to_string(),
+                },
+            );
+        }
+    }
+    let category = category.to_string();
+    let expected = expected_sha256.to_string();
+    tokio::task::spawn_blocking(move || {
+        find_existing_model_by_sha256_in_dirs(&dirs, &category, &expected)
+    })
+    .await
+    .map_err(|e| AppError::Other(format!("Model deduplication task failed: {e}")))?
+}
+
 #[cfg(test)]
 mod model_download_target_tests {
-    use super::validate_model_download_target;
+    use super::{
+        find_existing_model_by_sha256_in_dirs, normalize_sha256_hex, sha256_uncached,
+        validate_model_download_target, ModelInstallDir,
+    };
 
     #[test]
     fn download_targets_stay_inside_model_folders() {
@@ -667,6 +788,59 @@ mod model_download_target_tests {
         assert!(check("/comfy/models/loras").is_ok());
         assert!(check("/comfy/custom_nodes").is_err());
         assert!(check("/tmp").is_err());
+    }
+
+    #[test]
+    fn sha256_dedup_finds_renamed_and_nested_files_case_insensitively() {
+        let base = std::env::temp_dir().join(format!(
+            "mooshieui-dedup-test-{}-{}",
+            std::process::id(),
+            uuid::Uuid::new_v4()
+        ));
+        let loras_dir = base.join("models").join("loras");
+        let sub_dir = loras_dir.join("anime");
+        std::fs::create_dir_all(&sub_dir).unwrap();
+
+        let existing = sub_dir.join("renamed_style.ckpt");
+        std::fs::write(&existing, b"not-a-zip-legacy-ckpt-bytes").unwrap();
+        let expected_upper = sha256_uncached(&existing).unwrap();
+        let expected_lower = expected_upper.to_lowercase();
+
+        // Corrupt 0-byte file in same directory must not match.
+        std::fs::write(loras_dir.join("empty.ckpt"), b"").unwrap();
+
+        let dirs = vec![ModelInstallDir {
+            path: loras_dir.to_string_lossy().into_owned(),
+            label: "App".into(),
+        }];
+
+        let matched = find_existing_model_by_sha256_in_dirs(&dirs, "loras", &expected_lower)
+            .unwrap()
+            .expect("expected hash dedup match");
+        assert_eq!(matched.relative_filename, "anime/renamed_style.ckpt");
+        assert_eq!(matched.size_bytes, 27);
+
+        // Second lookup hits the cached hash path directly.
+        let matched_again = find_existing_model_by_sha256_in_dirs(&dirs, "loras", &expected_upper)
+            .unwrap()
+            .expect("expected cached hash dedup match");
+        assert_eq!(matched_again.relative_filename, "anime/renamed_style.ckpt");
+
+        // Mismatched or invalid hashes do not match.
+        let other = "f".repeat(64);
+        assert!(
+            find_existing_model_by_sha256_in_dirs(&dirs, "loras", &other)
+                .unwrap()
+                .is_none()
+        );
+        assert!(normalize_sha256_hex("short").is_none());
+        assert!(
+            find_existing_model_by_sha256_in_dirs(&dirs, "loras", "not-a-sha")
+                .unwrap()
+                .is_none()
+        );
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 }
 
@@ -1396,13 +1570,13 @@ pub async fn download_model(
     install_dir: Option<String>,
     expected_sha256: Option<String>,
     worker_id: Option<u32>,
-) -> Result<(), AppError> {
+) -> Result<DownloadModelResult, AppError> {
     if let Some(wid) = worker_id {
         if state.gpu_manager.is_remote_worker(wid) {
             use tauri::Emitter;
             let app_handle = app.clone();
             let event_tx = state.event_tx.clone();
-            return crate::commands::colab::download_model_to_remote_worker(
+            crate::commands::colab::download_model_to_remote_worker(
                 &state,
                 wid,
                 &url,
@@ -1428,13 +1602,19 @@ pub async fn download_model(
                     });
                 },
             )
-            .await;
+            .await?;
+            return Ok(DownloadModelResult {
+                status: "downloaded".to_string(),
+                deduplicated: false,
+                filename,
+                existing_path: None,
+            });
         }
         if state.gpu_manager.worker(wid).is_none() {
             return Err(AppError::Other(format!("GPU worker {wid} not found")));
         }
     }
-    {
+    let (comfyui_path, extra_model_paths) = {
         let cfg = state.config.read().await;
         validate_model_download_target(
             &cfg.comfyui_path,
@@ -1443,8 +1623,54 @@ pub async fn download_model(
             &filename,
             install_dir.as_deref(),
         )?;
+        (cfg.comfyui_path.clone(), cfg.extra_model_paths.clone())
+    };
+
+    if let Some(ref expected_sha) = expected_sha256 {
+        if let Some(matched) = find_existing_model_by_sha256_for_category(
+            &comfyui_path,
+            extra_model_paths.as_deref(),
+            &category,
+            install_dir.as_deref(),
+            expected_sha,
+        )
+        .await?
+        {
+            use tauri::Emitter;
+            log::info!(
+                "Skipping download of '{}' ({}): SHA-256 already matched '{}'",
+                filename,
+                category,
+                matched.relative_filename
+            );
+            let _ = app.emit(
+                "download:progress",
+                crate::setup::DownloadProgress {
+                    filename: filename.clone(),
+                    downloaded: matched.size_bytes,
+                    total: matched.size_bytes,
+                    done: true,
+                },
+            );
+            let _ = state.event_tx.send(crate::state::BroadcastEvent {
+                event: "download:progress".to_string(),
+                payload: serde_json::json!({
+                    "filename": filename,
+                    "downloaded": matched.size_bytes,
+                    "total": matched.size_bytes,
+                    "done": true,
+                }),
+            });
+            return Ok(DownloadModelResult {
+                status: "deduplicated".to_string(),
+                deduplicated: true,
+                filename: matched.relative_filename.clone(),
+                existing_path: Some(format!("{}/{}", category, matched.relative_filename)),
+            });
+        }
     }
-    state
+
+    let reused = state
         .download_model_file(
             &app,
             &url,
@@ -1453,7 +1679,33 @@ pub async fn download_model(
             install_dir.as_deref(),
             expected_sha256.as_deref(),
         )
-        .await
+        .await?;
+
+    if reused {
+        use tauri::Emitter;
+        let _ = app.emit(
+            "download:progress",
+            crate::setup::DownloadProgress {
+                filename: filename.clone(),
+                downloaded: 1,
+                total: 1,
+                done: true,
+            },
+        );
+        return Ok(DownloadModelResult {
+            status: "reused".to_string(),
+            deduplicated: true,
+            filename: filename.clone(),
+            existing_path: Some(format!("{category}/{filename}")),
+        });
+    }
+
+    Ok(DownloadModelResult {
+        status: "downloaded".to_string(),
+        deduplicated: false,
+        filename,
+        existing_path: None,
+    })
 }
 
 /// Resolve the real filename a download URL points to (read from the server's

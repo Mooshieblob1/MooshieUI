@@ -26,6 +26,7 @@ const MAX_ZIP_ENTRIES: usize = 5_000;
 /// Config keys containing credentials or tokens that are NEVER written to backups.
 pub const SECRET_CONFIG_KEYS: &[&str] = &[
     "civitai_api_key",
+    "hf_token",
     "civitai_proxy",
     "novelai_api_key",
     "elevenlabs_api_key",
@@ -602,6 +603,7 @@ mod tests {
         cfg.setup_complete = true;
 
         cfg.civitai_api_key = Some("secret-civitai-key".to_string());
+        cfg.hf_token = Some("secret-hf-token".to_string());
         cfg.civitai_proxy = Some("http://user:pass@127.0.0.1:8080".to_string());
         cfg.novelai_api_key = Some("secret-nai-key".to_string());
         cfg.elevenlabs_api_key = Some("secret-eleven-key".to_string());
@@ -729,6 +731,7 @@ mod tests {
 
         for secret in [
             "secret-civitai-key",
+            "secret-hf-token",
             "user:pass@127.0.0.1",
             "secret-nai-key",
             "secret-eleven-key",
@@ -756,6 +759,7 @@ mod tests {
         target_cfg.gallery_path = Some("/srv/gallery".to_string());
         target_cfg.setup_complete = false;
         target_cfg.civitai_api_key = Some("target-civitai-key".to_string());
+        target_cfg.hf_token = Some("target-hf-token".to_string());
         target_cfg.novelai_api_key = Some("target-nai-key".to_string());
         target_cfg.elevenlabs_api_key = Some("target-eleven-key".to_string());
         target_cfg.llm_external_api_key = "target-llm-key".to_string();
@@ -786,6 +790,7 @@ mod tests {
             merged_no_local.civitai_api_key.as_deref(),
             Some("target-civitai-key")
         );
+        assert_eq!(merged_no_local.hf_token.as_deref(), Some("target-hf-token"));
         assert_eq!(
             merged_no_local.novelai_api_key.as_deref(),
             Some("target-nai-key")

@@ -22,11 +22,58 @@ fn is_optional_model_category(category: &str) -> bool {
     )
 }
 
-fn is_huggingface_url(url: &str) -> bool {
+pub fn is_huggingface_url(url: &str) -> bool {
     reqwest::Url::parse(url)
         .ok()
-        .and_then(|parsed| parsed.host_str().map(|host| host.to_ascii_lowercase()))
-        .is_some_and(|host| host == "huggingface.co" || host.ends_with(".huggingface.co"))
+        .filter(|parsed| matches!(parsed.scheme(), "http" | "https"))
+        .and_then(|parsed| {
+            parsed
+                .host_str()
+                .map(|host| host.trim_end_matches('.').to_ascii_lowercase())
+        })
+        .is_some_and(|host| {
+            host == "huggingface.co"
+                || host.ends_with(".huggingface.co")
+                || host == "hf.co"
+                || host.ends_with(".hf.co")
+        })
+}
+
+/// Whether `url` is a first-party Hugging Face Hub endpoint that should receive
+/// an `Authorization: Bearer` header.
+///
+/// Rejects plain `http://`, userinfo URLs, third-party CDNs / S3 / CloudFront /
+/// XetHub / `cdn-lfs*` hosts, and URLs carrying pre-signed signature parameters
+/// so the user's token is never leaked to storage or CDN hosts.
+pub fn should_send_hf_auth_to_url(url: &reqwest::Url) -> bool {
+    if url.scheme() != "https" || !url.username().is_empty() || url.password().is_some() {
+        return false;
+    }
+    let Some(host) = url
+        .host_str()
+        .map(|h| h.trim_end_matches('.').to_ascii_lowercase())
+    else {
+        return false;
+    };
+    let is_first_party_host = host == "huggingface.co"
+        || host == "www.huggingface.co"
+        || host == "hf.co"
+        || host == "www.hf.co"
+        || (host.ends_with(".huggingface.co") && !host.starts_with("cdn-lfs"));
+    if !is_first_party_host {
+        return false;
+    }
+    !url.query_pairs().any(|(k, _)| {
+        matches!(
+            k.to_ascii_lowercase().as_str(),
+            "signature"
+                | "x-amz-signature"
+                | "x-amz-credential"
+                | "key-pair-id"
+                | "expires"
+                | "policy"
+        )
+    })
 }
 
 pub(crate) fn is_civitai_url(url: &str) -> bool {
@@ -109,9 +156,19 @@ fn classify_upload_error(url: &str, status: u16, body: &str) -> AppError {
     }
 }
 
-pub fn huggingface_token_for_url(url: &str) -> Option<String> {
-    if !is_huggingface_url(url) {
-        return None;
+/// Resolve the effective Hugging Face token from `AppConfig` (supporting
+/// `env:NAME` via `key_source`), falling back to standard Hugging Face
+/// environment variables when no token is configured in `AppConfig`.
+pub fn resolve_hf_token(config: Option<&crate::config::AppConfig>) -> Option<String> {
+    if let Some(cfg) = config {
+        if let Some(raw) = cfg
+            .hf_token
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            return crate::key_source::resolve(Some(raw));
+        }
     }
 
     ["HF_TOKEN", "HUGGINGFACE_HUB_TOKEN", "HUGGINGFACE_TOKEN"]
@@ -119,8 +176,103 @@ pub fn huggingface_token_for_url(url: &str) -> Option<String> {
         .find_map(|key| {
             std::env::var(key)
                 .ok()
-                .filter(|value| !value.trim().is_empty())
+                .map(|v| v.trim().to_string())
+                .filter(|value| !value.is_empty())
         })
+}
+
+/// Build the `Authorization: Bearer <token>` header value from `AppConfig` (or
+/// fallback HF env vars), if a token is available.
+pub fn huggingface_auth_header(config: &crate::config::AppConfig) -> Option<String> {
+    resolve_hf_token(Some(config)).map(|token| format!("Bearer {token}"))
+}
+
+pub fn huggingface_token_for_url_with_config(
+    url: &str,
+    config: Option<&crate::config::AppConfig>,
+) -> Option<String> {
+    let parsed = reqwest::Url::parse(url).ok()?;
+    if !should_send_hf_auth_to_url(&parsed) {
+        return None;
+    }
+    resolve_hf_token(config)
+}
+
+pub fn huggingface_token_for_url(url: &str) -> Option<String> {
+    huggingface_token_for_url_with_config(url, None)
+}
+
+/// Execute an HTTP request using a no-redirect client and follow up to 10
+/// redirects manually, attaching `Authorization: Bearer <token>` ONLY on hops
+/// whose URL passes [`should_send_hf_auth_to_url`].
+pub async fn send_hf_safe_request(
+    no_redirect_client: &reqwest::Client,
+    method: reqwest::Method,
+    initial_url: &str,
+    hf_token: Option<&str>,
+    headers: &[(&str, &str)],
+    timeout: Option<std::time::Duration>,
+) -> Result<reqwest::Response, AppError> {
+    const MAX_REDIRECTS: usize = 10;
+
+    let mut current_url =
+        reqwest::Url::parse(initial_url).map_err(|_| AppError::Other("Invalid URL".into()))?;
+    if !matches!(current_url.scheme(), "http" | "https") {
+        return Err(AppError::Other("Unsupported URL scheme".into()));
+    }
+    let mut current_method = method;
+    let clean_token = hf_token.map(str::trim).filter(|t| !t.is_empty());
+
+    for _hop in 0..=MAX_REDIRECTS {
+        let mut req = no_redirect_client.request(current_method.clone(), current_url.clone());
+        for (name, value) in headers {
+            req = req.header(*name, *value);
+        }
+        if let Some(token) = clean_token {
+            if should_send_hf_auth_to_url(&current_url) {
+                req = req.bearer_auth(token);
+            }
+        }
+        if let Some(dur) = timeout {
+            req = req.timeout(dur);
+        }
+
+        let resp = req.send().await.map_err(reqwest::Error::without_url)?;
+        if !resp.status().is_redirection() {
+            return Ok(resp);
+        }
+
+        let Some(location) = resp
+            .headers()
+            .get(reqwest::header::LOCATION)
+            .and_then(|v| v.to_str().ok())
+        else {
+            return Ok(resp);
+        };
+
+        let next_url = current_url
+            .join(location)
+            .map_err(|_| AppError::Other("Invalid redirect URL".into()))?;
+        if !matches!(next_url.scheme(), "http" | "https") {
+            return Err(AppError::Other("Unsupported redirect URL scheme".into()));
+        }
+        if current_url.scheme() == "https" && next_url.scheme() != "https" {
+            return Err(AppError::Other(
+                "Refusing insecure redirect from HTTPS to HTTP".into(),
+            ));
+        }
+
+        if resp.status() == reqwest::StatusCode::SEE_OTHER
+            && current_method != reqwest::Method::HEAD
+        {
+            current_method = reqwest::Method::GET;
+        }
+        current_url = next_url;
+    }
+
+    Err(AppError::Other(
+        "Too many redirects while contacting Hugging Face".into(),
+    ))
 }
 
 /// A URL safe to show in an error or log line: no query string, fragment or
@@ -144,7 +296,7 @@ pub fn download_status_error_message(url: &str, status: reqwest::StatusCode) -> 
     let url = shown.as_str();
     if is_huggingface_url(url) && matches!(status.as_u16(), 401 | 403) {
         format!(
-            "Failed to download {url}: HTTP {status}. This Hugging Face file requires access; set HF_TOKEN, HUGGINGFACE_HUB_TOKEN, or HUGGINGFACE_TOKEN, or install the file manually."
+            "Failed to download {url}: HTTP {status}. This Hugging Face file requires access; add a Hugging Face token in Settings or the Model Hub (or set HF_TOKEN), or install the file manually."
         )
     } else if is_civitai_url(url) && matches!(status.as_u16(), 401 | 403 | 404) {
         format!(
@@ -627,15 +779,39 @@ fn validate_gguf_file(
 /// Size the server reports for `url`, from a HEAD request. `None` whenever it
 /// cannot be told reliably (offline, no Content-Length, an error page, a
 /// transfer encoding), so callers only ever act on a real answer.
-async fn remote_content_length(http_client: &reqwest::Client, url: &str) -> Option<u64> {
-    let mut req = http_client.head(url);
-    if let Some(token) = huggingface_token_for_url(url) {
-        req = req.bearer_auth(token);
-    }
-    let resp = tokio::time::timeout(std::time::Duration::from_secs(15), req.send())
+async fn remote_content_length_with_hf(
+    http_client: &reqwest::Client,
+    no_redirect_client: Option<&reqwest::Client>,
+    hf_token: Option<&str>,
+    url: &str,
+) -> Option<u64> {
+    let resp = if is_huggingface_url(url) {
+        let client = no_redirect_client.unwrap_or(http_client);
+        let fallback_token;
+        let token = match hf_token {
+            Some(t) => Some(t),
+            None => {
+                fallback_token = resolve_hf_token(None);
+                fallback_token.as_deref()
+            }
+        };
+        send_hf_safe_request(
+            client,
+            reqwest::Method::HEAD,
+            url,
+            token,
+            &[],
+            Some(std::time::Duration::from_secs(15)),
+        )
         .await
         .ok()?
-        .ok()?;
+    } else {
+        let req = http_client.head(url);
+        tokio::time::timeout(std::time::Duration::from_secs(15), req.send())
+            .await
+            .ok()?
+            .ok()?
+    };
     if !resp.status().is_success() {
         return None;
     }
@@ -663,6 +839,27 @@ async fn remote_content_length(http_client: &reqwest::Client, url: &str) -> Opti
 /// download never loses it) when they differ.
 pub async fn reuse_existing_model_download(
     http_client: &reqwest::Client,
+    url: &str,
+    dest: &std::path::Path,
+    filename: &str,
+    expected_sha256: Option<&str>,
+) -> Result<bool, AppError> {
+    reuse_existing_model_download_with_hf(
+        http_client,
+        None,
+        None,
+        url,
+        dest,
+        filename,
+        expected_sha256,
+    )
+    .await
+}
+
+pub async fn reuse_existing_model_download_with_hf(
+    http_client: &reqwest::Client,
+    no_redirect_client: Option<&reqwest::Client>,
+    hf_token: Option<&str>,
     url: &str,
     dest: &std::path::Path,
     filename: &str,
@@ -709,7 +906,7 @@ pub async fn reuse_existing_model_download(
     if completeness == ModelFileCompleteness::Verified {
         return Ok(true);
     }
-    match remote_content_length(http_client, url).await {
+    match remote_content_length_with_hf(http_client, no_redirect_client, hf_token, url).await {
         Some(remote) if remote != size => {
             log::warn!(
                 "Existing '{}' is {} bytes but the server reports {}; re-downloading",
@@ -855,6 +1052,7 @@ pub async fn finalize_partial_download(
 ) -> Result<(), AppError> {
     let result = async {
         check_download_length(filename, downloaded, expected_len)?;
+        let mut verified_sha256: Option<String> = None;
         if let Some(expected_hex) = expected_sha256 {
             let part_clone = part.to_path_buf();
             let computed = tokio::task::spawn_blocking(move || sha256_file(&part_clone))
@@ -868,9 +1066,13 @@ pub async fn finalize_partial_download(
                     computed
                 )));
             }
+            verified_sha256 = Some(computed);
         }
         validate_model_file_as(part, dest, filename)?;
         std::fs::rename(part, dest)?;
+        if let Some(hash) = verified_sha256 {
+            crate::model_hash_cache::remember_known(dest, &hash);
+        }
         Ok(())
     }
     .await;
@@ -1712,6 +1914,7 @@ impl AppState {
     /// emitting `download:progress` events with byte-level progress.
     /// If `dest_dir_override` is provided, the file is written there instead
     /// of the default `{comfyui_path}/models/{category}` path.
+    /// Returns `Ok(true)` if an already-present valid file at `dest` was reused.
     #[cfg(feature = "desktop")]
     pub async fn download_model_file(
         &self,
@@ -1721,7 +1924,7 @@ impl AppState {
         filename: &str,
         dest_dir_override: Option<&str>,
         expected_sha256: Option<&str>,
-    ) -> Result<(), AppError> {
+    ) -> Result<bool, AppError> {
         use tauri::Emitter;
 
         // Drop any stale cancel flag from a previous attempt so this download starts clean (#399).
@@ -1751,32 +1954,58 @@ impl AppState {
         tokio::fs::create_dir_all(&models_dir).await?;
         let dest = models_dir.join(filename);
 
+        let hf_token = if is_huggingface_url(url) {
+            let cfg = self.config.read().await;
+            resolve_hf_token(Some(&cfg))
+        } else {
+            None
+        };
+
         // Reuse a file already on disk only if it is complete (format check,
         // or the server's length when the format cannot tell) and matches the
         // expected hash when one is supplied; otherwise download it again.
         let http_client = self.http_client_for_url(url).await?;
-        if reuse_existing_model_download(&http_client, url, &dest, filename, expected_sha256)
-            .await?
+        if reuse_existing_model_download_with_hf(
+            &http_client,
+            Some(&self.http_client_no_redirect),
+            hf_token.as_deref(),
+            url,
+            &dest,
+            filename,
+            expected_sha256,
+        )
+        .await?
         {
-            return Ok(());
+            return Ok(true);
         }
 
-        let mut req = http_client.get(url);
-        if let Some(token) = huggingface_token_for_url(url) {
-            req = req.bearer_auth(token);
-        } else if is_civitai_url(url)
-            && !reqwest::Url::parse(url).is_ok_and(|u| u.query_pairs().any(|(k, _)| k == "token"))
-        {
-            // The Model Hub appends `?token=` only when it holds the key
-            // itself; a key read from an environment variable never reaches
-            // it, so the configured key goes on here instead. reqwest drops
-            // the header if CivitAI redirects to another host.
-            if let Some(key) = self.config.read().await.civitai_key() {
-                req = req.bearer_auth(key);
+        let resp = if is_huggingface_url(url) {
+            send_hf_safe_request(
+                &self.http_client_no_redirect,
+                reqwest::Method::GET,
+                url,
+                hf_token.as_deref(),
+                &[],
+                None,
+            )
+            .await?
+        } else {
+            let mut req = http_client.get(url);
+            if is_civitai_url(url)
+                && !reqwest::Url::parse(url)
+                    .is_ok_and(|u| u.query_pairs().any(|(k, _)| k == "token"))
+            {
+                // The Model Hub appends `?token=` only when it holds the key
+                // itself; a key read from an environment variable never reaches
+                // it, so the configured key goes on here instead. reqwest drops
+                // the header if CivitAI redirects to another host.
+                if let Some(key) = self.config.read().await.civitai_key() {
+                    req = req.bearer_auth(key);
+                }
             }
-        }
-        // reqwest errors quote the full URL, which may carry `?token=`.
-        let resp = req.send().await.map_err(reqwest::Error::without_url)?;
+            // reqwest errors quote the full URL, which may carry `?token=`.
+            req.send().await.map_err(reqwest::Error::without_url)?
+        };
         if !resp.status().is_success() {
             let status = resp.status();
             return Err(AppError::ApiError {
@@ -1926,14 +2155,15 @@ impl AppState {
             expected_len,
             expected_sha256,
         )
-        .await
+        .await?;
+        Ok(false)
     }
 
     /// Resolve the real filename a URL would download to, without downloading the
     /// file. Sends a ranged GET so only headers (not the body) cross the wire,
     /// follows redirects, and reads the `Content-Disposition` filename the server
     /// reports — CivitAI download links carry the name there, not in the URL.
-    /// Auth is attached per host (CivitAI key from config, Hugging Face token from
+    /// Auth is attached per host (CivitAI key / Hugging Face token from config or
     /// env) so the lookup matches what an authenticated download would see, with no
     /// cross-host token leakage. Returns `Ok(None)` (never an error) when no usable
     /// filename is found, so callers can silently fall back to URL-based inference.
@@ -1946,22 +2176,39 @@ impl AppState {
             return Ok(None);
         }
 
-        let http_client = self.http_client_for_url(url).await?;
-        let mut req = http_client
-            .get(url)
-            .header(reqwest::header::RANGE, "bytes=0-0");
-        if is_civitai_url(url) {
-            let key = self.config.read().await.civitai_key();
-            if let Some(key) = key.filter(|v| !v.trim().is_empty()) {
-                req = req.bearer_auth(key);
+        let resp = if is_huggingface_url(url) {
+            let hf_token = {
+                let cfg = self.config.read().await;
+                resolve_hf_token(Some(&cfg))
+            };
+            match send_hf_safe_request(
+                &self.http_client_no_redirect,
+                reqwest::Method::GET,
+                url,
+                hf_token.as_deref(),
+                &[("Range", "bytes=0-0")],
+                Some(std::time::Duration::from_secs(15)),
+            )
+            .await
+            {
+                Ok(r) => r,
+                Err(_) => return Ok(None),
             }
-        } else if let Some(token) = huggingface_token_for_url(url) {
-            req = req.bearer_auth(token);
-        }
-
-        let resp = match req.send().await {
-            Ok(resp) => resp,
-            Err(_) => return Ok(None),
+        } else {
+            let http_client = self.http_client_for_url(url).await?;
+            let mut req = http_client
+                .get(url)
+                .header(reqwest::header::RANGE, "bytes=0-0");
+            if is_civitai_url(url) {
+                let key = self.config.read().await.civitai_key();
+                if let Some(key) = key.filter(|v| !v.trim().is_empty()) {
+                    req = req.bearer_auth(key);
+                }
+            }
+            match req.send().await {
+                Ok(resp) => resp,
+                Err(_) => return Ok(None),
+            }
         };
         let status = resp.status();
         if !status.is_success() && status != reqwest::StatusCode::PARTIAL_CONTENT {
@@ -2270,5 +2517,90 @@ mod download_error_redaction_tests {
             }
             other => panic!("unexpected result: {other:?}"),
         }
+    }
+}
+
+#[cfg(test)]
+mod hf_auth_safety_tests {
+    use super::{
+        huggingface_auth_header, huggingface_token_for_url_with_config, is_huggingface_url,
+        should_send_hf_auth_to_url,
+    };
+    use crate::config::AppConfig;
+
+    #[test]
+    fn hf_auth_host_guard_allows_only_first_party_https_without_signed_params() {
+        for ok in [
+            "https://huggingface.co/api/models",
+            "https://huggingface.co/black-forest-labs/FLUX.1-dev/resolve/main/ae.safetensors",
+            "https://hf.co/black-forest-labs/FLUX.1-dev/resolve/main/ae.safetensors",
+            "https://www.huggingface.co/owner/repo/resolve/main/model.safetensors",
+            "https://router.huggingface.co/v1/models",
+        ] {
+            let u = reqwest::Url::parse(ok).unwrap();
+            assert!(should_send_hf_auth_to_url(&u), "expected allowed: {ok}");
+        }
+
+        for denied in [
+            "http://huggingface.co/owner/repo/resolve/main/a.safetensors",
+            "http://hf.co/owner/repo/resolve/main/a.safetensors",
+            "https://user:pass@huggingface.co/owner/repo",
+            "https://cdn-lfs.huggingface.co/repos/123",
+            "https://cdn-lfs-us-1.huggingface.co/repos/123?Expires=1&Signature=abc&Key-Pair-Id=K",
+            "https://cas-bridge.xethub.hf.co/xet-bridge-us/foo",
+            "https://cdn-lfs.hf.co/repos/123",
+            "https://s3.amazonaws.com/bucket/key?X-Amz-Signature=deadbeef",
+            "https://d123.cloudfront.net/file.safetensors",
+            "https://huggingface.co/signed?Signature=abc",
+            "https://huggingface.co/signed?X-Amz-Signature=abc",
+            "https://huggingface.co.evil.com/api/models",
+            "https://evil-huggingface.co/api/models",
+        ] {
+            let u = reqwest::Url::parse(denied).unwrap();
+            assert!(!should_send_hf_auth_to_url(&u), "expected denied: {denied}");
+        }
+    }
+
+    #[test]
+    fn is_huggingface_url_recognizes_hf_and_hf_co() {
+        assert!(is_huggingface_url("https://huggingface.co/a/b"));
+        assert!(is_huggingface_url("https://hf.co/a/b"));
+        assert!(is_huggingface_url("https://cdn-lfs.hf.co/a/b"));
+        assert!(!is_huggingface_url("https://civitai.com/api/v1/models"));
+        assert!(!is_huggingface_url("https://huggingface.co.evil.com/a/b"));
+    }
+
+    #[test]
+    fn huggingface_auth_header_resolves_config_token() {
+        let cfg = AppConfig {
+            hf_token: Some("  hf_test_secret_123  ".into()),
+            ..Default::default()
+        };
+        assert_eq!(
+            huggingface_auth_header(&cfg).as_deref(),
+            Some("Bearer hf_test_secret_123")
+        );
+        assert_eq!(
+            huggingface_token_for_url_with_config(
+                "https://huggingface.co/owner/repo/resolve/main/m.safetensors",
+                Some(&cfg)
+            )
+            .as_deref(),
+            Some("hf_test_secret_123")
+        );
+        assert_eq!(
+            huggingface_token_for_url_with_config(
+                "https://cas-bridge.xethub.hf.co/object/123",
+                Some(&cfg)
+            ),
+            None
+        );
+        assert_eq!(
+            huggingface_token_for_url_with_config(
+                "https://s3.amazonaws.com/bucket/m.safetensors",
+                Some(&cfg)
+            ),
+            None
+        );
     }
 }
