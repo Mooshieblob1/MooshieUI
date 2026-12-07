@@ -203,6 +203,11 @@ jobs:
           npx esbuild scripts/tests/wanModels.test.ts --bundle --platform=node --format=esm --outfile="$RUNNER_TEMP/wanModels.test.mjs" --log-level=warning
           node --test "$RUNNER_TEMP/wanModels.test.mjs"
 
+      - name: Local LTX-2.5 and Wan 2.2 video tests
+        run: |
+          npx esbuild scripts/tests/videoEngines.test.ts --bundle --platform=node --format=esm --outfile="$RUNNER_TEMP/videoEngines.test.mjs" --log-level=warning
+          node --test "$RUNNER_TEMP/videoEngines.test.mjs"
+
       - name: Moody Moss Mix detection tests
         run: |
           npx esbuild scripts/tests/moodyMoss.test.ts --bundle --platform=node --format=esm --outfile="$RUNNER_TEMP/moodyMoss.test.mjs" --log-level=warning

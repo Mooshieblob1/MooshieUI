@@ -528,7 +528,7 @@
 
   <SegmentRefinementPanel />
 
-  {#if isVideoMode}
+  {#if isVideoMode && generation.videoEngine === "minimax_h3"}
     <H3PromptGuide />
   {/if}
 

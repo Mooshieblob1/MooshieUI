@@ -95,6 +95,8 @@ export type GenerationMode = "txt2img" | "img2img" | "inpainting" | "outpainting
  * doubles as text-to-video when neither frame is set); `ref2va` drives the
  * reference-image graph. Each variant needs its own diffusion model file.
  */
+export type VideoEngine = "minimax_h3" | "ltx25" | "wan22";
+export type VideoWanMode = "t2v" | "i2v" | "ti2v_5b";
 export type VideoVariant = "fl2va" | "ref2va";
 export type VideoAcceleration = "standard" | "turbo";
 export type VideoTurboPreset =
@@ -676,6 +678,13 @@ export interface GenerationParams {
   video_comfy_model?: ComfyH3Model;
   video_comfy_resolution?: string;
   video_comfy_audio?: boolean;
+  video_engine?: VideoEngine;
+  video_low_noise_model?: string | null;
+  video_low_noise_loras?: LoraPayloadEntry[];
+  video_latent_upscaler?: string | null;
+  video_two_stage_upscale?: boolean;
+  video_wan_dual_expert?: boolean;
+  video_wan_mode?: VideoWanMode;
   /** Comfy Partner image controls (`comfy-partner:*` checkpoints). */
   comfy_partner_quality?: string;
   comfy_partner_resolution?: string;

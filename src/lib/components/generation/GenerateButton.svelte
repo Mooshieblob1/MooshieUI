@@ -930,11 +930,18 @@
   }
 
   const showComfyCloudVideoOption = $derived(
-    generation.mode === "video" && (comfyCredits.eligible || generation.videoUseComfyCloud),
+    generation.mode === "video" &&
+      generation.videoEngine === "minimax_h3" &&
+      (comfyCredits.eligible || generation.videoUseComfyCloud),
   );
   const canGenerate = $derived(
     generation.canGenerate &&
-      (!(generation.mode === "video" && generation.videoUseComfyCloud) || comfyCredits.eligible) &&
+      (!(
+        generation.mode === "video" &&
+        generation.videoEngine === "minimax_h3" &&
+        generation.videoUseComfyCloud
+      ) ||
+        comfyCredits.eligible) &&
       (!generation.isComfyPartner || (comfyCredits.eligible && !!generation.positivePrompt.trim())),
   );
 
@@ -1174,7 +1181,13 @@
   $effect(() => {
     if (generation.mode !== "video" && !generation.isComfyPartner) return;
     void comfyCredits.ensureLoaded();
-    if (comfyCredits.checked && !comfyCredits.eligible && generation.mode === "video" && generation.videoUseComfyCloud) {
+    if (
+      comfyCredits.checked &&
+      !comfyCredits.eligible &&
+      generation.mode === "video" &&
+      generation.videoEngine === "minimax_h3" &&
+      generation.videoUseComfyCloud
+    ) {
       generation.setVideoUseComfyCloud(false);
     }
   });
@@ -1194,6 +1207,7 @@
   const comfyVideoCostBadge = $derived.by(() => {
     if (
       generation.mode !== "video" ||
+      generation.videoEngine !== "minimax_h3" ||
       !generation.videoUseComfyCloud ||
       !comfyCredits.eligible
     ) {
@@ -1224,7 +1238,9 @@
       : locale.t("generation.video.comfy_cost_gpu_sec");
   });
   const targetGpuValue = $derived(
-    generation.mode === "video" && generation.videoUseComfyCloud
+    generation.mode === "video" &&
+      generation.videoEngine === "minimax_h3" &&
+      generation.videoUseComfyCloud
       ? "__comfy_cloud__"
       : generation.targetWorker === null
         ? ""

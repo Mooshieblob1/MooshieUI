@@ -23,8 +23,10 @@ pub mod upscale_standalone;
 pub mod video;
 pub mod video_deflicker;
 pub mod video_interpolate;
+pub mod video_ltx;
 pub mod video_refine;
 pub mod video_retake;
+pub mod video_wan;
 
 use serde_json::{json, Value};
 
@@ -77,6 +79,18 @@ pub fn validate_generation_params(params: &GenerationParams) -> Result<(), Strin
     // image-only guards (input images, ControlNet, style transfer) never
     // fire on stale image-mode state.
     if params.mode == "video" {
+        let raw_engine = params.video_engine.trim();
+        if !matches!(raw_engine, "" | "minimax_h3" | "ltx25" | "wan22") {
+            return Err(format!(
+                "Unknown video engine \"{}\" — expected \"minimax_h3\", \"ltx25\" or \"wan22\".",
+                params.video_engine
+            ));
+        }
+        match video::engine(params) {
+            "ltx25" => return video_ltx::validate(params),
+            "wan22" => return video_wan::validate(params),
+            _ => {}
+        }
         if params.video_save_draft {
             let (w, h) =
                 video::compute_h3_dimensions(&params.video_aspect_ratio, params.video_megapixels);

@@ -1,4 +1,4 @@
-import type { VideoAcceleration, VideoAspectRatio } from "../types/index.js";
+import type { VideoAcceleration, VideoAspectRatio, VideoEngine, VideoWanMode } from "../types/index.js";
 
 /** Migrate removed VDN selections to Standard; retain the legacy Turbo flag. */
 export function resolveVideoAcceleration(value: unknown, legacyTurbo: unknown): VideoAcceleration {
@@ -118,6 +118,22 @@ function parseAspectRatio(aspectRatio: string): [number, number] {
 }
 
 /**
+ * Width/height for a megapixel budget and aspect ratio, snapped to multiples of `step`.
+ */
+function computeSnappedDimensions(
+  aspectRatio: string,
+  megapixels: number,
+  step: number,
+): { width: number; height: number } {
+  const [rw, rh] = parseAspectRatio(aspectRatio);
+  const pixels = Math.max(0.05, megapixels) * 1_000_000;
+  const height = Math.sqrt((pixels * rh) / rw);
+  const width = (height * rw) / rh;
+  const snap = (v: number) => Math.max(2, Math.round(v / step)) * step;
+  return { width: snap(width), height: snap(height) };
+}
+
+/**
  * Width/height for a megapixel budget and aspect ratio, snapped to multiples of
  * 32 (the H3 width/height widget step). Mirrors `compute_h3_dimensions`;
  * unknown ratios fall back to 16:9.
@@ -126,12 +142,62 @@ export function computeH3Dimensions(
   aspectRatio: string,
   megapixels: number,
 ): { width: number; height: number } {
-  const [rw, rh] = parseAspectRatio(aspectRatio);
-  const pixels = Math.max(0.05, megapixels) * 1_000_000;
-  const height = Math.sqrt((pixels * rh) / rw);
-  const width = (height * rw) / rh;
-  const snap = (v: number) => Math.max(2, Math.round(v / 32)) * 32;
-  return { width: snap(width), height: snap(height) };
+  return computeSnappedDimensions(aspectRatio, megapixels, 32);
+}
+
+/** LTX-2.5 emits 24 fps on the 8k+1 frame grid (e.g. 97 frames for 4s, 121 for 5s). */
+export const LTX_FPS = 24;
+
+export function computeLtxFrameLength(seconds: number): number {
+  const base = Math.max(1, Math.round(seconds * LTX_FPS));
+  const k = Math.max(1, Math.ceil(Math.max(0, base - 1) / 8));
+  return k * 8 + 1;
+}
+
+/** Target dimensions snapped to multiples of 64 so Stage 1 half-res is divisible by 32. */
+export function computeLtxDimensions(
+  aspectRatio: string,
+  megapixels: number,
+): { width: number; height: number } {
+  return computeSnappedDimensions(aspectRatio, megapixels, 64);
+}
+
+/** Wan 2.2 emits 16 fps on the 4k+1 frame grid (e.g. 81 frames for 5s). */
+export const WAN_VIDEO_FPS = 16;
+
+export function computeWanFrameLength(seconds: number): number {
+  const base = Math.max(1, Math.round(seconds * WAN_VIDEO_FPS));
+  const k = Math.max(1, Math.ceil(Math.max(0, base - 1) / 4));
+  return k * 4 + 1;
+}
+
+export function computeWanDimensions(
+  aspectRatio: string,
+  megapixels: number,
+  wanMode: VideoWanMode,
+): { width: number; height: number } {
+  return computeSnappedDimensions(aspectRatio, megapixels, wanMode === "ti2v_5b" ? 32 : 16);
+}
+
+export function nativeVideoFps(engine: VideoEngine): number {
+  return engine === "wan22" ? WAN_VIDEO_FPS : H3_FPS;
+}
+
+export function computeVideoFrameLength(engine: VideoEngine, seconds: number): number {
+  if (engine === "ltx25") return computeLtxFrameLength(seconds);
+  if (engine === "wan22") return computeWanFrameLength(seconds);
+  return computeH3FrameLength(seconds);
+}
+
+export function computeVideoDimensions(
+  engine: VideoEngine,
+  aspectRatio: string,
+  megapixels: number,
+  wanMode: VideoWanMode = "t2v",
+): { width: number; height: number } {
+  if (engine === "ltx25") return computeLtxDimensions(aspectRatio, megapixels);
+  if (engine === "wan22") return computeWanDimensions(aspectRatio, megapixels, wanMode);
+  return computeH3Dimensions(aspectRatio, megapixels);
 }
 
 /**

@@ -512,6 +512,7 @@ fn known_model_subdirs() -> Vec<&'static str> {
         "loras",
         "vae",
         "upscale_models",
+        "latent_upscale_models",
         "embeddings",
         "controlnet",
         "clip",
@@ -567,6 +568,8 @@ fn classify_flat_model_dir(path: &std::path::Path) -> &'static str {
         "checkpoints"
     } else if name.contains("vae") {
         "vae"
+    } else if name.contains("latent_upscale") || name.contains("latentupscale") {
+        "latent_upscale_models"
     } else if name.contains("upscale") || name.contains("esrgan") {
         "upscale_models"
     } else if name.contains("controlnet") || name.contains("control_net") {
@@ -8528,6 +8531,12 @@ pub(crate) fn category_subdirs(category: &str) -> &'static [&'static str] {
             "Models/ESRGAN",
             "Models/RealESRGAN",
         ],
+        "latent_upscale_models" => &[
+            "latent_upscale_models",
+            "LatentUpscaleModels",
+            "models/latent_upscale_models",
+            "Models/latent_upscale_models",
+        ],
         "embeddings" => &[
             "embeddings",
             "models/TextualInversion",
@@ -9593,6 +9602,7 @@ fn append_models_section(output: &mut String, comfyui_path: &str, extra_model_pa
         "loras",
         "vae",
         "upscale_models",
+        "latent_upscale_models",
         "embeddings",
         "controlnet",
         "clip",
@@ -9602,6 +9612,7 @@ fn append_models_section(output: &mut String, comfyui_path: &str, extra_model_pa
         "ultralytics",
         "model_patches",
         "optical_flow",
+        "latent_upscale_models",
     ];
     const MAX_FILES_PER_CATEGORY: usize = 200;
 
