@@ -18,7 +18,7 @@
       : locale.t(`music.stage_${music.stage}`)
   );
   // YuE2's semantic sampler reports 25 frames per second of composed audio.
-  const detail = $derived(music.stage === "compose"
+  const detail = $derived(music.stage === "compose" && music.submittedEngine === "yue2"
     ? locale.t("music.progress_audio", { seconds: (music.stageValue / 25).toFixed(1), limit: (music.stageMax / 25).toFixed(0) })
     : music.stage === "score" ? locale.t("music.progress_score", { value: music.stageValue, max: music.stageMax })
     : locale.t("music.progress_steps", { value: music.stageValue, max: music.stageMax }));
@@ -54,7 +54,7 @@
       {:else if music.phase === "running" && music.stage === "prepare"}
         <p class="text-xs text-neutral-500">{locale.t("music.preparing_help")}</p>
       {/if}
-      {#if music.stage === "compose" || music.stage === "score"}
+      {#if (music.stage === "compose" && music.submittedEngine === "yue2") || music.stage === "score"}
         <p class="text-[11px] leading-relaxed text-neutral-500">{locale.t("music.progress_budget_help")}</p>
       {/if}
     {/if}

@@ -476,6 +476,7 @@ mod tests {
             seed: -1,
             task: MusicTask::Audio,
             sampling: MusicSampling::default(),
+            ..Default::default()
         }
     }
 

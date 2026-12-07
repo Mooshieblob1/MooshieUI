@@ -17,7 +17,10 @@ export interface MusicReferenceDraft {
   estimates: string[];
 }
 
+export type MusicEngine = "yue2" | "ace_step_15" | "minimax_music_3";
+
 export interface MusicParams {
+  engine?: MusicEngine;
   title?: string;
   checkpoint: string;
   style: string;
@@ -31,6 +34,15 @@ export interface MusicParams {
   task?: "audio" | "plan";
   sampling?: MusicSampling;
   lineage?: MusicLineage;
+  text_encoder?: string | null;
+  text_encoder_2?: string | null;
+  vae?: string | null;
+  bpm?: number;
+  timesignature?: "2" | "3" | "4" | "6";
+  language?: string;
+  keyscale?: string;
+  generate_audio_codes?: boolean;
+  dit_cfg?: number | null;
 }
 
 export interface MusicSampling {
@@ -55,6 +67,7 @@ export interface MusicMetadata {
   abc_truncated: boolean | null;
   semantic_truncated: boolean | null;
   score_source: "generated" | "provided" | "transcribed" | "none" | null;
+  engine?: MusicEngine | null;
   abc_tokens?: number | null;
   semantic_frames?: number | null;
   generated_seconds?: number | null;
@@ -103,13 +116,40 @@ export interface MusicJob {
   backend?: string;
 }
 
+export interface MusicWorkerCapabilities {
+  worker_id: number;
+  missing_nodes: string[];
+  checkpoints: string[];
+  extended: boolean;
+  cover_missing_nodes: string[];
+  audio_encoders: string[];
+  ace_step_15_missing_nodes?: string[];
+  ace_step_15_checkpoints?: string[];
+  ace_step_15_diffusion_models?: string[];
+  ace_step_15_text_encoders?: string[];
+  ace_step_15_vaes?: string[];
+  minimax_music_3_missing_nodes?: string[];
+  minimax_music_3_diffusion_models?: string[];
+  minimax_music_3_text_encoders?: string[];
+  minimax_music_3_vaes?: string[];
+}
+
 export interface MusicCapabilities {
   missing_nodes: string[];
   checkpoints: string[];
   extended?: boolean;
   cover_missing_nodes?: string[];
   audio_encoders?: string[];
-  workers?: { worker_id: number; missing_nodes: string[]; checkpoints: string[]; extended: boolean; cover_missing_nodes: string[]; audio_encoders: string[] }[];
+  ace_step_15_missing_nodes?: string[];
+  ace_step_15_checkpoints?: string[];
+  ace_step_15_diffusion_models?: string[];
+  ace_step_15_text_encoders?: string[];
+  ace_step_15_vaes?: string[];
+  minimax_music_3_missing_nodes?: string[];
+  minimax_music_3_diffusion_models?: string[];
+  minimax_music_3_text_encoders?: string[];
+  minimax_music_3_vaes?: string[];
+  workers?: MusicWorkerCapabilities[];
 }
 
 export interface CoverTranscriptionStatus {

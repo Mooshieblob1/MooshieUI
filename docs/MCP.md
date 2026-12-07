@@ -68,9 +68,13 @@ With [Eagle](https://eagle.cool) open on the MooshieUI machine, `search_eagle` s
 
 ## Music
 
-`generate_music` uses the same YuE2 backend as the Music page. It needs no setup: the backend builds the YuE2 graph itself from the style, lyrics, length and seed, with the Music page's defaults (full planning, 32 steps, 120 seconds). `list_models` with `category: music` says whether YuE2 is installed and lists its checkpoints.
+`generate_music` uses the same local Music page backend across three engines: **YuE2** (`engine: "yue2"`, default when installed), **ACE-Step 1.5** (`engine: "ace_step_15"`), and **MiniMax Music 3** (`engine: "minimax_music_3"`). It needs no saved setup: the backend builds the ComfyUI graph itself from the style, lyrics, length, and seed, and auto-picks installed matching models, text encoders, and VAEs when omitted. `list_models` with `category: music` reports node availability, checkpoints, diffusion models, text encoders, and VAEs per engine.
 
-Finished songs are copied out of ComfyUI into the `music` folder in the app data folder, as `mcp_<date>_<time>_<seed>.flac` plus the ABC score YuE2 planned (`.abc`). The result gives the file paths; `include_audio: true` also embeds the FLAC (up to 16 MB) for clients that play MCP audio. Songs made over MCP don't appear in the Music page library, which is kept in the browser.
+- **YuE2** keeps full/melody/off ABC score planning (`planning`, `score`) and defaults to 32 steps, max 360 seconds.
+- **ACE-Step 1.5** supports both AIO checkpoints and split diffusion models (`DualCLIPLoader`/`CLIPLoader` + `ace_1.5_vae`), plus `bpm`, `timesignature`, `language`, `keyscale`, `generate_audio_codes`, and `dit_cfg` (default `1.0` for turbo; default 8 turbo steps or 50 base/sft steps, up to 1000 seconds).
+- **MiniMax Music 3** runs locally via ComfyUI (`UNETLoader` + `CLIPLoader` type `minimax` + `minimax_music3_dav` VAE), with optional `dit_cfg` (default `1.7`), default 30 steps, up to 360 seconds. (Paid Comfy Cloud partner music models remain interactive-only on the Music page.)
+
+Finished songs are copied out of ComfyUI into the `music` folder in the app data folder, as `mcp_<date>_<time>_<seed>.flac` (plus the `.abc` score when YuE2 plans one). The result gives the file paths; `include_audio: true` also embeds the FLAC (up to 16 MB) for clients that play MCP audio. Songs made over MCP don't appear in the Music page library, which is kept in the browser.
 
 ## Comic pages
 
@@ -87,9 +91,9 @@ A page takes several minutes, so with `wait: false`, or after the tunnel's 75 se
 | Tool | What it does |
 |------|--------------|
 | `get_status` | ComfyUI status and GPUs, queue length, the last five image, comic and music jobs, and the saved setups. |
-| `list_models` | Installed checkpoints, diffusion models (with `has_setup`), LoRAs, upscale models, or YuE2 music checkpoints. |
+| `list_models` | Installed checkpoints, diffusion models (with `has_setup`), LoRAs, upscale models, or local music models/encoders/VAEs (`category: music`). |
 | `generate_image` | txt2img from a setup, local or NovelAI. Optional: `negative_prompt`, `model`, `width`, `height`, `steps`, `cfg`, `seed`, `batch_size` (1 to 8), `sampler`, `scheduler`, `loras`, `characters`, `styles`, `chunks`, `use_active_styles`, `source_image` + `denoise` (img2img or local outpainting with `outpaint_top`, `outpaint_bottom`, `outpaint_left`, `outpaint_right`, `outpaint_feather`), `reference_images`, `transparent_background` (Ming-Image Design), `self_correction` (SenseNova U1.6). Waits up to 10 minutes and returns JPEG previews, or returns a job id with `wait: false`. |
-| `generate_music` | A YuE2 song from `style`, with optional `lyrics` (omit for instrumental), `duration_seconds` (1 to 360), `checkpoint`, `planning` (`full`, `melody`, `off`), `score` (ABC to follow), `steps` and `seed`. Waits up to 10 minutes, or returns a job id with `wait: false`. |
+| `generate_music` | A local song (`engine`: `yue2`, `ace_step_15`, or `minimax_music_3`) from `style`, with optional `lyrics` (omit for instrumental), `duration_seconds` (1 to 360, or 1 to 1000 for `ace_step_15`), `checkpoint`, `text_encoder`, `text_encoder_2`, `vae`, `bpm`, `timesignature`, `language`, `keyscale`, `generate_audio_codes`, `dit_cfg`, YuE2 `planning`/`score`, `steps` and `seed`. Waits up to 10 minutes, or returns a job id with `wait: false`. |
 | `create_comic` | A comic page: `layout`, `rows`, or freeform `boxes` (`x`, `y`, `w`, `h`, `z`), `panels` (prompt, `dialogue`, `cast`, `characters`, `setting`), `cast`, `style`, `setting`, `page_shape`, `right_to_left`, `gutter`, `mode` (`panels` or `one_image`) and the `generate_image` settings. Generates every panel, assembles the page and returns its preview and links. |
 | `redo_comic_panels` | Remakes `panels` (or `changes` with new prompts or dialogue) of a finished comic and assembles a new page. |
 | `get_job` | Status and results of an image, comic or music job (gallery filenames and previews, or song file paths), optionally waiting for it. |

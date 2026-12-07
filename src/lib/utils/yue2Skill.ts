@@ -71,7 +71,7 @@ When requesting a jazz or other harmonic color, make the arrangement coherent wi
 No audio or tools are available in this writing call. Do not claim to have generated, transcribed, edited or validated a score, listened to a song, saved variants, or performed a comparison. A score suggests musical intent; it does not prove exact rendered notes, singer identity, instrument removal, word timing, or a finished ending. Do not output commands, files, an edit manifest, or a comparison report. Return only the field requested below.`;
 
 export function musicLyricBudget(maxDuration: number) {
-  if (!Number.isFinite(maxDuration) || maxDuration < 1 || maxDuration > 360) {
+  if (!Number.isFinite(maxDuration) || maxDuration < 1 || maxDuration > 1000) {
     throw new Error("invalid_music_duration");
   }
   // Reserve 30% for breaths, transitions, accompaniment and the ending.

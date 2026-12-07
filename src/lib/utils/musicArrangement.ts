@@ -2,13 +2,13 @@ export const arrangementKinds = ["intro", "verse", "chorus", "bridge", "theme", 
 export type ArrangementKind = typeof arrangementKinds[number];
 export interface ArrangementSection { kind: ArrangementKind; seconds: number; direction: string }
 export function validArrangement(sections: ArrangementSection[], duration: number): boolean {
-  return Number.isFinite(duration) && duration >= 1 && duration <= 360 && sections.length > 0 && sections.length <= 12
-    && sections.every(s => arrangementKinds.includes(s.kind) && Number.isInteger(s.seconds) && s.seconds >= 1 && s.seconds <= 360 && typeof s.direction === "string" && s.direction.length <= 160 && !/[\r\n]/.test(s.direction))
+  return Number.isFinite(duration) && duration >= 1 && duration <= 1000 && sections.length > 0 && sections.length <= 12
+    && sections.every(s => arrangementKinds.includes(s.kind) && Number.isInteger(s.seconds) && s.seconds >= 1 && s.seconds <= 1000 && typeof s.direction === "string" && s.direction.length <= 160 && !/[\r\n]/.test(s.direction))
     && sections.reduce((sum, s) => sum + s.seconds, 0) <= duration;
 }
 export function fitArrangement(sections: ArrangementSection[], duration: number): ArrangementSection[] {
   const budget = Math.floor(duration);
-  if (!Number.isFinite(budget) || budget < sections.length || budget > 360 || !sections.length || sections.length > 12) throw new Error("invalid_arrangement");
+  if (!Number.isFinite(budget) || budget < sections.length || budget > 1000 || !sections.length || sections.length > 12) throw new Error("invalid_arrangement");
   const weights = sections.map(s => Number.isFinite(s.seconds) && s.seconds > 0 ? s.seconds : 1);
   const total = weights.reduce((a, b) => a + b, 0);
   const extra = budget - sections.length;

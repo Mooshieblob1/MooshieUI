@@ -2,13 +2,29 @@ import { downloadModel, generateMusic, getMusicCapabilities, getMusicStatus, int
 import { getAuthUser } from "../utils/ipc.js";
 import { locale } from "./locale.svelte.js";
 import { comfyCredits } from "./comfyCredits.svelte.js";
-import { isComfyPartnerMusicModel } from "../utils/comfyImageModels.js";
+import { findComfyPartnerMusicModel, isComfyPartnerMusicModel } from "../utils/comfyImageModels.js";
 import { exportFlac, songTitle, blobBase64 } from "../utils/musicAudio.js";
 import { musicLibrary } from "../utils/musicLibrary.js";
 import { coverScoreError } from "../utils/musicCover.js";
 import { inspectMusicScore } from "../utils/musicScore.js";
 import { cloneMusicParams, defaultMusicSampling, musicId, musicSeed, readMusicSampling } from "../utils/musicSettings.js";
-import type { MusicBatch, MusicPlan, MusicCapabilities, MusicExecutionEvent, MusicJob, MusicParams, MusicStage, MusicResult, MusicPlaylist } from "../types/music.js";
+import {
+  ACE_KEYSCALES,
+  ACE_LANGUAGES,
+  ACE_TIME_SIGNATURES,
+  YUE2_DOWNLOADS,
+  aceStepModelOptions,
+  defaultDitCfgForEngine,
+  defaultStepsForEngine,
+  engineMaxDuration,
+  isAceStepAioCheckpoint,
+  isLocalEngineReady,
+  normalizeMusicEngine,
+  pickPreferredAceEncoders,
+  pickPreferredMinimaxEncoder,
+  type MusicModelDownloadFile,
+} from "../utils/musicModels.js";
+import type { MusicBatch, MusicPlan, MusicCapabilities, MusicEngine, MusicExecutionEvent, MusicJob, MusicParams, MusicStage, MusicResult, MusicPlaylist } from "../types/music.js";
 import type { LyricAlignment } from "../utils/lyricTiming.js";
 import { readSavedMusicStyle, type SavedMusicStyle } from "../utils/musicStyleProfiles.js";
 import { readComparisonNotes, type MusicComparisonNotes } from "../utils/musicComparison.js";
@@ -16,13 +32,17 @@ import { readComparisonNotes, type MusicComparisonNotes } from "../utils/musicCo
 // Native workflow node IDs from templates/music.rs. PreviewAny (9) can execute
 // after saving, so it must not send the visible stage back to score writing.
 const nodeStages: Record<string, MusicStage> = {
-  "1": "prepare", "2": "score", "3": "compose", "5": "render", "6": "decode", "8": "save",
+  "1": "prepare", "13": "prepare", "14": "prepare", "2": "score", "3": "compose", "5": "render", "6": "decode", "8": "save",
 };
 const stageOrder: MusicStage[] = ["prepare", "score", "compose", "render", "decode", "save", "retrieve"];
 
 const defaults = (): MusicParams => ({
+  engine: "yue2",
   title: "", checkpoint: "", style: "", lyrics: "", planning: "full", abc: "",
   max_duration: 120, steps: 32, seed: "-1", cover: false, sampling: defaultMusicSampling(),
+  text_encoder: undefined, text_encoder_2: undefined, vae: undefined,
+  bpm: 120, timesignature: "4", language: "en", keyscale: "C major",
+  generate_audio_codes: true, dit_cfg: undefined,
 });
 
 const libraryAccount = () => {
@@ -84,6 +104,7 @@ class MusicStore {
   capabilities = $state<MusicCapabilities | null>(null);
   refreshing = $state(false);
   downloading = $state(false);
+  downloadStatus = $state("");
   error = $state("");
   phase = $state<"idle" | "submitting" | "queued" | "running" | "loading">("idle");
   stage = $state<MusicStage>("prepare");
@@ -122,19 +143,26 @@ class MusicStore {
   resultTitle(result: MusicResult) { return result.title?.trim() || songTitle(result.params.lyrics) || locale.t("music.untitled"); }
   get stages() {
     if (this.submittedParams?.task === "plan") return ["prepare", "score", "retrieve"] as MusicStage[];
-    const writesScore = this.submittedParams?.planning !== "off" && !this.submittedParams?.abc.trim();
+    const isYue2 = normalizeMusicEngine(this.submittedParams?.engine) === "yue2"
+      && !isComfyPartnerMusicModel(this.submittedParams?.checkpoint);
+    const writesScore = isYue2 && this.submittedParams?.planning !== "off" && !this.submittedParams?.abc.trim();
     return stageOrder.filter(stage => stage !== "score" || writesScore);
   }
   get stagePercent() {
     return this.stageMax > 0 ? Math.min(100, Math.max(0, this.stageValue / this.stageMax * 100)) : null;
+  }
+  get activeEngine(): MusicEngine {
+    return normalizeMusicEngine(this.params.engine);
+  }
+  get submittedEngine(): MusicEngine {
+    return normalizeMusicEngine(this.submittedParams?.engine);
   }
   get isComfyPartner(): boolean {
     return isComfyPartnerMusicModel(this.params.checkpoint);
   }
   get ready() {
     if (this.isComfyPartner) return comfyCredits.eligible;
-    return this.capabilities !== null && this.capabilities.missing_nodes.length === 0
-      && this.capabilities.checkpoints.includes(this.params.checkpoint);
+    return isLocalEngineReady(this.activeEngine, this.capabilities, this.params);
   }
 
   private markStageComplete(stage: MusicStage) {
@@ -204,15 +232,25 @@ class MusicStore {
       if (!raw) return;
       const parsed = JSON.parse(raw);
       const next = defaults();
+      next.engine = normalizeMusicEngine(parsed.engine);
       for (const key of ["title", "checkpoint", "style", "lyrics", "abc", "seed"] as const) {
         if (typeof parsed[key] === "string") next[key] = parsed[key];
       }
       if (["full", "melody", "off"].includes(parsed.planning)) next.planning = parsed.planning;
-      next.cover = parsed.cover === true;
+      next.cover = next.engine === "yue2" && parsed.cover === true;
       if (next.cover && next.planning === "off") next.planning = "melody";
       if (Number.isFinite(parsed.max_duration)) next.max_duration = parsed.max_duration;
       if (Number.isInteger(parsed.steps)) next.steps = parsed.steps;
       next.sampling = readMusicSampling(parsed.sampling);
+      if (typeof parsed.text_encoder === "string" && parsed.text_encoder.trim()) next.text_encoder = parsed.text_encoder;
+      if (typeof parsed.text_encoder_2 === "string" && parsed.text_encoder_2.trim()) next.text_encoder_2 = parsed.text_encoder_2;
+      if (typeof parsed.vae === "string" && parsed.vae.trim()) next.vae = parsed.vae;
+      if (Number.isInteger(parsed.bpm) && parsed.bpm >= 10 && parsed.bpm <= 300) next.bpm = parsed.bpm;
+      if (ACE_TIME_SIGNATURES.includes(parsed.timesignature)) next.timesignature = parsed.timesignature;
+      if (ACE_LANGUAGES.includes(parsed.language)) next.language = parsed.language;
+      if (ACE_KEYSCALES.includes(parsed.keyscale)) next.keyscale = parsed.keyscale;
+      if (typeof parsed.generate_audio_codes === "boolean") next.generate_audio_codes = parsed.generate_audio_codes;
+      if (typeof parsed.dit_cfg === "number" && Number.isFinite(parsed.dit_cfg) && parsed.dit_cfg >= 0 && parsed.dit_cfg <= 30) next.dit_cfg = parsed.dit_cfg;
       if (parsed.lineage && typeof parsed.lineage.project_id === "string") next.lineage = parsed.lineage;
       this.params = next;
       this.reviewedCoverAbc = "";
@@ -225,17 +263,109 @@ class MusicStore {
     } catch (error) { console.warn("Failed to save music settings", error); }
   }
 
+  private syncEngineAssets(engine: MusicEngine) {
+    const caps = this.capabilities;
+    if (!caps || this.isComfyPartner) return;
+    if (engine === "yue2") {
+      if (!caps.checkpoints.includes(this.params.checkpoint)) {
+        this.params.checkpoint = caps.checkpoints[0] ?? "";
+      }
+      return;
+    }
+    if (engine === "ace_step_15") {
+      const models = aceStepModelOptions(caps);
+      if (!models.includes(this.params.checkpoint)) {
+        this.params.checkpoint = models[0] ?? "";
+      }
+      if (!isAceStepAioCheckpoint(caps, this.params.checkpoint)) {
+        const encoders = caps.ace_step_15_text_encoders ?? [];
+        const preferred = pickPreferredAceEncoders(encoders);
+        if (!this.params.text_encoder || !encoders.includes(this.params.text_encoder)) {
+          this.params.text_encoder = preferred.primary || undefined;
+        }
+        if (this.params.text_encoder_2 === undefined) {
+          if (preferred.secondary && preferred.secondary !== this.params.text_encoder) {
+            this.params.text_encoder_2 = preferred.secondary;
+          }
+        } else if (this.params.text_encoder_2 && !encoders.includes(this.params.text_encoder_2)) {
+          this.params.text_encoder_2 =
+            preferred.secondary && preferred.secondary !== this.params.text_encoder
+              ? preferred.secondary
+              : undefined;
+        }
+        const vaes = caps.ace_step_15_vaes ?? [];
+        if (!this.params.vae || !vaes.includes(this.params.vae)) {
+          this.params.vae = vaes[0] ?? undefined;
+        }
+      }
+      return;
+    }
+    const mmModels = caps.minimax_music_3_diffusion_models ?? [];
+    if (!mmModels.includes(this.params.checkpoint)) {
+      this.params.checkpoint = mmModels[0] ?? "";
+    }
+    const mmEncoders = caps.minimax_music_3_text_encoders ?? [];
+    if (!this.params.text_encoder || !mmEncoders.includes(this.params.text_encoder)) {
+      this.params.text_encoder = pickPreferredMinimaxEncoder(mmEncoders) || undefined;
+    }
+    const mmVaes = caps.minimax_music_3_vaes ?? [];
+    if (!this.params.vae || !mmVaes.includes(this.params.vae)) {
+      this.params.vae = mmVaes[0] ?? undefined;
+    }
+  }
+
+  setEngine(engine: MusicEngine) {
+    if (this.busy) return;
+    const prevEngine = this.activeEngine;
+    const wasCloud = this.isComfyPartner;
+    this.params.engine = engine;
+    if (engine !== "yue2") {
+      this.params.cover = false;
+      this.reviewedCoverAbc = "";
+    }
+    const maxAllowed = engineMaxDuration(engine);
+    if (!Number.isFinite(this.params.max_duration) || this.params.max_duration < 1 || this.params.max_duration > maxAllowed) {
+      this.params.max_duration = Math.min(maxAllowed, Math.max(1, Number.isFinite(this.params.max_duration) ? this.params.max_duration : 120));
+    }
+    if (wasCloud || prevEngine !== engine) {
+      this.params.checkpoint = "";
+      this.params.text_encoder = undefined;
+      this.params.text_encoder_2 = undefined;
+      this.params.vae = undefined;
+      this.syncEngineAssets(engine);
+      this.params.steps = defaultStepsForEngine(engine, this.params.checkpoint);
+      this.params.dit_cfg = defaultDitCfgForEngine(engine, this.params.checkpoint);
+    }
+    this.saveSettings();
+  }
+
+  onAceCheckpointChange() {
+    this.syncEngineAssets("ace_step_15");
+    this.params.steps = defaultStepsForEngine("ace_step_15", this.params.checkpoint);
+    this.params.dit_cfg = defaultDitCfgForEngine("ace_step_15", this.params.checkpoint);
+    this.saveSettings();
+  }
+
+  setCloudModel(checkpoint = "comfy-partner:minimax-music-3") {
+    if (this.busy) return;
+    const spec = findComfyPartnerMusicModel(checkpoint);
+    this.params.checkpoint = spec?.id ?? "comfy-partner:minimax-music-3";
+    this.params.cover = false;
+    this.reviewedCoverAbc = "";
+    if (spec) {
+      this.params.max_duration = Math.min(spec.maxDuration, Math.max(spec.minDuration, this.params.max_duration || 120));
+    }
+    this.saveSettings();
+  }
+
   async refresh() {
     if (this.refreshing) return;
     this.refreshing = true;
     this.error = "";
     try {
       this.capabilities = await getMusicCapabilities();
-      if (
-        !this.isComfyPartner &&
-        !this.capabilities.checkpoints.includes(this.params.checkpoint)
-      ) {
-        this.params.checkpoint = this.capabilities.checkpoints[0] ?? "";
+      if (!this.isComfyPartner) {
+        this.syncEngineAssets(this.activeEngine);
       }
     } catch (error) {
       this.capabilities = null;
@@ -243,42 +373,63 @@ class MusicStore {
     } finally { this.refreshing = false; }
   }
 
-  async downloadCheckpoint(tier: "bf16" | "int8_convrot") {
-    if (this.downloading) return;
+  async downloadFiles(files: readonly MusicModelDownloadFile[]) {
+    if (this.downloading || files.length === 0) return;
     this.downloading = true;
+    this.downloadStatus = "";
     this.error = "";
     try {
-      const filename = `yue2_3b_${tier}.safetensors`;
-      const sha256 = tier === "bf16"
-        ? "33765adbf9813c9a50318218760b2fd819a319862460a04884607581961c6fee"
-        : "96fe199377309001ed8cd26a944baeee8cc31a20ba7c36d1d3c0a7e1f4149db6";
-      await downloadModel(`https://huggingface.co/Comfy-Org/YuE2/resolve/8e6fcf0f23252ed188b634bd50d44f4b01fba890/checkpoints/${filename}`, "checkpoints", filename, undefined, sha256);
+      for (let i = 0; i < files.length; i++) {
+        const file = files[i];
+        this.downloadStatus = files.length > 1 ? `${i + 1}/${files.length}: ${file.filename}` : file.filename;
+        await downloadModel(file.url, file.category, file.filename, undefined, file.sha256);
+      }
       await this.refresh();
+      this.syncEngineAssets(this.activeEngine);
+      this.saveSettings();
     } catch (error) { this.error = String(error); }
-    finally { this.downloading = false; }
+    finally { this.downloading = false; this.downloadStatus = ""; }
+  }
+
+  async downloadCheckpoint(tier: "bf16" | "int8_convrot") {
+    await this.downloadFiles([YUE2_DOWNLOADS[tier]]);
   }
 
   async generate() {
     if (this.busy || !this.ready) return;
     this.error = "";
     this.cancelRequested = false;
-    if (this.params.abc.trim()) {
-      const inspection = inspectMusicScore(this.params.abc);
-      if (!inspection.score) { this.error = `${locale.t("music.score_invalid")} ${inspection.error}`; return; }
-    }
-    if (this.params.cover) {
-      const scoreError = coverScoreError(this.params.abc, this.params.planning === "full");
-      if (scoreError || !this.coverReady) {
-        this.error = locale.t(`music.${scoreError ?? "cover_review_required"}`);
-        return;
+    const isYue2Local = this.activeEngine === "yue2" && !this.isComfyPartner;
+    if (isYue2Local) {
+      if (this.params.abc.trim()) {
+        const inspection = inspectMusicScore(this.params.abc);
+        if (!inspection.score) { this.error = `${locale.t("music.score_invalid")} ${inspection.error}`; return; }
       }
-      if (this.params.planning === "off") this.params.planning = "melody";
+      if (this.params.cover) {
+        const scoreError = coverScoreError(this.params.abc, this.params.planning === "full");
+        if (scoreError || !this.coverReady) {
+          this.error = locale.t(`music.${scoreError ?? "cover_review_required"}`);
+          return;
+        }
+        if (this.params.planning === "off") this.params.planning = "melody";
+      }
     }
     if (!/^-?\d+$/.test(this.params.seed.trim()) || BigInt(this.params.seed) < -1n || BigInt(this.params.seed) > 9223372036854775807n) {
       this.error = locale.t("music.invalid_seed");
       return;
     }
     const snapshot = cloneMusicParams(this.params);
+    snapshot.engine = this.activeEngine;
+    if (!isYue2Local) {
+      snapshot.abc = "";
+      snapshot.cover = false;
+      snapshot.planning = "off";
+      if (isAceStepAioCheckpoint(this.capabilities, snapshot.checkpoint) && snapshot.engine === "ace_step_15") {
+        snapshot.text_encoder = undefined;
+        snapshot.text_encoder_2 = undefined;
+        snapshot.vae = undefined;
+      }
+    }
     snapshot.seed = BigInt(snapshot.seed).toString();
     const owner = libraryAccount();
     this.preparing = true;
@@ -305,7 +456,7 @@ class MusicStore {
   get isPlanJob() { return this.submittedParams?.task === "plan"; }
 
   async generatePlan() {
-    if (this.busy || !this.ready || this.params.cover || this.params.planning === "off") return;
+    if (this.busy || !this.ready || this.isComfyPartner || this.activeEngine !== "yue2" || this.params.cover || this.params.planning === "off") return;
     this.cancelRequested = false;
     if (!this.params.style.trim()) { this.error = locale.t("music.plan_needs_text"); return; }
     const params = cloneMusicParams(this.params);
@@ -853,7 +1004,8 @@ class MusicStore {
 
   useVersion(result: MusicResult) {
     if (this.busy) return;
-    this.params = { ...cloneMusicParams(result.params), task: "audio", seed: result.seed, abc: result.abc,
+    this.params = { ...defaults(), ...cloneMusicParams(result.params), task: "audio", seed: result.seed, abc: result.abc,
+      engine: normalizeMusicEngine(result.params.engine),
       sampling: readMusicSampling(result.params.sampling),
       lineage: { project_id: result.params.lineage?.project_id ?? result.prompt_id, parent_id: result.prompt_id } };
     this.reviewedCoverAbc = "";

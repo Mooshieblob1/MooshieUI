@@ -59,7 +59,7 @@
 <details class="space-y-3 rounded-md border border-neutral-800 p-3">
   <summary class="touch-target cursor-pointer content-center text-sm text-neutral-300">{locale.t("music.arrange_title")}</summary>
   <p class="text-xs text-neutral-500">{locale.t("music.arrange_help")}</p>
-  {#if music.params.abc.trim()}<p class="text-xs text-amber-300">{locale.t("music.arrange_score_help")}</p>{/if}
+  {#if music.activeEngine === "yue2" && music.params.abc.trim()}<p class="text-xs text-amber-300">{locale.t("music.arrange_score_help")}</p>{/if}
   <fieldset class="space-y-3" disabled={music.busy}>
     <div class="flex flex-wrap gap-1"><button type="button" class={button} onclick={suggest}>{locale.t("music.arrange_suggest")}</button><button type="button" class={button} disabled={!sections.length} onclick={fit}>{locale.t("music.arrange_fit")}</button><button type="button" class={button} disabled={sections.length >= 12} onclick={() => { sections = [...sections, {kind: music.params.lyrics.trim() ? "verse" : "theme", seconds: 10, direction: ""}]; preview = ""; }}>{locale.t("common.add")}</button></div>
     {#if sections.length}
@@ -68,7 +68,7 @@
         <div class="space-y-2 rounded border border-neutral-800 p-2">
           <div class="grid grid-cols-[minmax(0,1fr)_5rem] gap-2">
             <label class="space-y-1 text-xs text-neutral-400"><span>{locale.t("music.arrange_section")} {index + 1}</span><select class={input} bind:value={section.kind} onchange={() => preview = ""}>{#each arrangementKinds as kind}<option value={kind}>{locale.t("music.arrange_" + kind)}</option>{/each}</select></label>
-            <label class="space-y-1 text-xs text-neutral-400"><span>{locale.t("music.seconds")}</span><input class={input} type="number" min="1" max="360" step="1" bind:value={section.seconds} oninput={() => preview = ""} /></label>
+            <label class="space-y-1 text-xs text-neutral-400"><span>{locale.t("music.seconds")}</span><input class={input} type="number" min="1" max="1000" step="1" bind:value={section.seconds} oninput={() => preview = ""} /></label>
           </div>
           <label class="block space-y-1 text-xs text-neutral-400"><span>{locale.t("music.arrange_direction")}</span><input class={input} maxlength="160" bind:value={section.direction} oninput={() => preview = ""} /></label>
           <div class="flex flex-wrap gap-1"><button type="button" class={button} disabled={index === 0} onclick={() => move(index, -1)}>{locale.t("music.arrange_up")}</button><button type="button" class={button} disabled={index === sections.length - 1} onclick={() => move(index, 1)}>{locale.t("music.arrange_down")}</button><button type="button" class={button} onclick={() => { sections = sections.filter((_, i) => i !== index); preview = ""; }}>{locale.t("common.remove")}</button></div>
