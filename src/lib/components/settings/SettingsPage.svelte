@@ -2,7 +2,7 @@
   import { untrack } from "svelte";
   import { portal } from "../../utils/portal.js";
   import type { AppConfig, GpuWorkerConfig, InterrogatorModelStatus, LlmProviderState, QueueInfo, RemoteWorkerProbeResult } from "../../types/index.js";
-  import { getConfig, updateConfig, stopComfyui, startComfyui, fetchReleaseNotes, importImageDirectory, exportLogs, exportLogsContent, getGalleryPath, setGalleryPath, setStorageLimit, lanRequest, installAttentionBackend, checkAttentionBackend, clearAllQueues, getQueue, getGpuStats, testRemoteWorker, setColabIdleTimeout, stopColabWorker, updateComfyui, getComfyuiSnapshots, rollbackComfyui, listInterrogatorModels, deleteInterrogatorModel, addCustomInterrogatorModel, removeCustomInterrogatorModel, eagleStatus } from "../../utils/api.js";
+  import { getConfig, updateConfig, stopComfyui, startComfyui, fetchReleaseNotes, importImageDirectory, exportLogs, exportLogsContent, getGalleryPath, setGalleryPath, setStorageLimit, lanRequest, installAttentionBackend, checkAttentionBackend, clearAllQueues, getQueue, getGpuStats, testRemoteWorker, setColabIdleTimeout, stopColabWorker, updateComfyui, getComfyuiSnapshots, rollbackComfyui, listInterrogatorModels, deleteInterrogatorModel, addCustomInterrogatorModel, removeCustomInterrogatorModel, eagleStatus, setHfToken } from "../../utils/api.js";
   import type { ReleaseNote, ImportResult, AttentionBackendStatus, BackendSupport, ComfyUiVersionInfo, ComfyUiSnapshotSummary } from "../../utils/api.js";
   import { connection } from "../../stores/connection.svelte.js";
   import { models } from "../../stores/models.svelte.js";
@@ -1565,6 +1565,7 @@
     { key: "prompt_assistant", labelKey: "settings.sections.prompt_assistant", keywords: "llm prompt enhance compose model gguf ai assistant" },
     { key: "mcp", labelKey: "settings.sections.mcp", keywords: "mcp model context protocol ai assistant agent claude code desktop cursor codex automation api token tools" },
     { key: "civitai", labelKey: "settings.sections.civitai", keywords: "civitai api key proxy socks5 metadata model hub image fetch download authentication" },
+    { key: "huggingface", labelKey: "settings.sections.huggingface", keywords: "huggingface hf token api key gated models model hub download authentication" },
     { key: "novelai", labelKey: "settings.sections.novelai", keywords: "novelai nai api key anlas opus subscription cloud remote generation persistent token allowance balance usage show multi character precise reference bleed isolate" },
     { key: "cloud", labelKey: "settings.sections.cloud", keywords: "cloud voice video elevenlabs fal segmind seedance api key tts speech anime scene" },
     { key: "queue", labelKey: "settings.sections.queue", keywords: "queue position pending running cancel clear jobs users order wait" },
@@ -1595,7 +1596,8 @@
       // Installing, deleting and unloading the shared local LLM is server
       // management (the backend refuses it to regular accounts).
       case "prompt_assistant":
-      case "civitai": return canManageServer;
+      case "civitai":
+      case "huggingface": return canManageServer;
       // NovelAI is per-account now: every user manages their own key.
       case "novelai": return true;
       // Cloud voice and video keys are per-account too.
@@ -1749,6 +1751,34 @@
     }
   }
   const civitaiProxyInvalid = $derived(!isValidCivitaiProxy(config?.civitai_proxy));
+  let hfTokenInput = $state("");
+  let hfEnvMode = $state(false);
+  let hfTokenSaving = $state(false);
+  let hfTokenError = $state<string | null>(null);
+  let hfTokenSaved = $state(false);
+
+  async function saveHfToken(clear = false) {
+    const token = clear ? "" : (toStoredKey(hfTokenInput, hfEnvMode) ?? "");
+    hfTokenSaving = true;
+    hfTokenError = null;
+    hfTokenSaved = false;
+    try {
+      const configured = await setHfToken(token);
+      if (config) {
+        config.hf_token = null;
+        config.hf_token_configured = configured;
+      }
+      hfTokenInput = "";
+      hfEnvMode = false;
+      hfTokenSaved = !clear && configured;
+      void keyEnv.refresh();
+    } catch (e) {
+      hfTokenError = e instanceof Error ? e.message : String(e);
+    } finally {
+      hfTokenSaving = false;
+    }
+  }
+
   let novelaiKeySaving = $state(false);
   let novelaiKeyError = $state<string | null>(null);
 
@@ -5542,6 +5572,74 @@
               {#if civitaiProxyInvalid}
                 <span class="text-[11px] text-red-400 mt-1 block">{locale.t('settings.civitai.proxy_invalid')}</span>
               {/if}
+            </div>
+          </div>
+        </section>
+        {/if}
+
+        <!-- Hugging Face (admin / moderator) -->
+        {#if canManageServer && activeCategory === "huggingface"}
+        <section class="bg-neutral-900 rounded-xl border border-neutral-800 overflow-hidden mb-4">
+          <div class="w-full flex items-center justify-between p-5 text-sm font-medium text-neutral-200">
+            <span class="flex items-center gap-2">
+              <svg xmlns="http://www.w3.org/2000/svg" class="w-4 h-4 text-amber-400" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/></svg>
+              {locale.t('settings.huggingface.title')}
+            </span>
+          </div>
+
+          <div class="px-5 pb-5 space-y-3">
+            <div>
+              <label class="text-xs text-neutral-400 flex items-center gap-1 mb-1" for="hf-token-settings">
+                {locale.t('settings.huggingface.token')}
+                <InfoTip text={locale.t('settings.huggingface.token_tip')} />
+              </label>
+              <div class="flex gap-2">
+                <input
+                  id="hf-token-settings"
+                  type={hfEnvMode ? "text" : "password"}
+                  autocomplete="off"
+                  spellcheck="false"
+                  bind:value={hfTokenInput}
+                  placeholder={hfEnvMode
+                    ? locale.t('settings.key_env.placeholder')
+                    : config.hf_token_configured
+                      ? locale.t('settings.huggingface.token_set')
+                      : locale.t('settings.huggingface.token_placeholder')}
+                  class="flex-1 min-w-0 bg-neutral-800 border border-neutral-700 rounded-lg px-3 py-2 text-sm text-neutral-100 placeholder-neutral-500 focus:outline-none focus:border-indigo-500 transition-colors font-mono"
+                />
+                <button
+                  class="shrink-0 px-3 py-2 rounded-lg text-sm bg-indigo-600 hover:bg-indigo-500 disabled:opacity-40 disabled:cursor-not-allowed text-white transition-colors"
+                  disabled={hfTokenSaving || hfTokenInput.trim() === ''}
+                  onclick={() => { void saveHfToken(false); }}
+                >
+                  {locale.t('settings.huggingface.save_token')}
+                </button>
+                {#if config.hf_token_configured}
+                  <button
+                    class="shrink-0 px-3 py-2 rounded-lg text-sm bg-neutral-800 hover:bg-neutral-700 disabled:opacity-40 disabled:cursor-not-allowed text-neutral-300 transition-colors"
+                    disabled={hfTokenSaving}
+                    onclick={() => { void saveHfToken(true); }}
+                  >
+                    {locale.t('settings.huggingface.clear_token')}
+                  </button>
+                {/if}
+              </div>
+              {#if hfTokenError}
+                <span class="block text-[10px] text-red-400 mt-1">{hfTokenError}</span>
+              {:else if hfTokenSaved || (config.hf_token_configured && !keyEnv.ref('hf'))}
+                <span class="block text-[10px] text-emerald-400 mt-1">{locale.t('settings.huggingface.token_set_hint')}</span>
+              {/if}
+              {#if isAdmin}
+                <KeyEnvToggle field="hf" bind:envMode={hfEnvMode} />
+              {/if}
+              <a
+                href="https://huggingface.co/settings/tokens"
+                target="_blank"
+                rel="noreferrer"
+                class="inline-block text-[10px] text-neutral-500 hover:text-neutral-300 underline mt-1"
+              >
+                {locale.t('settings.huggingface.token_link')}
+              </a>
             </div>
           </div>
         </section>

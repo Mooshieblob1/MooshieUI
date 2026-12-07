@@ -113,6 +113,39 @@ fn remember(path: PathBuf, entry: Entry) {
     }
 }
 
+/// Return the cached SHA-256 (uppercase hex) only if `path` is already
+/// present in the cache with a matching size and modification time. Never reads
+/// or hashes the file contents on disk.
+pub fn cached_sha256_if_fresh(path: &Path) -> Option<String> {
+    let key = key(path);
+    let (size, mtime_ns) = stamp(&key).ok()?;
+    lookup(&key, size, mtime_ns)
+}
+
+/// Record a known SHA-256 hash for `path` (e.g. immediately after verifying a
+/// freshly downloaded file) so subsequent lookups skip re-reading the file.
+pub fn remember_known(path: &Path, sha256_hex: &str) {
+    let normalized = sha256_hex.trim().to_ascii_uppercase();
+    if normalized.len() != 64 || !normalized.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return;
+    }
+    let key = key(path);
+    let Ok((size, mtime_ns)) = stamp(&key) else {
+        return;
+    };
+    if mtime_ns == 0 {
+        return;
+    }
+    remember(
+        key,
+        Entry {
+            size,
+            mtime_ns,
+            sha256: normalized,
+        },
+    );
+}
+
 /// The file's SHA-256 (uppercase hex), read from the cache when the file is
 /// unchanged since it was last hashed. Blocking: call from `spawn_blocking`.
 pub fn sha256(path: &Path) -> Result<String, AppError> {
@@ -187,7 +220,16 @@ mod tests {
         assert_eq!(sha256(&path).unwrap(), expected);
         let (size, mtime) = stamp(&key(&path)).unwrap();
         assert_eq!(lookup(&key(&path), size, mtime), Some(expected.clone()));
+        assert_eq!(cached_sha256_if_fresh(&path), Some(expected.clone()));
         assert_eq!(sha256(&path).unwrap(), expected);
+    }
+
+    #[test]
+    fn remember_known_stores_valid_hex_without_rehashing() {
+        let path = temp_file("known", b"known file payload");
+        let expected = crate::commands::api::sha256_uncached(&path).unwrap();
+        remember_known(&path, &expected.to_lowercase());
+        assert_eq!(cached_sha256_if_fresh(&path), Some(expected));
     }
 
     #[test]

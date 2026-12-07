@@ -29,6 +29,7 @@
   import { sortCivitaiModels } from "../../utils/civitaiSort.js";
   import { KREA2_EDIT_LORAS } from "../../utils/krea2Edit.js";
   import { civitaiModelPageUrl, isCivitaiPageHost, isMatureCivitaiModel } from "../../utils/civitaiUrl.js";
+  import HfBrowserTab from "./HfBrowserTab.svelte";
 
   const CIVITAI_API_KEY_KEY = "mooshieui.civitai.apiKey.v1";
   const CIVITAI_COLUMNS_KEY = "mooshieui.civitai.columns.v1";
@@ -314,7 +315,7 @@
     },
   ];
 
-  let source = $state<"civitai" | "direct">("civitai");
+  let source = $state<"civitai" | "huggingface" | "direct">("civitai");
   let civitaiColumns = $state(5);
 
   let query = $state("");
@@ -1433,6 +1434,12 @@
           {locale.t("modelhub.source.civitai")}
         </button>
         <button
+          class="px-3 py-1.5 text-xs rounded border transition-colors {source === 'huggingface' ? 'border-indigo-500 bg-indigo-500/10 text-indigo-300' : 'border-neutral-700 text-neutral-300 hover:border-neutral-500'}"
+          onclick={() => (source = "huggingface")}
+        >
+          {locale.t("modelhub.source.huggingface")}
+        </button>
+        <button
           class="px-3 py-1.5 text-xs rounded border transition-colors {source === 'direct' ? 'border-indigo-500 bg-indigo-500/10 text-indigo-300' : 'border-neutral-700 text-neutral-300 hover:border-neutral-500'}"
           onclick={() => (source = "direct")}
         >
@@ -1477,6 +1484,7 @@
       {/if}
     </div>
 
+    {#if source !== "huggingface"}
     <section class="rounded-xl border border-neutral-800 bg-neutral-900/60 p-4 space-y-3">
       <div class="grid grid-cols-1 lg:grid-cols-[1fr_auto] gap-3 items-end">
         <div>
@@ -1519,6 +1527,7 @@
         </div>
       {/if}
     </section>
+    {/if}
 
     {#if source === "civitai"}
       <section class="rounded-xl border border-neutral-800 bg-neutral-900/60 p-4 space-y-3">
@@ -1867,6 +1876,13 @@
         {/if}
       </div>
       <div class="h-8" bind:this={loadMoreSentinel}></div>
+    {:else if source === "huggingface"}
+      <HfBrowserTab
+        {targetWorkerId}
+        {targetIsRemote}
+        quickLinks={hfQuickLinks}
+        onUseQuickLink={useQuickLink}
+      />
     {:else}
       <section class="rounded-xl border border-neutral-800 bg-neutral-900/60 p-4 space-y-3">
         <div>

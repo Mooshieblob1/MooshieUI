@@ -191,8 +191,9 @@ pub struct KeyEnvStatus {
 }
 
 pub fn owner_status(config: &crate::config::AppConfig) -> KeyEnvStatus {
-    let fields: [(&'static str, Option<&str>); 7] = [
+    let fields: [(&'static str, Option<&str>); 8] = [
         ("civitai", config.civitai_api_key.as_deref()),
+        ("hf", config.hf_token.as_deref()),
         ("novelai", config.novelai_api_key.as_deref()),
         ("elevenlabs", config.elevenlabs_api_key.as_deref()),
         ("fal", config.fal_api_key.as_deref()),
@@ -291,6 +292,7 @@ mod tests {
     fn owner_status_lists_only_references() {
         let config = crate::config::AppConfig {
             civitai_api_key: Some("civitai-plain".into()),
+            hf_token: Some("env:SURELY_NOT_SET_IN_TESTS_HF".into()),
             fal_api_key: Some("env:SURELY_NOT_SET_IN_TESTS_FAL".into()),
             llm_external_api_key: "env:SURELY_NOT_SET_IN_TESTS_LLM".into(),
             ..Default::default()
@@ -299,7 +301,7 @@ mod tests {
         assert!(status.available);
         assert_eq!(
             status.keys.keys().copied().collect::<Vec<_>>(),
-            vec!["fal", "llm"]
+            vec!["fal", "hf", "llm"]
         );
         let json = serde_json::to_string(&status).unwrap();
         assert!(!json.contains("civitai-plain"));

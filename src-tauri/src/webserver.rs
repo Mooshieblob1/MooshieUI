@@ -577,6 +577,7 @@ fn is_gallery_image_filename(name: &str) -> bool {
 const MODERATOR_COMMANDS: &[&str] = &[
     // server / config control
     "update_config",
+    "set_hf_token",
     "stop_comfyui",
     "kill_port_process",
     "export_logs",
@@ -713,6 +714,9 @@ const MODELHUB_COMMANDS: &[&str] = &[
     "civitai_get_model",
     "civitai_list_architectures",
     "civitai_lookup_hash",
+    "search_huggingface_models",
+    "list_huggingface_repo_files",
+    "has_hf_token",
     "download_model",
     "resolve_download_filename",
     "cancel_download",
@@ -5568,6 +5572,53 @@ async fn dispatch_command(
             let val: serde_json::Value = resp.json().await.map_err(|e| e.to_string())?;
             Ok(val)
         }
+
+        // --- Hugging Face ---
+        "set_hf_token" => {
+            let token = args["token"].as_str().unwrap_or("");
+            let allow_env_ref = caller_role == UserRole::Admin;
+            let configured =
+                commands::huggingface::set_hf_token_internal(&state, token, allow_env_ref)
+                    .await
+                    .map_err(|e| e.to_string())?;
+            Ok(serde_json::json!(configured))
+        }
+        "has_hf_token" => {
+            let has = commands::huggingface::has_hf_token_internal(&state).await;
+            Ok(serde_json::json!(has))
+        }
+        "search_huggingface_models" => {
+            let query = args["query"].as_str().unwrap_or("").to_string();
+            let sort = args["sort"].as_str().unwrap_or("downloads").to_string();
+            let limit = args
+                .get("limit")
+                .and_then(|v| v.as_u64())
+                .map(|n| n.min(u32::MAX as u64) as u32);
+            let models = commands::huggingface::search_huggingface_models_internal(
+                &state, query, sort, limit,
+            )
+            .await
+            .map_err(|e| e.to_string())?;
+            serde_json::to_value(models).map_err(|e| e.to_string())
+        }
+        "list_huggingface_repo_files" => {
+            let repo_input = args
+                .get("repoInput")
+                .or_else(|| args.get("repo_input"))
+                .and_then(|v| v.as_str())
+                .ok_or("Missing repoInput")?
+                .to_string();
+            let revision = args
+                .get("revision")
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_string());
+            let tree = commands::huggingface::list_huggingface_repo_files_internal(
+                &state, repo_input, revision,
+            )
+            .await
+            .map_err(|e| e.to_string())?;
+            serde_json::to_value(tree).map_err(|e| e.to_string())
+        }
         "civitai_lookup_image" => {
             let image_ref = args["imageRef"]
                 .as_str()
@@ -6188,14 +6239,20 @@ async fn dispatch_command(
                     )
                     .await
                     .map_err(|e| e.to_string())?;
-                    return Ok(serde_json::Value::Null);
+                    return serde_json::to_value(commands::api::DownloadModelResult {
+                        status: "downloaded".to_string(),
+                        deduplicated: false,
+                        filename,
+                        existing_path: None,
+                    })
+                    .map_err(|e| e.to_string());
                 }
                 if state.gpu_manager.worker(wid).is_none() {
                     return Err(format!("GPU worker {wid} not found"));
                 }
             }
 
-            {
+            let (comfyui_path_cfg, extra_model_paths, hf_token) = {
                 let cfg = state.config.read().await;
                 commands::api::validate_model_download_target(
                     &cfg.comfyui_path,
@@ -6205,17 +6262,72 @@ async fn dispatch_command(
                     install_dir.as_deref(),
                 )
                 .map_err(|e| e.to_string())?;
+                (
+                    cfg.comfyui_path.clone(),
+                    cfg.extra_model_paths.clone(),
+                    crate::comfyui::client::resolve_hf_token(Some(&cfg)),
+                )
+            };
+
+            let progress_event =
+                |tx: &tokio::sync::broadcast::Sender<crate::state::BroadcastEvent>,
+                 fname: &str,
+                 dl: u64,
+                 tot: u64,
+                 done: bool| {
+                    let _ = tx.send(crate::state::BroadcastEvent {
+                        event: "download:progress".to_string(),
+                        payload: serde_json::json!({
+                            "filename": fname,
+                            "downloaded": dl,
+                            "total": tot,
+                            "done": done,
+                        }),
+                    });
+                };
+
+            if let Some(ref expected_sha) = expected_sha256 {
+                if let Some(matched) = commands::api::find_existing_model_by_sha256_for_category(
+                    &comfyui_path_cfg,
+                    extra_model_paths.as_deref(),
+                    &category,
+                    install_dir.as_deref(),
+                    expected_sha,
+                )
+                .await
+                .map_err(|e| e.to_string())?
+                {
+                    log::info!(
+                        "Skipping download of '{}' ({}): SHA-256 already matched '{}'",
+                        filename,
+                        category,
+                        matched.relative_filename
+                    );
+                    progress_event(
+                        &state.event_tx,
+                        &filename,
+                        matched.size_bytes,
+                        matched.size_bytes,
+                        true,
+                    );
+                    return serde_json::to_value(commands::api::DownloadModelResult {
+                        status: "deduplicated".to_string(),
+                        deduplicated: true,
+                        filename: matched.relative_filename.clone(),
+                        existing_path: Some(format!("{}/{}", category, matched.relative_filename)),
+                    })
+                    .map_err(|e| e.to_string());
+                }
             }
 
             // Resolve destination directory
             let models_dir = if let Some(ref dir) = install_dir {
                 std::path::PathBuf::from(dir)
             } else {
-                let cfg = state.config.read().await;
-                let comfyui_path = if cfg.comfyui_path.is_empty() {
+                let comfyui_path = if comfyui_path_cfg.is_empty() {
                     ".".to_string()
                 } else {
-                    cfg.comfyui_path.clone()
+                    comfyui_path_cfg
                 };
                 std::path::Path::new(&comfyui_path)
                     .join("models")
@@ -6231,8 +6343,10 @@ async fn dispatch_command(
                 .http_client_for_url(&url)
                 .await
                 .map_err(|e| e.to_string())?;
-            if crate::comfyui::client::reuse_existing_model_download(
+            if crate::comfyui::client::reuse_existing_model_download_with_hf(
                 &dl_client,
+                Some(&state.http_client_no_redirect),
+                hf_token.as_deref(),
                 &url,
                 &dest,
                 &filename,
@@ -6241,24 +6355,43 @@ async fn dispatch_command(
             .await
             .map_err(|e| e.to_string())?
             {
-                return Ok(serde_json::json!(null));
+                progress_event(&state.event_tx, &filename, 1, 1, true);
+                return serde_json::to_value(commands::api::DownloadModelResult {
+                    status: "reused".to_string(),
+                    deduplicated: true,
+                    filename: filename.clone(),
+                    existing_path: Some(format!("{category}/{filename}")),
+                })
+                .map_err(|e| e.to_string());
             }
 
             // Download with progress broadcast
             let event_tx = state.event_tx.clone();
-            let mut req = dl_client.get(&url).header("User-Agent", "MooshieUI/1.3.0");
-            if let Some(token) = crate::comfyui::client::huggingface_token_for_url(&url) {
-                req = req.bearer_auth(token);
-            } else if crate::comfyui::client::is_civitai_url(&url) && !url_has_token_param(&url) {
-                // Browser clients below admin no longer hold the instance's
-                // CivitAI key to append as `?token=`, so the server adds it.
-                // reqwest drops the header if CivitAI redirects to another host.
-                if let Some(key) = commands::api::civitai_key_with_fallback(&state, None).await {
-                    req = req.bearer_auth(key);
+            let resp = if crate::comfyui::client::is_huggingface_url(&url) {
+                crate::comfyui::client::send_hf_safe_request(
+                    &state.http_client_no_redirect,
+                    reqwest::Method::GET,
+                    &url,
+                    hf_token.as_deref(),
+                    &[("User-Agent", "MooshieUI/1.3.0")],
+                    None,
+                )
+                .await
+                .map_err(|e| e.to_string())?
+            } else {
+                let mut req = dl_client.get(&url).header("User-Agent", "MooshieUI/1.3.0");
+                if crate::comfyui::client::is_civitai_url(&url) && !url_has_token_param(&url) {
+                    // Browser clients below admin no longer hold the instance's
+                    // CivitAI key to append as `?token=`, so the server adds it.
+                    // reqwest drops the header if CivitAI redirects to another host.
+                    if let Some(key) = commands::api::civitai_key_with_fallback(&state, None).await
+                    {
+                        req = req.bearer_auth(key);
+                    }
                 }
-            }
-            // reqwest errors quote the full URL, which may carry `?token=`.
-            let resp = req.send().await.map_err(|e| e.without_url().to_string())?;
+                // reqwest errors quote the full URL, which may carry `?token=`.
+                req.send().await.map_err(|e| e.without_url().to_string())?
+            };
             if !resp.status().is_success() {
                 let status = resp.status();
                 return Err(crate::comfyui::client::download_status_error_message(
@@ -6281,23 +6414,6 @@ async fn dispatch_command(
             let mut downloaded: u64 = 0;
             let mut file = std::fs::File::create(&part).map_err(|e| e.to_string())?;
             let mut last_emit: u64 = 0;
-
-            let progress_event =
-                |tx: &tokio::sync::broadcast::Sender<crate::state::BroadcastEvent>,
-                 fname: &str,
-                 dl: u64,
-                 tot: u64,
-                 done: bool| {
-                    let _ = tx.send(crate::state::BroadcastEvent {
-                        event: "download:progress".to_string(),
-                        payload: serde_json::json!({
-                            "filename": fname,
-                            "downloaded": dl,
-                            "total": tot,
-                            "done": done,
-                        }),
-                    });
-                };
 
             state.clear_download_cancel(&filename);
             progress_event(&event_tx, &filename, 0, total, false);
@@ -6349,7 +6465,13 @@ async fn dispatch_command(
             .await
             .map_err(|e| e.to_string())?;
 
-            Ok(serde_json::json!(null))
+            serde_json::to_value(commands::api::DownloadModelResult {
+                status: "downloaded".to_string(),
+                deduplicated: false,
+                filename,
+                existing_path: None,
+            })
+            .map_err(|e| e.to_string())
         }
 
         // --- Interrogator (ONNX Runtime + model files) ---
@@ -11075,6 +11197,22 @@ mod lan_access_scope_tests {
         ] {
             assert_eq!(min_role_for_command(cmd), UserRole::Admin, "{cmd}");
         }
+    }
+
+    #[test]
+    fn hf_token_setting_requires_moderator_and_search_stays_modelhub_scoped() {
+        assert_eq!(min_role_for_command("set_hf_token"), UserRole::Moderator);
+        assert_eq!(
+            min_role_for_command("search_huggingface_models"),
+            UserRole::User
+        );
+        assert_eq!(
+            min_role_for_command("list_huggingface_repo_files"),
+            UserRole::User
+        );
+        assert!(super::is_modelhub_command("search_huggingface_models"));
+        assert!(super::is_modelhub_command("list_huggingface_repo_files"));
+        assert!(super::is_modelhub_command("has_hf_token"));
     }
 }
 

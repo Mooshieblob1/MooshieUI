@@ -373,22 +373,23 @@ where
 
     state.clear_download_cancel(filename);
 
-    let auth_header: Option<String> =
-        if let Some(token) = crate::comfyui::client::huggingface_token_for_url(trimmed_url) {
-            Some(format!("Bearer {token}"))
-        } else if crate::comfyui::client::is_civitai_url(trimmed_url)
-            && !reqwest::Url::parse(trimmed_url)
-                .is_ok_and(|u| u.query_pairs().any(|(k, _)| k == "token"))
-        {
-            state
-                .config
-                .read()
-                .await
-                .civitai_key()
-                .map(|key| format!("Bearer {key}"))
-        } else {
-            None
-        };
+    let auth_header: Option<String> = if crate::comfyui::client::is_huggingface_url(trimmed_url) {
+        let cfg = state.config.read().await;
+        crate::comfyui::client::huggingface_token_for_url_with_config(trimmed_url, Some(&cfg))
+            .map(|token| format!("Bearer {token}"))
+    } else if crate::comfyui::client::is_civitai_url(trimmed_url)
+        && !reqwest::Url::parse(trimmed_url)
+            .is_ok_and(|u| u.query_pairs().any(|(k, _)| k == "token"))
+    {
+        state
+            .config
+            .read()
+            .await
+            .civitai_key()
+            .map(|key| format!("Bearer {key}"))
+    } else {
+        None
+    };
 
     let base_url = worker.base_url();
     let start_url = format!("{}/mooshie/remote/download", base_url.trim_end_matches('/'));
