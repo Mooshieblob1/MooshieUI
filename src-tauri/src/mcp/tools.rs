@@ -139,7 +139,7 @@ pub fn definitions() -> Value {
         json!({
             "name": "list_models",
             "title": "List models",
-            "description": "List installed model files. Checkpoints and diffusion models marked has_setup can be passed to generate_image; LoRAs can be added to any generation. music lists the YuE2 checkpoints generate_music can use.",
+            "description": "List installed model files. Checkpoints and diffusion models marked has_setup can be passed to generate_image; LoRAs can be added to any generation. music lists installed local music models, text encoders, and VAEs for YuE2, ACE-Step 1.5, and MiniMax Music 3.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -154,18 +154,28 @@ pub fn definitions() -> Value {
         json!({
             "name": "generate_music",
             "title": "Generate music",
-            "description": "Generate a song with YuE2 (the MooshieUI Music page backend). Describe the style; add lyrics for vocals or leave them out for instrumental music. The FLAC (and the ABC score YuE2 planned) is saved on the MooshieUI machine and its path returned. Songs take minutes: this waits up to 10 minutes unless wait is false; then poll get_job.",
+            "description": "Generate a song locally using YuE2, ACE-Step 1.5, or MiniMax Music 3 (the MooshieUI Music page backend). Describe the style; add lyrics for vocals or leave them out for instrumental music. The FLAC (plus any planned ABC score on YuE2) is saved on the MooshieUI machine and its path returned. Songs take seconds to minutes: this waits up to 10 minutes unless wait is false; then poll get_job.",
             "inputSchema": {
                 "type": "object",
                 "required": ["style"],
                 "properties": {
                     "style": { "type": "string", "description": "Genre, instruments, mood, tempo and vocal type, e.g. \"upbeat synthpop, female vocals, 120 bpm, bright analog synths\"." },
                     "lyrics": { "type": "string", "description": "Song lyrics. Section tags such as [verse] and [chorus] on their own lines help structure. Omit for instrumental music." },
-                    "duration_seconds": { "type": "number", "minimum": 1, "maximum": 360, "description": "Maximum length. Default 120." },
-                    "checkpoint": { "type": "string", "description": "YuE2 checkpoint from list_models (category music). Default: the first installed." },
-                    "planning": { "type": "string", "enum": ["full", "melody", "off"], "description": "full plans melody and chords as an ABC score first (default), melody plans only the melody, off skips planning." },
-                    "score": { "type": "string", "description": "ABC notation score for the song to follow (needs planning full or melody)." },
-                    "steps": { "type": "integer", "minimum": 1, "maximum": 100, "description": "Default 32." },
+                    "engine": { "type": "string", "enum": ["yue2", "ace_step_15", "minimax_music_3"], "description": "Local music engine. Defaults to yue2 (or the first installed engine if YuE2 is unavailable)." },
+                    "duration_seconds": { "type": "number", "minimum": 1, "maximum": 1000, "description": "Maximum length in seconds (1-360 for YuE2 and MiniMax Music 3; 1-1000 for ACE-Step 1.5). Default 120." },
+                    "checkpoint": { "type": "string", "description": "Music checkpoint or diffusion model filename from list_models (category music). Default: auto-picked for the chosen engine." },
+                    "text_encoder": { "type": "string", "description": "ACE-Step 1.5 split or MiniMax Music 3 primary text encoder filename (auto-picked when omitted)." },
+                    "text_encoder_2": { "type": "string", "description": "Optional ACE-Step 1.5 split secondary LM encoder filename (e.g. qwen_1.7b_ace15.safetensors or qwen_4b_ace15.safetensors; auto-picked when omitted)." },
+                    "vae": { "type": "string", "description": "ACE-Step 1.5 split or MiniMax Music 3 VAE filename (auto-picked when omitted)." },
+                    "bpm": { "type": "integer", "minimum": 10, "maximum": 300, "description": "ACE-Step 1.5 tempo in BPM. Default 120." },
+                    "timesignature": { "type": "string", "enum": ["2", "3", "4", "6"], "description": "ACE-Step 1.5 time signature numerator (2/4, 3/4, 4/4, 6/4). Default 4." },
+                    "language": { "type": "string", "description": "ACE-Step 1.5 vocal language code (e.g. en, ja, zh, es, unknown). Default en." },
+                    "keyscale": { "type": "string", "description": "ACE-Step 1.5 musical key and mode (e.g. \"C major\", \"E minor\", \"Db major\"). Default \"C major\"." },
+                    "generate_audio_codes": { "type": "boolean", "description": "ACE-Step 1.5: enable the LM audio-code generator for higher musical coherence. Default true." },
+                    "dit_cfg": { "type": "number", "minimum": 0, "maximum": 30, "description": "DiT sampler CFG override for ACE-Step 1.5 (default 1.0 for turbo) and MiniMax Music 3 (default 1.7)." },
+                    "planning": { "type": "string", "enum": ["full", "melody", "off"], "description": "YuE2 only: full plans melody and chords as an ABC score first (default), melody plans only the melody, off skips planning." },
+                    "score": { "type": "string", "description": "YuE2 only: ABC notation score for the song to follow (needs planning full or melody)." },
+                    "steps": { "type": "integer", "minimum": 1, "maximum": 100, "description": "Sampler steps. Defaults: 32 (YuE2), 8 (ACE-Step 1.5 turbo), 50 (ACE-Step 1.5 base/sft), 30 (MiniMax Music 3)." },
                     "seed": { "type": "integer", "description": "Omit or -1 for random." },
                     "wait": { "type": "boolean", "description": "Default true." },
                     "include_audio": { "type": "boolean", "description": "Embed the FLAC in the result (up to 16 MB). Default false." }
@@ -1112,20 +1122,69 @@ async fn list_music_models(state: &Arc<AppState>) -> Result<Value, String> {
     let caps = crate::commands::music::capabilities(state)
         .await
         .map_err(|e| format!("Could not check music support (is ComfyUI running?): {e}"))?;
-    let note = if !caps.missing_nodes.is_empty() {
-        format!(
-            "YuE2 nodes are missing from ComfyUI ({}). Update the managed runtime from MooshieUI's Music page.",
-            caps.missing_nodes.join(", ")
-        )
-    } else if caps.checkpoints.is_empty() {
-        "No YuE2 checkpoint is installed. Download one from MooshieUI's Music page.".into()
+    let yue2_ok = caps.missing_nodes.is_empty() && !caps.checkpoints.is_empty();
+    let ace_ok = caps.ace_step_15_missing_nodes.is_empty()
+        && (!caps.ace_step_15_checkpoints.is_empty()
+            || (!caps.ace_step_15_diffusion_models.is_empty()
+                && !caps.ace_step_15_text_encoders.is_empty()
+                && !caps.ace_step_15_vaes.is_empty()));
+    let mm_ok = caps.minimax_music_3_missing_nodes.is_empty()
+        && !caps.minimax_music_3_diffusion_models.is_empty()
+        && !caps.minimax_music_3_text_encoders.is_empty()
+        && !caps.minimax_music_3_vaes.is_empty();
+
+    let mut models: Vec<Value> = caps
+        .checkpoints
+        .iter()
+        .map(|m| json!({ "name": m, "engine": "yue2", "kind": "checkpoint" }))
+        .collect();
+    models.extend(
+        caps.ace_step_15_checkpoints
+            .iter()
+            .map(|m| json!({ "name": m, "engine": "ace_step_15", "kind": "checkpoint" })),
+    );
+    models.extend(
+        caps.ace_step_15_diffusion_models
+            .iter()
+            .map(|m| json!({ "name": m, "engine": "ace_step_15", "kind": "diffusion_model" })),
+    );
+    models.extend(
+        caps.minimax_music_3_diffusion_models
+            .iter()
+            .map(|m| json!({ "name": m, "engine": "minimax_music_3", "kind": "diffusion_model" })),
+    );
+
+    let note = if !(yue2_ok || ace_ok || mm_ok) {
+        "No complete local music engine (YuE2, ACE-Step 1.5, or MiniMax Music 3) is ready yet. Download models from MooshieUI's Music page."
     } else {
-        "generate_music can use any of these.".into()
+        "generate_music can use any ready engine (yue2, ace_step_15, or minimax_music_3)."
     };
     Ok(ok(vec![text(json!({
         "category": "music",
-        "available": caps.missing_nodes.is_empty() && !caps.checkpoints.is_empty(),
-        "models": caps.checkpoints.iter().map(|m| json!({ "name": m })).collect::<Vec<_>>(),
+        "available": yue2_ok || ace_ok || mm_ok,
+        "models": models,
+        "engines": {
+            "yue2": {
+                "available": yue2_ok,
+                "missing_nodes": caps.missing_nodes,
+                "checkpoints": caps.checkpoints,
+            },
+            "ace_step_15": {
+                "available": ace_ok,
+                "missing_nodes": caps.ace_step_15_missing_nodes,
+                "checkpoints": caps.ace_step_15_checkpoints,
+                "diffusion_models": caps.ace_step_15_diffusion_models,
+                "text_encoders": caps.ace_step_15_text_encoders,
+                "vaes": caps.ace_step_15_vaes,
+            },
+            "minimax_music_3": {
+                "available": mm_ok,
+                "missing_nodes": caps.minimax_music_3_missing_nodes,
+                "diffusion_models": caps.minimax_music_3_diffusion_models,
+                "text_encoders": caps.minimax_music_3_text_encoders,
+                "vaes": caps.minimax_music_3_vaes,
+            },
+        },
         "note": note,
     }))]))
 }
@@ -1380,7 +1439,7 @@ async fn list_library(args: &Value) -> Result<Value, String> {
         other => {
             return Err(format!(
                 "kind must be characters, styles, chunks or wildcards, not '{other}'"
-            ))
+            ));
         }
     };
     Ok(ok(vec![text(value)]))

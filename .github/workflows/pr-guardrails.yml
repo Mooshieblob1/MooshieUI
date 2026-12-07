@@ -353,6 +353,11 @@ jobs:
           npx esbuild scripts/tests/modelCategorySearch.test.ts --bundle --platform=node --format=esm --outfile="$RUNNER_TEMP/modelCategorySearch.test.mjs" --log-level=warning
           node --test "$RUNNER_TEMP/modelCategorySearch.test.mjs"
 
+      - name: Music model registry and readiness tests
+        run: |
+          npx esbuild scripts/tests/musicModels.test.ts --bundle --platform=node --format=esm --outfile="$RUNNER_TEMP/musicModels.test.mjs" --log-level=warning
+          node --test "$RUNNER_TEMP/musicModels.test.mjs"
+
       - name: Release artifact checks
         run: python3 -m unittest discover -s scripts -p test_release_artifacts.py
 
