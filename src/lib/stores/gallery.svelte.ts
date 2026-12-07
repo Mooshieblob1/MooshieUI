@@ -32,6 +32,7 @@ import {
 } from "../utils/api.js";
 import { isTauri, isBrowserMode, getAuthToken, userScopedKey } from "../utils/ipc.js";
 import { locale } from "./locale.svelte.js";
+import { semantic } from "./semantic.svelte.js";
 import { generation } from "./generation.svelte.js";
 import { progress } from "./progress.svelte.js";
 import { createArtistGalleryClient } from "../artist-gallery/client.js";
@@ -93,7 +94,7 @@ function parseGenerationMode(value: string): GenerationMode | undefined {
 }
 
 /** Convert a gallery filename to a thumbnail URL. In Tauri, uses the custom protocol; in browser, uses the HTTP server. */
-async function thumbnailUrl(filename: string): Promise<string> {
+export async function thumbnailUrl(filename: string): Promise<string> {
   if (isTauri) {
     const { convertFileSrc } = await import("@tauri-apps/api/core");
     return convertFileSrc(filename, "thumbnail");
@@ -785,21 +786,25 @@ class GalleryStore {
    * through a `$derived`.
    */
   get visibleImages(): OutputImage[] {
-    const terms = parseGallerySearch(this.searchQuery);
+    const terms = semantic.resultsActive ? [] : parseGallerySearch(this.searchQuery);
     const dir = this.sortDir === "asc" ? 1 : -1;
     const byDate = (a: OutputImage, b: OutputImage) => (a.generated_at_ms ?? 0) - (b.generated_at_ms ?? 0);
     const repeated = this.duplicatesOnly ? this._repeatedKeys() : null;
     const visualDuplicates = this.visualDuplicatesOnly ? this.visualDuplicateMap : null;
-    return this.images
-      .filter((image) => this._passesFilters(image, terms, repeated, visualDuplicates))
-      .sort((a, b) => {
-        if (this.sortBy === "name") return dir * NAME_COLLATOR.compare(a.filename, b.filename);
-        if (this.sortBy === "size") return dir * ((a.file_size_bytes ?? 0) - (b.file_size_bytes ?? 0));
-        if (this.sortBy === "rating") {
-          return dir * (this.getRating(a) - this.getRating(b) || byDate(a, b));
-        }
-        return dir * byDate(a, b);
-      });
+    const filtered = this.images.filter((image) =>
+      this._passesFilters(image, terms, repeated, visualDuplicates),
+    );
+    if (semantic.resultsActive) {
+      return semantic.filterAndRank(filtered);
+    }
+    return filtered.sort((a, b) => {
+      if (this.sortBy === "name") return dir * NAME_COLLATOR.compare(a.filename, b.filename);
+      if (this.sortBy === "size") return dir * ((a.file_size_bytes ?? 0) - (b.file_size_bytes ?? 0));
+      if (this.sortBy === "rating") {
+        return dir * (this.getRating(a) - this.getRating(b) || byDate(a, b));
+      }
+      return dir * byDate(a, b);
+    });
   }
 
   /** Distinct linked folders among the loaded images, for the source filter. */
@@ -975,6 +980,7 @@ class GalleryStore {
     this.duplicatesOnly = false;
     this.visualDuplicatesOnly = false;
     this.characterFilter = "all";
+    semantic.clearResults();
   }
 
   /** How many loaded images sit on each board, Unsorted included. */

@@ -613,9 +613,7 @@ impl Default for InterrogatorState {
 
 impl InterrogatorState {
     pub fn new() -> Self {
-        let root_dir = config::app_data_dir()
-            .unwrap_or_else(|| PathBuf::from("."))
-            .join("interrogator");
+        let root_dir = default_ort_root_dir();
         migrate_legacy_layout(&root_dir);
         let default_dir = root_dir.join(DEFAULT_INTERROGATOR_MODEL);
         Self {
@@ -1257,8 +1255,21 @@ fn tags_path_in(model_dir: &std::path::Path) -> PathBuf {
     model_dir.join(TAGS_FILENAME)
 }
 
+pub(crate) fn default_ort_root_dir() -> PathBuf {
+    config::app_data_dir()
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join("interrogator")
+}
+
 pub(crate) fn ort_library_path_in(model_dir: &std::path::Path) -> PathBuf {
     model_dir.join(ORT_LIB_NAME)
+}
+
+/// Return the process-wide ONNX Runtime environment using the default
+/// `{app_data_dir}/interrogator` shared library location.
+pub(crate) fn shared_ort_env_default() -> Result<ort::environment::Environment, AppError> {
+    let lib_path = ort_library_path_in(&default_ort_root_dir());
+    shared_ort_environment(&lib_path).map_err(AppError::InterrogatorError)
 }
 
 /// Return the process-wide ONNX Runtime environment, loading the shared
@@ -1399,6 +1410,30 @@ pub async fn ensure_model_downloaded_at(
     Ok(())
 }
 
+/// Download the ONNX Runtime shared library, invoking `on_progress(downloaded, total, done)`.
+pub(crate) async fn ensure_ort_library_with_progress<F>(
+    client: &reqwest::Client,
+    root_dir: &std::path::Path,
+    on_progress: F,
+) -> Result<(), AppError>
+where
+    F: FnMut(u64, u64, bool),
+{
+    if is_ort_library_present_at(root_dir) {
+        return Ok(());
+    }
+    std::fs::create_dir_all(root_dir)?;
+    let (url, archive_name) = ort_download_info();
+    let archive_path = root_dir.join(archive_name);
+    let part = crate::comfyui::client::partial_download_path(&archive_path);
+    let (downloaded, expected_len) =
+        stream_download_with_progress(client, &url, &archive_path, on_progress).await?;
+    commit_partial_download(&part, &archive_path, downloaded, expected_len)?;
+    extract_ort_library(&archive_path, &ort_library_path_in(root_dir))?;
+    std::fs::remove_file(&archive_path).ok();
+    Ok(())
+}
+
 /// Download the ONNX Runtime shared library if not already present.
 #[cfg(feature = "desktop")]
 pub async fn ensure_ort_library_at(
@@ -1406,16 +1441,20 @@ pub async fn ensure_ort_library_at(
     client: &reqwest::Client,
     root_dir: &std::path::Path,
 ) -> Result<(), AppError> {
-    if is_ort_library_present_at(root_dir) {
-        return Ok(());
-    }
-    std::fs::create_dir_all(root_dir)?;
-    let (url, archive_name) = ort_download_info();
-    let archive_path = root_dir.join(archive_name);
-    download_with_progress(app, client, &url, &archive_path, "ONNX Runtime").await?;
-    extract_ort_library(&archive_path, &ort_library_path_in(root_dir))?;
-    std::fs::remove_file(&archive_path).ok();
-    Ok(())
+    let app2 = app.clone();
+    ensure_ort_library_with_progress(client, root_dir, move |downloaded, total, done| {
+        app2.emit(
+            "interrogator:download_progress",
+            DownloadProgress {
+                filename: "ONNX Runtime".to_string(),
+                downloaded,
+                total,
+                done,
+            },
+        )
+        .ok();
+    })
+    .await
 }
 
 /// Download model files without AppHandle (for browser mode).
@@ -1441,16 +1480,7 @@ pub async fn ensure_ort_library_headless_at(
     client: &reqwest::Client,
     root_dir: &std::path::Path,
 ) -> Result<(), AppError> {
-    if is_ort_library_present_at(root_dir) {
-        return Ok(());
-    }
-    std::fs::create_dir_all(root_dir)?;
-    let (url, archive_name) = ort_download_info();
-    let archive_path = root_dir.join(archive_name);
-    download_simple(client, &url, &archive_path).await?;
-    extract_ort_library(&archive_path, &ort_library_path_in(root_dir))?;
-    std::fs::remove_file(&archive_path).ok();
-    Ok(())
+    ensure_ort_library_with_progress(client, root_dir, |_, _, _| {}).await
 }
 
 /// Parse the selected_tags.csv file to extract tag names and categories.
@@ -1504,15 +1534,17 @@ fn parse_tags_csv(path: &std::path::Path) -> Result<Vec<TagDef>, AppError> {
     Ok(tags)
 }
 
-/// Download a file with progress events emitted to the frontend.
-#[cfg(feature = "desktop")]
-pub(crate) async fn download_with_progress(
-    app: &AppHandle,
+/// Stream `url` into `<dest>.part`, calling `on_progress(downloaded, total, done)`.
+/// Callers must finalize `<dest>.part` into `dest` (see `commit_partial_download`).
+pub(crate) async fn stream_download_with_progress<F>(
     client: &reqwest::Client,
     url: &str,
     dest: &std::path::Path,
-    label: &str,
-) -> Result<(), AppError> {
+    mut on_progress: F,
+) -> Result<(u64, Option<u64>), AppError>
+where
+    F: FnMut(u64, u64, bool),
+{
     if let Some(parent) = dest.parent() {
         std::fs::create_dir_all(parent)?;
     }
@@ -1537,16 +1569,7 @@ pub(crate) async fn download_with_progress(
     let part = crate::comfyui::client::partial_download_path(dest);
     let mut file = std::fs::File::create(&part)?;
 
-    app.emit(
-        "interrogator:download_progress",
-        DownloadProgress {
-            filename: label.to_string(),
-            downloaded: 0,
-            total,
-            done: false,
-        },
-    )
-    .ok();
+    on_progress(0, total, false);
 
     let mut last_emit: u64 = 0;
     let mut resp = resp;
@@ -1573,30 +1596,41 @@ pub(crate) async fn download_with_progress(
 
         if downloaded - last_emit > 256 * 1024 || downloaded == total {
             last_emit = downloaded;
-            app.emit(
-                "interrogator:download_progress",
-                DownloadProgress {
-                    filename: label.to_string(),
-                    downloaded,
-                    total,
-                    done: false,
-                },
-            )
-            .ok();
+            on_progress(downloaded, total, false);
         }
     }
     drop(file);
 
-    app.emit(
-        "interrogator:download_progress",
-        DownloadProgress {
-            filename: label.to_string(),
-            downloaded,
-            total,
-            done: true,
-        },
-    )
-    .ok();
+    on_progress(downloaded, total, true);
+    Ok((downloaded, expected_len))
+}
+
+/// Download a file with progress events emitted to the frontend.
+#[cfg(feature = "desktop")]
+pub(crate) async fn download_with_progress(
+    app: &AppHandle,
+    client: &reqwest::Client,
+    url: &str,
+    dest: &std::path::Path,
+    label: &str,
+) -> Result<(), AppError> {
+    let part = crate::comfyui::client::partial_download_path(dest);
+    let app2 = app.clone();
+    let label_owned = label.to_string();
+    let (downloaded, expected_len) =
+        stream_download_with_progress(client, url, dest, move |downloaded, total, done| {
+            app2.emit(
+                "interrogator:download_progress",
+                DownloadProgress {
+                    filename: label_owned.clone(),
+                    downloaded,
+                    total,
+                    done,
+                },
+            )
+            .ok();
+        })
+        .await?;
 
     commit_partial_download(&part, dest, downloaded, expected_len)
 }
@@ -1605,7 +1639,7 @@ pub(crate) async fn download_with_progress(
 /// the server's Content-Length (when one was sent); removes the `.part` file
 /// on failure. `is_model_downloaded_at` only checks that files exist, so an
 /// interrupted download must never be written under the final name.
-fn commit_partial_download(
+pub(crate) fn commit_partial_download(
     part: &std::path::Path,
     dest: &std::path::Path,
     downloaded: u64,

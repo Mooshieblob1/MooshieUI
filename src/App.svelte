@@ -34,6 +34,7 @@
   import { progress } from "./lib/stores/progress.svelte.js";
   import { idle } from "./lib/stores/idle.svelte.js";
   import { gallery, isVideoImage, GALLERY_MAX_RATING } from "./lib/stores/gallery.svelte.js";
+  import { semantic } from "./lib/stores/semantic.svelte.js";
   import { directorTools, directorToolsAvailable } from "./lib/stores/directorTools.svelte.js";
   import {
     naiImageEnhance,
@@ -5206,6 +5207,23 @@
         <div class="w-px h-5 bg-neutral-700/60 mx-0.5"></div>
 
         <!-- Compare group -->
+        {#if gallery.selectedImage?.gallery_filename}
+          <button
+            title={locale.t("gallery.semantic.find_similar")}
+            aria-label={locale.t("gallery.semantic.find_similar")}
+            class="flex items-center justify-center w-8 h-8 rounded-lg bg-neutral-800/80 hover:bg-neutral-700 text-neutral-300 hover:text-indigo-200 transition-colors"
+            onclick={() => {
+              const target = gallery.selectedImage;
+              if (!target) return;
+              gallery.closeLightbox();
+              currentPage = "gallery";
+              semantic.setSearchMode("semantic");
+              void semantic.searchSimilarGalleryImage(target);
+            }}
+          >
+            <svg xmlns="http://www.w3.org/2000/svg" class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+          </button>
+        {/if}
         <button
           title={gallery.selectedImage ? comparePinLabel(gallery.selectedImage) : locale.t("gallery.compare.pin")}
           class="flex items-center justify-center w-8 h-8 rounded-lg transition-colors {gallery.comparePin && gallery.comparePin === gallery.selectedImage
