@@ -7,6 +7,9 @@
 ### ComfyUI v0.47.0
 - **Updated managed ComfyUI pin to v0.47.0**: bumped the pinned ComfyUI version (and the Google Colab GPU worker notebook) from `v0.46.2` to `v0.47.0`, bringing `comfy-kitchen` `0.2.42`, GB300 INT8 linear compatibility, Wan 2.2 VAE Apple Silicon MPS crash fixes, `LoadImage` EXIF orientation fixes, reduced Flux UltraTex activation memory, and upstream model and node updates.
 
+### Security
+- **Rust dependency security update**: updated `serde_json` to `1.0.157` to resolve `RUSTSEC-2026-0649` and `RUSTSEC-2026-0650`.
+
 ---
 
 ## What's New in v2.4.25
