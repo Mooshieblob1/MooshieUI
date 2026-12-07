@@ -1,3 +1,14 @@
+## What's New in v2.4.26
+
+### Native INT8 & INT8-ConvRot Loading
+- **Native ComfyUI INT8 model loading**: removed the obsolete, unmaintained `ComfyUI-INT8-Fast` (`OTUNetLoaderW8A8`) custom node loader and its install toggle/buttons. INT8 and INT8-ConvRot diffusion models now load natively through ComfyUI's built-in `UNETLoader`.
+- **Legacy INT8 compatibility shim**: bundled `int8_compat.py` automatically upgrades legacy pre-June-2026 `ComfyUI-INT8-Fast` `.comfy_quant` metadata in memory on load so existing INT8 checkpoints keep working without re-downloading, and surfaces a clearer actionable error if a corrupt or incompatible quant header is encountered.
+
+### ComfyUI v0.47.0
+- **Updated managed ComfyUI pin to v0.47.0**: bumped the pinned ComfyUI version (and the Google Colab GPU worker notebook) from `v0.46.2` to `v0.47.0`, bringing `comfy-kitchen` `0.2.42`, GB300 INT8 linear compatibility, Wan 2.2 VAE Apple Silicon MPS crash fixes, `LoadImage` EXIF orientation fixes, reduced Flux UltraTex activation memory, and upstream model and node updates.
+
+---
+
 ## What's New in v2.4.25
 
 ### Video & Music Generation
