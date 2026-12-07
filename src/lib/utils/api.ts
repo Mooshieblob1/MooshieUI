@@ -27,6 +27,13 @@ import type {
   VoiceBrief,
 } from "../types/scene.js";
 import type { AudioStyleCapabilities, AudioStyleTarget, AudioStyleStatus } from "./musicAudioStyle.js";
+import type {
+  SemanticDownloadProgress,
+  SemanticImageMap,
+  SemanticIndexProgress,
+  SemanticMatch,
+  SemanticStatus,
+} from "../types/index.js";
 
 export function getMusicAudioStyleCapabilities(): Promise<AudioStyleCapabilities> {
   return ipcInvoke("get_music_audio_style_capabilities");
@@ -2654,4 +2661,59 @@ export async function applyBackupAdminDataFile(
   });
   if (!resp.ok) throw new Error(await parseBackupApiError(resp));
   return resp.json();
+}
+
+export async function semanticStatus(): Promise<SemanticStatus> {
+  return ipcInvoke<SemanticStatus>("semantic_status");
+}
+
+export async function semanticDownloadModel(): Promise<void> {
+  return ipcInvoke<void>("semantic_download_model");
+}
+
+export async function semanticStartIndex(): Promise<void> {
+  return ipcInvoke<void>("semantic_start_index");
+}
+
+export async function semanticCancelIndex(): Promise<void> {
+  return ipcInvoke<void>("semantic_cancel_index");
+}
+
+export async function semanticSearchText(
+  query: string,
+  limit?: number,
+): Promise<SemanticMatch[]> {
+  return ipcInvoke<SemanticMatch[]>("semantic_search_text", { query, limit });
+}
+
+export async function semanticSearchImage(opts: {
+  galleryPath?: string;
+  imageBase64?: string;
+  limit?: number;
+}): Promise<SemanticMatch[]> {
+  return ipcInvoke<SemanticMatch[]>("semantic_search_image", {
+    galleryPath: opts.galleryPath,
+    imageBase64: opts.imageBase64,
+    limit: opts.limit,
+  });
+}
+
+export async function semanticImageMap(): Promise<SemanticImageMap> {
+  return ipcInvoke<SemanticImageMap>("semantic_image_map");
+}
+
+export function onSemanticDownloadProgress(
+  callback: (progress: SemanticDownloadProgress) => void,
+): Promise<() => void> {
+  return ipcListen("semantic:download_progress", (event) => {
+    callback(event.payload as SemanticDownloadProgress);
+  });
+}
+
+export function onSemanticIndexProgress(
+  callback: (progress: SemanticIndexProgress) => void,
+): Promise<() => void> {
+  return ipcListen("semantic:index_progress", (event) => {
+    callback(event.payload as SemanticIndexProgress);
+  });
 }

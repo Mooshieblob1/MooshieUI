@@ -46,6 +46,7 @@ import { enhanceRecipes } from "./enhanceRecipes.svelte.js";
 import { styleCreator } from "./styleCreator.svelte.js";
 import { animeScene } from "./animeScene.svelte.js";
 import { shortcuts } from "./shortcuts.svelte.js";
+import { modelCategories } from "./modelCategories.svelte.js";
 // Also the load-bearing import that registers the timeline compiler with
 // `utils/timelineProvider.ts` before the first generation.
 import { videoTimeline } from "./videoTimeline.svelte.js";
@@ -78,6 +79,7 @@ const CATEGORIES = [
   "style_creator",
   "anime_scene",
   "shortcuts",
+  "model_categories",
 ] as const satisfies readonly (keyof UserPrefsData)[];
 
 export type PrefsCategory = (typeof CATEGORIES)[number];
@@ -176,6 +178,7 @@ class PrefsSyncStore {
       style_creator: styleCreator.collectPrefs(),
       anime_scene: animeScene.collectPrefs(),
       shortcuts: shortcuts.collectPrefs(),
+      model_categories: modelCategories.collectPrefs(),
     };
   }
 
@@ -210,6 +213,7 @@ class PrefsSyncStore {
       case "style_creator": return styleCreator.applyServerPrefs(data);
       case "anime_scene": return animeScene.applyServerPrefs(data);
       case "shortcuts": return shortcuts.applyServerPrefs(data);
+      case "model_categories": return modelCategories.applyServerPrefs(data);
     }
   }
 

@@ -27,6 +27,15 @@
     type FilenameTreeNode,
     type ModelGallerySort,
   } from "../../utils/modelGallerySort.js";
+  import { modelCategories } from "../../stores/modelCategories.svelte.js";
+  import {
+    categoryContrastText,
+    matchesModelCategoryFilter,
+    modelCategoryKey,
+    parseCategoryQuery,
+  } from "../../utils/modelCategorySearch.js";
+  import ContextMenu, { type ContextMenuItem } from "../ui/ContextMenu.svelte";
+  import CategoryAssignPopover, { type CategoryAssignItem } from "./CategoryAssignPopover.svelte";
   import ModelPreviewActions from "./ModelPreviewActions.svelte";
   import { h3UserLoraChoices } from "../../utils/h3Models.js";
 
@@ -86,6 +95,20 @@
   let searchQuery = $state("");
   let civitaiImageRef = $state("");
   let civitaiImportBusy = $state(false);
+  let selectedCategoryIds = $state<string[]>([]);
+  let uncategorizedOnly = $state(false);
+  let assignTarget = $state<{
+    items: CategoryAssignItem[];
+    x: number;
+    y: number;
+    anchorRect?: { left: number; top: number; right: number; bottom: number };
+  } | null>(null);
+  let contextMenu = $state<{ visible: boolean; x: number; y: number; filename: string }>({
+    visible: false,
+    x: 0,
+    y: 0,
+    filename: "",
+  });
   let sortMode = $state<ModelGallerySort>(
     (typeof window !== "undefined" &&
       (localStorage.getItem(SORT_KEY) as ModelGallerySort | null)) ||
@@ -142,17 +165,70 @@
   );
   const activeStack = $derived(videoMode ? generation.videoLoras : generation.loras);
 
-  // All available LoRAs, filtered by search
-  const filteredLoras = $derived(() => {
-    const q = searchQuery.toLowerCase().trim();
-    let list = availableLoras;
-    if (q) {
-      list = list.filter((name) => {
-        const display = displayName(name).toLowerCase();
-        const filename = name.toLowerCase();
-        return display.includes(q) || filename.includes(q);
-      });
+  const activeCategoryIds = $derived(
+    selectedCategoryIds.filter((id) => modelCategories.categories.some((c) => c.id === id)),
+  );
+
+  const parsedSearchQuery = $derived(
+    parseCategoryQuery(searchQuery, modelCategories.categories),
+  );
+
+  const categoryCounts = $derived(
+    modelCategories.countsForItems(
+      availableLoras.map((filename) => ({ kind: "lora" as const, filename })),
+    ),
+  );
+
+  function toggleCategoryFilter(categoryId: string) {
+    uncategorizedOnly = false;
+    if (selectedCategoryIds.includes(categoryId)) {
+      selectedCategoryIds = selectedCategoryIds.filter((id) => id !== categoryId);
+    } else {
+      selectedCategoryIds = [...selectedCategoryIds, categoryId];
     }
+  }
+
+  function openAssignForCard(filename: string, x: number, y: number, anchorRect?: { left: number; top: number; right: number; bottom: number }) {
+    assignTarget = {
+      items: [{ kind: "lora", filename, label: displayName(filename) }],
+      x,
+      y,
+      anchorRect,
+    };
+  }
+
+  const contextMenuItems = $derived.by((): ContextMenuItem[] => {
+    if (!contextMenu.filename) return [];
+    const targetFile = contextMenu.filename;
+    const x = contextMenu.x;
+    const y = contextMenu.y;
+    return [
+      {
+        label: locale.t("model_categories.set_categories"),
+        action: () => openAssignForCard(targetFile, x, y),
+      },
+      {
+        label: locale.t("model_categories.manage_button"),
+        separator: true,
+        action: () => modelCategories.openModal(),
+      },
+    ];
+  });
+
+  // All available LoRAs, filtered by search and categories
+  const filteredLoras = $derived(() => {
+    const validIds = new Set(modelCategories.categories.map((c) => c.id));
+    const list = availableLoras.filter((name) => {
+      const info = getInfo(name);
+      return matchesModelCategoryFilter(
+        modelCategoryKey("lora", name),
+        modelCategories.assignments,
+        activeCategoryIds,
+        parsedSearchQuery,
+        [displayName(name), name, info?.civitai_base_model],
+        { uncategorizedOnly, validCategoryIds: validIds },
+      );
+    });
     const enabledSet = new Set(
       activeStack.filter((l) => l.enabled && l.name).map((l) => l.name),
     );
@@ -735,6 +811,7 @@
       type="text"
       bind:value={searchQuery}
       placeholder={locale.t('lora.search_placeholder')}
+      title={locale.t('model_categories.search_hint')}
       class="flex-1 bg-neutral-800 border border-neutral-700 rounded px-2.5 py-1 text-xs text-neutral-100 placeholder-neutral-500 focus:outline-none focus:border-indigo-500 transition-colors"
     />
     <div use:scrollCapture>
@@ -748,6 +825,56 @@
         title={locale.t('bottom_panel.card_size')}
       />
     </div>
+    </div>
+    <div class="flex flex-wrap items-center gap-1 pt-0.5">
+      <button
+        type="button"
+        onclick={() => { selectedCategoryIds = []; uncategorizedOnly = false; }}
+        class="rounded-full border px-2 py-0.5 text-[10px] transition-colors cursor-pointer {activeCategoryIds.length === 0 && !uncategorizedOnly
+          ? 'border-indigo-500 bg-indigo-500/20 text-indigo-100 font-medium'
+          : 'border-neutral-800 bg-neutral-900 text-neutral-400 hover:border-neutral-600 hover:text-neutral-200'}"
+      >
+        {locale.t('model_categories.filter_all')}
+      </button>
+      {#each modelCategories.categories as cat (cat.id)}
+        {@const active = activeCategoryIds.includes(cat.id)}
+        {@const count = categoryCounts.byCategory[cat.id] ?? 0}
+        <button
+          type="button"
+          onclick={() => toggleCategoryFilter(cat.id)}
+          title={cat.name}
+          class="inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] transition-colors cursor-pointer {active
+            ? 'font-medium'
+            : 'border-neutral-800 bg-neutral-900 text-neutral-300 hover:border-neutral-600'}"
+          style={active ? `background-color: ${cat.color}; border-color: ${cat.color}; color: ${categoryContrastText(cat.color)};` : ''}
+        >
+          {#if !active}
+            <span class="h-2 w-2 shrink-0 rounded-full" style="background-color: {cat.color};" aria-hidden="true"></span>
+          {/if}
+          <span class="max-w-28 truncate">{cat.name}</span>
+          <span class="tabular-nums opacity-75">{count}</span>
+        </button>
+      {/each}
+      {#if modelCategories.categories.length > 0}
+        <button
+          type="button"
+          onclick={() => { uncategorizedOnly = !uncategorizedOnly; if (uncategorizedOnly) selectedCategoryIds = []; }}
+          class="rounded-full border px-2 py-0.5 text-[10px] transition-colors cursor-pointer {uncategorizedOnly
+            ? 'border-indigo-500 bg-indigo-500/20 text-indigo-100 font-medium'
+            : 'border-neutral-800 bg-neutral-900 text-neutral-400 hover:border-neutral-600 hover:text-neutral-200'}"
+        >
+          {locale.t('model_categories.filter_uncategorized')}
+          <span class="ml-0.5 tabular-nums opacity-75">{categoryCounts.uncategorized}</span>
+        </button>
+      {/if}
+      <button
+        type="button"
+        onclick={() => modelCategories.openModal()}
+        title={locale.t('model_categories.manage_tip')}
+        class="ml-auto rounded-full border border-neutral-800 bg-neutral-900 px-2 py-0.5 text-[10px] text-indigo-300 transition-colors hover:border-indigo-500/60 hover:text-indigo-200 cursor-pointer"
+      >
+        + {locale.t('model_categories.manage')}
+      </button>
     </div>
   </div>
 
@@ -790,6 +917,7 @@
         {@const imgIdx = imageIndex[loraName] ?? 0}
         {@const isSelected = selectedLora === loraName}
         {@const enabled = isLoraEnabled(loraName)}
+        {@const cardCategories = modelCategories.categoriesFor("lora", loraName)}
 
         <!-- svelte-ignore a11y_no_static_element_interactions a11y_click_events_have_key_events -->
         <div
@@ -798,6 +926,11 @@
             ? 'border-indigo-500/60 ring-1 ring-indigo-500/20'
             : isSelected ? 'border-neutral-600' : 'border-neutral-800 hover:border-neutral-700'}"
           onclick={() => { selectedLora = loraName; toggleLoraByName(loraName); }}
+          oncontextmenu={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            contextMenu = { visible: true, x: e.clientX, y: e.clientY, filename: loraName };
+          }}
         >
           <!-- svelte-ignore a11y_no_static_element_interactions a11y_click_events_have_key_events -->
           <!-- Image area -->
@@ -809,6 +942,24 @@
                 {locale.t('lora.on')}
               </div>
             {/if}
+            <button
+              type="button"
+              title={locale.t('model_categories.set_categories')}
+              aria-label={locale.t('model_categories.set_categories')}
+              onclick={(e) => {
+                e.stopPropagation();
+                const rect = e.currentTarget.getBoundingClientRect();
+                openAssignForCard(loraName, rect.left, rect.bottom + 4, {
+                  left: rect.left,
+                  top: rect.top,
+                  right: rect.right,
+                  bottom: rect.bottom,
+                });
+              }}
+              class="absolute top-1.5 right-1.5 z-20 flex h-5 w-5 items-center justify-center rounded bg-black/70 text-neutral-300 opacity-0 transition-opacity group-hover:opacity-100 focus:opacity-100 hover:bg-black/90 hover:text-white cursor-pointer"
+            >
+              <svg xmlns="http://www.w3.org/2000/svg" class="h-3 w-3" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12.586 2.586A2 2 0 0 0 11.172 2H4a2 2 0 0 0-2 2v7.172a2 2 0 0 0 .586 1.414l8.704 8.704a2.426 2.426 0 0 0 3.42 0l6.58-6.58a2.426 2.426 0 0 0 0-3.42z"/><circle cx="7.5" cy="7.5" r=".5" fill="currentColor"/></svg>
+            </button>
             {#if isLoading || (imgUrl && !resolvedUrl)}
               <div class="absolute inset-0 flex items-center justify-center">
                 <div class="w-5 h-5 border-2 border-indigo-400 border-t-transparent rounded-full animate-spin"></div>
@@ -969,6 +1120,19 @@
                 {/if}
               </div>
             {/if}
+            {#if cardCategories.length > 0}
+              <div class="flex flex-wrap gap-1 pt-0.5">
+                {#each cardCategories as cat (cat.id)}
+                  <span
+                    class="inline-flex max-w-full items-center truncate rounded-full px-1.5 py-px text-[9px] font-medium leading-tight"
+                    style="background-color: {cat.color}; color: {categoryContrastText(cat.color)};"
+                    title={cat.name}
+                  >
+                    {cat.name}
+                  </span>
+                {/each}
+              </div>
+            {/if}
             <LoraTriggerInput name={loraName} />
           </div>
         </div>
@@ -1029,3 +1193,21 @@
     </div>
   {/if}
 </div>
+
+<ContextMenu
+  items={contextMenuItems}
+  x={contextMenu.x}
+  y={contextMenu.y}
+  visible={contextMenu.visible}
+  onclose={() => { contextMenu = { ...contextMenu, visible: false }; }}
+/>
+
+{#if assignTarget}
+  <CategoryAssignPopover
+    items={assignTarget.items}
+    x={assignTarget.x}
+    y={assignTarget.y}
+    anchorRect={assignTarget.anchorRect}
+    onclose={() => { assignTarget = null; }}
+  />
+{/if}

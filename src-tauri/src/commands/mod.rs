@@ -23,6 +23,8 @@ pub mod novelai;
 #[cfg(feature = "desktop")]
 pub mod prompt_assistant;
 #[cfg(feature = "desktop")]
+pub mod semantic;
+#[cfg(feature = "desktop")]
 pub mod server;
 pub mod splat;
 pub mod video_deflicker;

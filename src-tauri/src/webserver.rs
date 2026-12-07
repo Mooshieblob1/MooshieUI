@@ -563,6 +563,7 @@ fn is_staff_only_event(event: &str) -> bool {
         || event.starts_with("attention:")
         || event.starts_with("comfyui:civitai_scan")
         || event == "custom_node:installed"
+        || event == "semantic:download_progress"
 }
 
 /// Which gallery files the browser-mode endpoints list, quota-count, and
@@ -639,6 +640,7 @@ const MODERATOR_COMMANDS: &[&str] = &[
     // explicit tagger downloads and unloading affect host disk / VRAM
     "tagger_download_model",
     "tagger_unload_models",
+    "semantic_download_model",
 ];
 
 /// Commands only an admin may run. Each one reads or writes an arbitrary host
@@ -6823,6 +6825,161 @@ async fn dispatch_command(
                 .await
                 .map_err(|e| e.to_string())?;
                 serde_json::to_value(data_uri).map_err(|e| e.to_string())
+            }
+        }
+        "semantic_status" => {
+            #[cfg(not(any(feature = "desktop", feature = "server")))]
+            {
+                return Err("Semantic search is not available in this build".to_string());
+            }
+            #[cfg(any(feature = "desktop", feature = "server"))]
+            {
+                let dir = user_gallery_dir(username).ok_or("Cannot find gallery directory")?;
+                let status = state.semantic.status_for_dir(&dir);
+                serde_json::to_value(status).map_err(|e| e.to_string())
+            }
+        }
+        "semantic_download_model" => {
+            #[cfg(not(any(feature = "desktop", feature = "server")))]
+            {
+                return Err("Semantic search is not available in this build".to_string());
+            }
+            #[cfg(any(feature = "desktop", feature = "server"))]
+            {
+                let state2 = Arc::clone(&state);
+                state
+                    .semantic
+                    .download_model(&state.http_client, move |progress| {
+                        if let Ok(val) = serde_json::to_value(&progress) {
+                            crate::semantic_search::broadcast_sse_event(
+                                &state2,
+                                "semantic:download_progress",
+                                val,
+                                None,
+                            );
+                        }
+                    })
+                    .await
+                    .map_err(|e| e.to_string())?;
+                Ok(serde_json::Value::Null)
+            }
+        }
+        "semantic_start_index" => {
+            #[cfg(not(any(feature = "desktop", feature = "server")))]
+            {
+                return Err("Semantic search is not available in this build".to_string());
+            }
+            #[cfg(any(feature = "desktop", feature = "server"))]
+            {
+                let dir = user_gallery_dir(username).ok_or("Cannot find gallery directory")?;
+                let state2 = Arc::clone(&state);
+                let target_user = username.map(str::to_string);
+                state
+                    .semantic
+                    .start_index_for_dir(dir, move |progress| {
+                        if let Ok(val) = serde_json::to_value(&progress) {
+                            crate::semantic_search::broadcast_sse_event(
+                                &state2,
+                                "semantic:index_progress",
+                                val,
+                                Some(target_user.as_deref()),
+                            );
+                        }
+                    })
+                    .map_err(|e| e.to_string())?;
+                Ok(serde_json::Value::Null)
+            }
+        }
+        "semantic_cancel_index" => {
+            #[cfg(not(any(feature = "desktop", feature = "server")))]
+            {
+                return Err("Semantic search is not available in this build".to_string());
+            }
+            #[cfg(any(feature = "desktop", feature = "server"))]
+            {
+                let dir = user_gallery_dir(username).ok_or("Cannot find gallery directory")?;
+                state.semantic.cancel_index_for_dir(&dir);
+                Ok(serde_json::Value::Null)
+            }
+        }
+        "semantic_search_text" => {
+            #[cfg(not(any(feature = "desktop", feature = "server")))]
+            {
+                return Err("Semantic search is not available in this build".to_string());
+            }
+            #[cfg(any(feature = "desktop", feature = "server"))]
+            {
+                let query = args["query"].as_str().unwrap_or_default().to_string();
+                let limit = args["limit"].as_u64().map(|v| v as u32);
+                let dir = user_gallery_dir(username).ok_or("Cannot find gallery directory")?;
+                let hits = state
+                    .semantic
+                    .search_text(&dir, &query, limit)
+                    .await
+                    .map_err(|e| e.to_string())?;
+                serde_json::to_value(hits).map_err(|e| e.to_string())
+            }
+        }
+        "semantic_search_image" => {
+            #[cfg(not(any(feature = "desktop", feature = "server")))]
+            {
+                return Err("Semantic search is not available in this build".to_string());
+            }
+            #[cfg(any(feature = "desktop", feature = "server"))]
+            {
+                let dir = user_gallery_dir(username).ok_or("Cannot find gallery directory")?;
+                let gallery_path = args["galleryPath"]
+                    .as_str()
+                    .or_else(|| args["gallery_path"].as_str());
+                let image_base64 = args["imageBase64"]
+                    .as_str()
+                    .or_else(|| args["image_base64"].as_str());
+                let limit = args["limit"].as_u64().map(|v| v as u32);
+                let (resolved_path, image_bytes) = match (gallery_path, image_base64) {
+                    (Some(p), None) => (
+                        Some(
+                            crate::semantic_search::resolve_query_gallery_path(
+                                &dir,
+                                p,
+                                caller_is_local && username.is_none(),
+                            )
+                            .map_err(|e| e.to_string())?,
+                        ),
+                        None,
+                    ),
+                    (None, Some(b64)) => (
+                        None,
+                        Some(
+                            crate::semantic_search::decode_base64_image(b64)
+                                .map_err(|e| e.to_string())?,
+                        ),
+                    ),
+                    _ => {
+                        return Err("Provide exactly one of galleryPath or imageBase64.".to_string())
+                    }
+                };
+                let hits = state
+                    .semantic
+                    .search_image(&dir, resolved_path, image_bytes, limit)
+                    .await
+                    .map_err(|e| e.to_string())?;
+                serde_json::to_value(hits).map_err(|e| e.to_string())
+            }
+        }
+        "semantic_image_map" => {
+            #[cfg(not(any(feature = "desktop", feature = "server")))]
+            {
+                return Err("Semantic search is not available in this build".to_string());
+            }
+            #[cfg(any(feature = "desktop", feature = "server"))]
+            {
+                let dir = user_gallery_dir(username).ok_or("Cannot find gallery directory")?;
+                let map = state
+                    .semantic
+                    .image_map(&dir)
+                    .await
+                    .map_err(|e| e.to_string())?;
+                serde_json::to_value(map).map_err(|e| e.to_string())
             }
         }
         "add_custom_interrogator_model" => {
