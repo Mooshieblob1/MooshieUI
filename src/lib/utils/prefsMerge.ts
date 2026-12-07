@@ -16,6 +16,7 @@
  */
 
 import type { UserPrefsData } from "./serverPrefs.js";
+import { sanitizeModelCategoriesState } from "./modelCategorySearch.js";
 
 type Obj = Record<string, unknown>;
 
@@ -264,6 +265,46 @@ function mergeShortcuts(primary: unknown, secondary: unknown): unknown {
   };
 }
 
+function mergeModelCategories(primary: unknown, secondary: unknown): unknown {
+  const p = sanitizeModelCategoriesState(primary);
+  const s = sanitizeModelCategoriesState(secondary);
+  const categories = [...p.categories];
+  const byId = new Set(categories.map((c) => c.id));
+  const byName = new Map(categories.map((c) => [c.name.trim().toLowerCase(), c.id]));
+  const remap = new Map<string, string>();
+
+  for (const cat of s.categories) {
+    if (byId.has(cat.id)) continue;
+    const sameId = byName.get(cat.name.trim().toLowerCase());
+    if (sameId) {
+      remap.set(cat.id, sameId);
+      continue;
+    }
+    categories.push(cat);
+    byId.add(cat.id);
+    byName.set(cat.name.trim().toLowerCase(), cat.id);
+  }
+
+  const assignments: Record<string, string[]> = {};
+  const addAssignment = (key: string, ids: readonly string[], useRemap: boolean) => {
+    const existing = assignments[key] ?? [];
+    const seen = new Set(existing);
+    const next = [...existing];
+    for (const rawId of ids) {
+      const id = useRemap ? (remap.get(rawId) ?? rawId) : rawId;
+      if (!byId.has(id) || seen.has(id)) continue;
+      seen.add(id);
+      next.push(id);
+    }
+    if (next.length > 0) assignments[key] = next;
+  };
+
+  for (const [key, ids] of Object.entries(p.assignments)) addAssignment(key, ids, false);
+  for (const [key, ids] of Object.entries(s.assignments)) addAssignment(key, ids, true);
+
+  return { categories, assignments };
+}
+
 /**
  * Merge two snapshots of the same user's data (see the module docs). Either
  * side may be missing categories; the result has every category either had.
@@ -301,6 +342,7 @@ export function mergeUserPrefs(primary: UserPrefsData, secondary: UserPrefsData)
     style_creator: pick("style_creator", mergeStyleCreator),
     anime_scene: pick("anime_scene", fill),
     shortcuts: pick("shortcuts", mergeShortcuts),
+    model_categories: pick("model_categories", mergeModelCategories),
   };
   for (const key of Object.keys(merged)) if (merged[key] === undefined) delete merged[key];
   return merged as UserPrefsData;

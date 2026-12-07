@@ -62,7 +62,7 @@ export const BACKUP_CATEGORY_SPECS: readonly BackupCategorySpec[] = [
   {
     id: "generation",
     labelKey: "settings.backup.cat.generation",
-    prefsCategories: ["generation", "profiles", "video_timeline", "anime_scene", "autocomplete"],
+    prefsCategories: ["generation", "profiles", "video_timeline", "anime_scene", "autocomplete", "model_categories"],
     localExtrasKeys: ["generationTabs"],
   },
   {
