@@ -14,6 +14,15 @@
   } from "../../utils/api.js";
   import { locale } from "../../stores/locale.svelte.js";
   import { models } from "../../stores/models.svelte.js";
+  import { modelCategories } from "../../stores/modelCategories.svelte.js";
+  import {
+    categoryContrastText,
+    matchesModelCategoryFilter,
+    modelCategoryKey,
+    modelManagerTabToKind,
+    parseCategoryQuery,
+  } from "../../utils/modelCategorySearch.js";
+  import CategoryAssignPopover, { type CategoryAssignItem } from "../generation/CategoryAssignPopover.svelte";
   import { buildFolderTrees, countFilesRecursive, type FolderTreeNode } from "../../utils/modelFolderTree.js";
   import { resolveAvailableModel } from "../../utils/modelAvailability.js";
   import { modelFolderPath } from "../../utils/modelGallerySort.js";
@@ -72,18 +81,148 @@
   let deleteTarget = $state<ManagedModelFile | null>(null);
   let moveTarget = $state<ManagedModelFile | null>(null);
   let moveDestination = $state("");
+  let selectedCategoryIds = $state<string[]>([]);
+  let uncategorizedOnly = $state(false);
+  let selectedFileKeys = $state<Set<string>>(new Set());
+  let assignTarget = $state<{
+    items: CategoryAssignItem[];
+    x: number;
+    y: number;
+    anchorRect?: { left: number; top: number; right: number; bottom: number };
+  } | null>(null);
+
+  const activeModelKind = $derived(modelManagerTabToKind(activeCategory));
+
+  const activeCategoryIds = $derived(
+    selectedCategoryIds.filter((id) => modelCategories.categories.some((c) => c.id === id)),
+  );
+
+  const parsedSearchQuery = $derived(
+    parseCategoryQuery(search, modelCategories.categories),
+  );
+
+  const categoryFilterActive = $derived(
+    activeModelKind !== null &&
+      (activeCategoryIds.length > 0 ||
+        uncategorizedOnly ||
+        parsedSearchQuery.matchedCategoryIds.length > 0 ||
+        parsedSearchQuery.unknownTokens.length > 0),
+  );
+
+  const categoryCounts = $derived(
+    activeModelKind
+      ? modelCategories.countsForItems(
+          files.map((f) => ({ kind: activeModelKind, filename: f.filename })),
+        )
+      : { byCategory: {}, uncategorized: 0 },
+  );
 
   const filteredFiles = $derived.by(() => {
-    const query = search.trim().toLowerCase();
-    if (!query) return files;
+    if (activeModelKind === null) {
+      const query = search.trim().toLowerCase();
+      if (!query) return files;
+      return files.filter((file) =>
+        `${file.filename} ${file.directory_label} ${file.directory}`.toLowerCase().includes(query),
+      );
+    }
+    const validIds = new Set(modelCategories.categories.map((c) => c.id));
     return files.filter((file) =>
-      `${file.filename} ${file.directory_label} ${file.directory}`.toLowerCase().includes(query),
+      matchesModelCategoryFilter(
+        modelCategoryKey(activeModelKind, file.filename),
+        modelCategories.assignments,
+        activeCategoryIds,
+        parsedSearchQuery,
+        [file.filename, file.directory_label, file.directory],
+        { uncategorizedOnly, validCategoryIds: validIds },
+      ),
     );
   });
 
   const totalSize = $derived(files.reduce((sum, file) => sum + file.size_bytes, 0));
 
-  const folderTrees = $derived.by(() => buildFolderTrees(installDirs, files, folders));
+  const folderTrees = $derived.by(() =>
+    buildFolderTrees(installDirs, categoryFilterActive ? filteredFiles : files, folders),
+  );
+
+  function fileSelectionKey(file: ManagedModelFile): string {
+    return `${file.directory}|||${file.filename}`;
+  }
+
+  function toggleCategoryFilter(categoryId: string) {
+    uncategorizedOnly = false;
+    if (selectedCategoryIds.includes(categoryId)) {
+      selectedCategoryIds = selectedCategoryIds.filter((id) => id !== categoryId);
+    } else {
+      selectedCategoryIds = [...selectedCategoryIds, categoryId];
+    }
+  }
+
+  function toggleFileSelection(file: ManagedModelFile) {
+    const key = fileSelectionKey(file);
+    const next = new Set(selectedFileKeys);
+    if (next.has(key)) next.delete(key);
+    else next.add(key);
+    selectedFileKeys = next;
+  }
+
+  const allVisibleSelected = $derived(
+    filteredFiles.length > 0 && filteredFiles.every((f) => selectedFileKeys.has(fileSelectionKey(f))),
+  );
+
+  function toggleSelectAllVisible() {
+    if (allVisibleSelected) {
+      const next = new Set(selectedFileKeys);
+      for (const f of filteredFiles) next.delete(fileSelectionKey(f));
+      selectedFileKeys = next;
+      return;
+    }
+    const next = new Set(selectedFileKeys);
+    for (const f of filteredFiles) next.add(fileSelectionKey(f));
+    selectedFileKeys = next;
+  }
+
+  function clearSelection() {
+    selectedFileKeys = new Set();
+  }
+
+  const selectedAssignItems = $derived.by((): CategoryAssignItem[] => {
+    if (!activeModelKind) return [];
+    const seen = new Set<string>();
+    const out: CategoryAssignItem[] = [];
+    for (const file of files) {
+      if (!selectedFileKeys.has(fileSelectionKey(file))) continue;
+      const key = modelCategoryKey(activeModelKind, file.filename);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push({ kind: activeModelKind, filename: file.filename });
+    }
+    return out;
+  });
+
+  function openAssignForFile(
+    file: ManagedModelFile,
+    event: MouseEvent & { currentTarget: HTMLElement },
+  ) {
+    if (!activeModelKind) return;
+    const rect = event.currentTarget.getBoundingClientRect();
+    assignTarget = {
+      items: [{ kind: activeModelKind, filename: file.filename }],
+      x: rect.left,
+      y: rect.bottom + 4,
+      anchorRect: { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom },
+    };
+  }
+
+  function openAssignForSelection(event: MouseEvent & { currentTarget: HTMLElement }) {
+    if (selectedAssignItems.length === 0) return;
+    const rect = event.currentTarget.getBoundingClientRect();
+    assignTarget = {
+      items: selectedAssignItems,
+      x: rect.left,
+      y: rect.bottom + 4,
+      anchorRect: { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom },
+    };
+  }
 
   onMount(() => {
     void loadCategory();
@@ -185,6 +324,8 @@
     notice = null;
     deleteTarget = null;
     moveTarget = null;
+    selectedFileKeys = new Set();
+    assignTarget = null;
     try {
       const category = activeCategory;
       const [nextDirs, nextFiles, nextFolders] = await Promise.all([
@@ -213,6 +354,10 @@
     search = "";
     collapsed = new Set();
     newFolderNode = null;
+    selectedCategoryIds = [];
+    uncategorizedOnly = false;
+    selectedFileKeys = new Set();
+    assignTarget = null;
     void loadCategory();
   }
 
@@ -332,6 +477,11 @@
 
   function handleKeydown(event: KeyboardEvent) {
     if (event.key !== "Escape") return;
+    if (modelCategories.modalOpen) return;
+    if (assignTarget) {
+      assignTarget = null;
+      return;
+    }
     if (deleteTarget) {
       deleteTarget = null;
       return;
@@ -431,6 +581,7 @@
             bind:value={search}
             class="min-w-0 flex-1 rounded-lg border border-neutral-700 bg-neutral-900 px-3 py-2.5 text-sm text-neutral-100 placeholder-neutral-500 transition-colors focus:border-indigo-500 focus:outline-none"
             placeholder={locale.t("settings.models.search")}
+            title={activeModelKind ? locale.t("model_categories.search_hint") : undefined}
           />
           <div class="flex shrink-0 overflow-hidden rounded-lg border border-neutral-700">
             <button
@@ -458,6 +609,91 @@
           </button>
         </div>
       </div>
+
+      {#if activeModelKind !== null}
+        <div class="flex shrink-0 flex-wrap items-center gap-1.5 border-b border-neutral-700 bg-neutral-900/70 px-4 py-2">
+          <button
+            type="button"
+            onclick={() => { selectedCategoryIds = []; uncategorizedOnly = false; }}
+            class="rounded-full border px-2.5 py-0.5 text-xs transition-colors cursor-pointer {activeCategoryIds.length === 0 && !uncategorizedOnly
+              ? 'border-indigo-500 bg-indigo-500/20 text-indigo-100 font-medium'
+              : 'border-neutral-700 bg-neutral-800 text-neutral-400 hover:border-neutral-500 hover:text-neutral-200'}"
+          >
+            {locale.t("model_categories.filter_all")}
+          </button>
+          {#each modelCategories.categories as cat (cat.id)}
+            {@const active = activeCategoryIds.includes(cat.id)}
+            {@const count = categoryCounts.byCategory[cat.id] ?? 0}
+            <button
+              type="button"
+              onclick={() => toggleCategoryFilter(cat.id)}
+              title={cat.name}
+              class="inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs transition-colors cursor-pointer {active
+                ? 'font-medium'
+                : 'border-neutral-700 bg-neutral-800 text-neutral-300 hover:border-neutral-500'}"
+              style={active ? `background-color: ${cat.color}; border-color: ${cat.color}; color: ${categoryContrastText(cat.color)};` : ''}
+            >
+              {#if !active}
+                <span class="h-2 w-2 shrink-0 rounded-full" style="background-color: {cat.color};" aria-hidden="true"></span>
+              {/if}
+              <span class="max-w-36 truncate">{cat.name}</span>
+              <span class="tabular-nums text-[10px] opacity-75">{count}</span>
+            </button>
+          {/each}
+          {#if modelCategories.categories.length > 0}
+            <button
+              type="button"
+              onclick={() => { uncategorizedOnly = !uncategorizedOnly; if (uncategorizedOnly) selectedCategoryIds = []; }}
+              class="rounded-full border px-2.5 py-0.5 text-xs transition-colors cursor-pointer {uncategorizedOnly
+                ? 'border-indigo-500 bg-indigo-500/20 text-indigo-100 font-medium'
+                : 'border-neutral-700 bg-neutral-800 text-neutral-400 hover:border-neutral-500 hover:text-neutral-200'}"
+            >
+              {locale.t("model_categories.filter_uncategorized")}
+              <span class="ml-1 tabular-nums text-[10px] opacity-75">{categoryCounts.uncategorized}</span>
+            </button>
+          {/if}
+          <button
+            type="button"
+            onclick={() => modelCategories.openModal()}
+            class="ml-auto rounded-full border border-neutral-700 bg-neutral-800 px-2.5 py-0.5 text-xs text-indigo-300 transition-colors hover:border-indigo-500 hover:text-indigo-200 cursor-pointer"
+          >
+            + {locale.t("model_categories.manage")}
+          </button>
+        </div>
+
+        {#if selectedFileKeys.size > 0 || filteredFiles.length > 0}
+          {#if selectedFileKeys.size > 0}
+            <div class="flex shrink-0 flex-wrap items-center gap-2 border-b border-indigo-500/30 bg-indigo-500/10 px-4 py-2 text-xs">
+              <label class="flex items-center gap-2 cursor-pointer text-neutral-200">
+                <input
+                  type="checkbox"
+                  class="accent-indigo-500"
+                  checked={allVisibleSelected}
+                  onchange={toggleSelectAllVisible}
+                />
+                <span>{locale.t("settings.models.select_all")}</span>
+              </label>
+              <span class="text-indigo-200 font-medium tabular-nums">
+                {locale.t("settings.models.selected_count", { count: String(selectedAssignItems.length) })}
+              </span>
+              <button
+                type="button"
+                onclick={openAssignForSelection}
+                class="ml-auto rounded-lg bg-indigo-600 px-3 py-1 text-xs font-medium text-white transition-colors hover:bg-indigo-500 cursor-pointer"
+              >
+                {locale.t("model_categories.set_categories")}
+              </button>
+              <button
+                type="button"
+                onclick={clearSelection}
+                class="rounded-lg border border-neutral-700 bg-neutral-800 px-2.5 py-1 text-xs text-neutral-300 transition-colors hover:border-neutral-500 hover:text-neutral-100 cursor-pointer"
+              >
+                {locale.t("settings.models.clear_selection")}
+              </button>
+            </div>
+          {/if}
+        {/if}
+      {/if}
 
       {#if loadError}
         <div class="mx-4 mt-3 rounded-xl border border-red-800 bg-red-950 px-3 py-2 text-sm text-red-300">{loadError}</div>
@@ -534,12 +770,42 @@
             {/each}
             {#each node.files as file (file.filename)}
               {@const moveGroups = moveGroupsFor(file)}
+              {@const fileCats = activeModelKind ? modelCategories.categoriesFor(activeModelKind, file.filename) : []}
+              {@const checked = activeModelKind !== null && selectedFileKeys.has(fileSelectionKey(file))}
               <div
                 class="flex items-center gap-2 rounded-lg px-2 py-1.5 hover:bg-neutral-800"
                 style="padding-left: {(depth + 1) * 16 + 28}px"
               >
-                <span class="min-w-0 flex-1 truncate text-sm text-neutral-300" title={file.filename}>{file.filename.split("/").pop()}</span>
+                {#if activeModelKind !== null}
+                  <input
+                    type="checkbox"
+                    class="accent-indigo-500 shrink-0"
+                    checked={checked}
+                    aria-label={file.filename}
+                    onchange={() => toggleFileSelection(file)}
+                  />
+                {/if}
+                <div class="min-w-0 flex-1 flex flex-wrap items-center gap-1.5">
+                  <span class="truncate text-sm text-neutral-300" title={file.filename}>{file.filename.split("/").pop()}</span>
+                  {#each fileCats as cat (cat.id)}
+                    <span
+                      class="inline-flex max-w-28 items-center truncate rounded-full px-1.5 py-px text-[9px] font-medium leading-tight"
+                      style="background-color: {cat.color}; color: {categoryContrastText(cat.color)};"
+                      title={cat.name}
+                    >{cat.name}</span>
+                  {/each}
+                </div>
                 <span class="shrink-0 text-[10px] tabular-nums text-neutral-500">{locale.formatBytes(file.size_bytes)}</span>
+                {#if activeModelKind !== null}
+                  <button
+                    type="button"
+                    onclick={(e) => openAssignForFile(file, e)}
+                    disabled={busy}
+                    class="shrink-0 rounded-lg border border-neutral-700 bg-neutral-800 px-2 py-1 text-[11px] text-neutral-300 transition-colors hover:border-indigo-500 hover:text-indigo-300 disabled:opacity-40 cursor-pointer"
+                  >
+                    {locale.t("model_categories.set_categories")}
+                  </button>
+                {/if}
                 <button
                   type="button"
                   onclick={() => beginMove(file)}
@@ -569,7 +835,7 @@
             <div class="mr-2 h-4 w-4 rounded-full border-2 border-indigo-400 border-t-transparent animate-spin"></div>
             {locale.t("common.loading")}
           </div>
-        {:else if viewMode === "tree" && !search.trim()}
+        {:else if viewMode === "tree" && !parsedSearchQuery.remainingQuery.trim()}
           {#if folderTrees.every((root) => root.children.length === 0 && root.files.length === 0)}
             <div class="flex h-full items-center justify-center text-sm text-neutral-500">
               {locale.t("settings.models.empty")}
@@ -589,9 +855,34 @@
           <div class="space-y-2">
             {#each filteredFiles as file (`${file.directory}:${file.filename}`)}
               {@const moveGroups = moveGroupsFor(file)}
+              {@const fileCats = activeModelKind ? modelCategories.categoriesFor(activeModelKind, file.filename) : []}
+              {@const checked = activeModelKind !== null && selectedFileKeys.has(fileSelectionKey(file))}
               <div class="rounded-xl border border-neutral-700 bg-neutral-900 p-3">
-                <p class="break-all text-sm font-medium text-neutral-100">{file.filename}</p>
-                <p class="text-[10px] text-neutral-400">{availabilityLabel(file)}</p>
+                <div class="flex items-start gap-2">
+                  {#if activeModelKind !== null}
+                    <input
+                      type="checkbox"
+                      class="mt-1 accent-indigo-500 shrink-0"
+                      checked={checked}
+                      aria-label={file.filename}
+                      onchange={() => toggleFileSelection(file)}
+                    />
+                  {/if}
+                  <div class="min-w-0 flex-1">
+                    <p class="break-all text-sm font-medium text-neutral-100">{file.filename}</p>
+                    <p class="text-[10px] text-neutral-400">{availabilityLabel(file)}</p>
+                    {#if fileCats.length > 0}
+                      <div class="mt-1.5 flex flex-wrap gap-1">
+                        {#each fileCats as cat (cat.id)}
+                          <span
+                            class="inline-flex max-w-full items-center truncate rounded-full px-1.5 py-px text-[10px] font-medium"
+                            style="background-color: {cat.color}; color: {categoryContrastText(cat.color)};"
+                          >{cat.name}</span>
+                        {/each}
+                      </div>
+                    {/if}
+                  </div>
+                </div>
                 <p class="mt-1 text-xs text-neutral-500">{file.directory_label}</p>
                 <p class="mt-0.5 break-all text-[10px] text-neutral-600">{file.directory}</p>
                 <div class="mt-2 flex flex-wrap gap-x-3 gap-y-1 text-xs text-neutral-400">
@@ -599,7 +890,17 @@
                   <span class="text-neutral-600">·</span>
                   <span>{formatModified(file.modified_ms)}</span>
                 </div>
-                <div class="mt-3 flex gap-2">
+                <div class="mt-3 flex flex-wrap gap-2">
+                  {#if activeModelKind !== null}
+                    <button
+                      type="button"
+                      onclick={(e) => openAssignForFile(file, e)}
+                      disabled={busy}
+                      class="min-h-10 flex-1 rounded-lg border border-neutral-700 bg-neutral-800 px-3 py-2 text-sm text-neutral-300 transition-colors active:bg-neutral-700 disabled:opacity-40"
+                    >
+                      {locale.t("model_categories.set_categories")}
+                    </button>
+                  {/if}
                   <button
                     type="button"
                     onclick={() => beginMove(file)}
@@ -623,19 +924,67 @@
           </div>
         {:else}
           <div class="overflow-x-auto rounded-xl border border-neutral-700 bg-neutral-900">
-            <div class="min-w-190">
+            <div class={activeModelKind !== null ? 'min-w-220' : 'min-w-190'}>
+            {#if activeModelKind !== null && filteredFiles.length > 0}
+              <div class="grid grid-cols-[24px_minmax(0,1fr)_130px_90px_110px_220px] items-center gap-3 border-b border-neutral-800 bg-neutral-950/40 px-3 py-1.5 text-[11px] text-neutral-400">
+                <input
+                  type="checkbox"
+                  class="accent-indigo-500"
+                  checked={allVisibleSelected}
+                  aria-label={locale.t("settings.models.select_all")}
+                  onchange={toggleSelectAllVisible}
+                />
+                <span>{locale.t("settings.models.select_all")}</span>
+                <span></span>
+                <span></span>
+                <span></span>
+                <span></span>
+              </div>
+            {/if}
             {#each filteredFiles as file (`${file.directory}:${file.filename}`)}
               {@const moveGroups = moveGroupsFor(file)}
-              <div class="grid grid-cols-[minmax(0,1fr)_150px_110px_120px_142px] items-center gap-3 border-b border-neutral-800 px-3 py-2.5 transition-colors last:border-b-0 hover:bg-neutral-800">
+              {@const fileCats = activeModelKind ? modelCategories.categoriesFor(activeModelKind, file.filename) : []}
+              {@const checked = activeModelKind !== null && selectedFileKeys.has(fileSelectionKey(file))}
+              <div class="grid {activeModelKind !== null ? 'grid-cols-[24px_minmax(0,1fr)_130px_90px_110px_220px]' : 'grid-cols-[minmax(0,1fr)_150px_110px_120px_142px]'} items-center gap-3 border-b border-neutral-800 px-3 py-2.5 transition-colors last:border-b-0 hover:bg-neutral-800">
+                {#if activeModelKind !== null}
+                  <input
+                    type="checkbox"
+                    class="accent-indigo-500"
+                    checked={checked}
+                    aria-label={file.filename}
+                    onchange={() => toggleFileSelection(file)}
+                  />
+                {/if}
                 <div class="min-w-0">
                   <p class="truncate text-sm text-neutral-100" title={file.filename}>{file.filename}</p>
                   <p class="text-[10px] text-neutral-400">{availabilityLabel(file)}</p>
                   <p class="truncate text-[10px] text-neutral-500" title={file.directory}>{file.directory_label} · {file.directory}</p>
+                  {#if fileCats.length > 0}
+                    <div class="mt-1 flex flex-wrap gap-1">
+                      {#each fileCats as cat (cat.id)}
+                        <span
+                          class="inline-flex max-w-36 items-center truncate rounded-full px-1.5 py-px text-[9px] font-medium leading-tight"
+                          style="background-color: {cat.color}; color: {categoryContrastText(cat.color)};"
+                          title={cat.name}
+                        >{cat.name}</span>
+                      {/each}
+                    </div>
+                  {/if}
                 </div>
                 <div class="truncate text-xs text-neutral-400" title={file.directory_label}>{file.directory_label}</div>
                 <div class="text-xs tabular-nums text-neutral-400">{locale.formatBytes(file.size_bytes)}</div>
                 <div class="text-xs text-neutral-500">{formatModified(file.modified_ms)}</div>
                 <div class="flex justify-end gap-1.5">
+                  {#if activeModelKind !== null}
+                    <button
+                      type="button"
+                      onclick={(e) => openAssignForFile(file, e)}
+                      disabled={busy}
+                      class="rounded-lg border border-neutral-700 bg-neutral-800 px-2 py-1 text-[11px] text-neutral-300 transition-colors hover:border-indigo-500 hover:text-indigo-300 disabled:opacity-40 cursor-pointer"
+                    >
+                      {locale.t("model_categories.set_categories")}
+                    </button>
+                  {/if}
                   <button
                     type="button"
                     onclick={() => beginMove(file)}
@@ -736,3 +1085,13 @@
     </div>
   </div>
 </div>
+
+{#if assignTarget}
+  <CategoryAssignPopover
+    items={assignTarget.items}
+    x={assignTarget.x}
+    y={assignTarget.y}
+    anchorRect={assignTarget.anchorRect}
+    onclose={() => { assignTarget = null; }}
+  />
+{/if}

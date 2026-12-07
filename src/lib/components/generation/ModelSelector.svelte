@@ -21,6 +21,11 @@
   import InfoTip from "../ui/InfoTip.svelte";
   import EditableValue from "../ui/EditableValue.svelte";
   import LoraTriggerInput from "./LoraTriggerInput.svelte";
+  import { modelCategories } from "../../stores/modelCategories.svelte.js";
+  import {
+    categoryContrastText,
+    filterLoraAutocomplete,
+  } from "../../utils/modelCategorySearch.js";
   import { scrollCapture } from "../../utils/scrollCapture.js";
   import { allModelFamilies, familyIsSdxlLike } from "../../utils/modelFamily.js";
   import { architectures } from "../../stores/architectures.svelte.js";
@@ -1711,9 +1716,15 @@
 
   function filteredLorasForIndex(index: number) {
     const search = loraSearches[index] ?? "";
+    const available = models.imageLorasFor(generation.modelFamily);
     // MiniMax H3 video LoRAs live in the video panel's own stack.
-    return models.imageLorasFor(generation.modelFamily).filter((l) =>
-      l.toLowerCase().includes(search.toLowerCase())
+    return filterLoraAutocomplete(
+      available,
+      search,
+      modelCategories.categories,
+      modelCategories.assignments,
+      [],
+      available.length || 1,
     );
   }
 
@@ -1876,6 +1887,14 @@
         if (computeCapability === null || computeCapability < rec.minComputeCapability) continue;
       }
       if (rec.detectionOnly && !installed && !localOnly && !detectedLocally(rec)) continue;
+      const recCategoryKind = rec.splitModel ? "diffusion" : rec.checkpoint ? "checkpoint" : undefined;
+      const recCategoryFilename = installed
+        ? rec.splitModel
+          ? resolvedFilename(rec.splitModel.diffusionModel)
+          : rec.checkpoint
+            ? resolvedFilename(rec.checkpoint)
+            : undefined
+        : undefined;
       items.push({
         key: `rec:${rec.label}`,
         source: installed ? "local" : "download",
@@ -1889,6 +1908,8 @@
         noticeKey: rec.noticeKey,
         isDiffusion: Boolean(rec.splitModel),
         isCurated: true,
+        categoryKind: recCategoryKind,
+        categoryFilename: recCategoryFilename,
       });
     }
 
@@ -1904,6 +1925,8 @@
         folder,
         value: ckpt,
         installed: true,
+        categoryKind: "checkpoint",
+        categoryFilename: ckpt,
       });
     }
 
@@ -1920,6 +1943,8 @@
         value: dm,
         installed: true,
         isDiffusion: true,
+        categoryKind: "diffusion",
+        categoryFilename: dm,
       });
     }
 
@@ -2876,16 +2901,27 @@
                   type="text"
                   bind:value={loraSearches[i]}
                   placeholder={locale.t('generation.model.search_loras')}
+                  title={locale.t('model_categories.search_hint')}
                   class="w-full bg-neutral-750 border-b border-neutral-700 px-2 py-1.5 text-xs text-neutral-100 placeholder-neutral-500 focus:outline-none"
                 />
                 <div bind:this={activeLoraDropdownListEl} class="overflow-y-auto max-h-36">
-                  {#each filteredLorasForIndex(i) as l}
+                  {#each filteredLorasForIndex(i) as match (match.name)}
                     <button
-                      data-selected={isLoraSelected(i, l) ? "true" : undefined}
-                      class="w-full text-left px-2 py-1 text-xs whitespace-normal break-words leading-snug transition-colors {isLoraSelected(i, l) ? 'bg-indigo-500/15 ring-1 ring-inset ring-indigo-500/40 text-indigo-200' : 'text-neutral-200 hover:bg-neutral-700'}"
-                      onclick={() => selectLora(i, l)}
+                      data-selected={isLoraSelected(i, match.name) ? "true" : undefined}
+                      class="w-full text-left px-2 py-1 text-xs whitespace-normal break-words leading-snug transition-colors {isLoraSelected(i, match.name) ? 'bg-indigo-500/15 ring-1 ring-inset ring-indigo-500/40 text-indigo-200' : 'text-neutral-200 hover:bg-neutral-700'}"
+                      onclick={() => selectLora(i, match.name)}
                     >
-                      {l}
+                      <span class="block break-words">{match.name}</span>
+                      {#if match.categories.length > 0}
+                        <span class="mt-0.5 flex flex-wrap gap-1">
+                          {#each match.categories as cat (cat.id)}
+                            <span
+                              class="inline-flex max-w-full items-center truncate rounded-full px-1.5 py-px text-[9px] font-medium leading-tight"
+                              style="background-color: {cat.color}; color: {categoryContrastText(cat.color)};"
+                            >{cat.name}</span>
+                          {/each}
+                        </span>
+                      {/if}
                     </button>
                   {/each}
                 </div>
