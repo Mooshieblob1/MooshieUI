@@ -130,6 +130,28 @@ fn init_schema(c: &Connection) -> rusqlite::Result<()> {
             INSERT INTO images_fts(rowid, prompt, negative_prompt, checkpoint)
             VALUES (new.id, new.prompt, new.negative_prompt, new.checkpoint);
         END;
+
+        CREATE TABLE IF NOT EXISTS image_embeddings (
+            path        TEXT PRIMARY KEY,
+            model_id    TEXT NOT NULL,
+            dim         INTEGER NOT NULL,
+            vec         BLOB NOT NULL,
+            map_x       REAL,
+            map_y       REAL,
+            cluster_id  INTEGER,
+            indexed_at  INTEGER NOT NULL
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_image_embeddings_model ON image_embeddings(model_id);
+
+        CREATE TABLE IF NOT EXISTS semantic_clusters (
+            scope       TEXT NOT NULL,
+            cluster_id  INTEGER NOT NULL,
+            label       TEXT NOT NULL,
+            color       TEXT NOT NULL,
+            count       INTEGER NOT NULL,
+            PRIMARY KEY (scope, cluster_id)
+        );
         "#,
     )?;
     apply_migrations(c);
@@ -1021,24 +1043,394 @@ pub fn find_visual_duplicates(dir: &Path, max_distance: u32) -> Vec<VisualDuplic
 pub fn rename(old_path: &Path, new_path: &Path) {
     let old_str = old_path.to_string_lossy().to_string();
     let new_str = new_path.to_string_lossy().to_string();
-    let res = with_conn(|c, _| {
-        c.execute(
-            "UPDATE images SET path = ?1 WHERE path = ?2",
-            params![new_str, old_str],
-        )
-    });
+    let res = with_conn(|c, _| rename_in(c, &old_str, &new_str));
     if let Some(Err(e)) = res {
         log::warn!("gallery_index: rename failed for {old_str} -> {new_str}: {e}");
     }
 }
 
+fn rename_in(c: &Connection, old_str: &str, new_str: &str) -> rusqlite::Result<()> {
+    c.execute(
+        "UPDATE images SET path = ?1 WHERE path = ?2",
+        params![new_str, old_str],
+    )?;
+    c.execute(
+        "UPDATE image_embeddings SET path = ?1 WHERE path = ?2",
+        params![new_str, old_str],
+    )?;
+    Ok(())
+}
+
 /// Remove a gallery image from the index. Best-effort: errors are logged.
 pub fn remove(path: &Path) {
     let path_str = path.to_string_lossy().to_string();
-    let res = with_conn(|c, _| c.execute("DELETE FROM images WHERE path = ?1", params![path_str]));
+    let res = with_conn(|c, _| remove_in(c, &path_str));
     if let Some(Err(e)) = res {
         log::warn!("gallery_index: remove failed for {}: {e}", path_str);
     }
+}
+
+fn remove_in(c: &Connection, path_str: &str) -> rusqlite::Result<()> {
+    c.execute("DELETE FROM images WHERE path = ?1", params![path_str])?;
+    c.execute(
+        "DELETE FROM image_embeddings WHERE path = ?1",
+        params![path_str],
+    )?;
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Semantic embeddings & 2D cluster map storage
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone)]
+pub(crate) struct StoredSemanticEmbedding {
+    pub path: PathBuf,
+    pub filename: String,
+    pub vec: Vec<f32>,
+    pub map_x: Option<f32>,
+    pub map_y: Option<f32>,
+    pub cluster_id: Option<i32>,
+    pub prompt: Option<String>,
+    pub checkpoint: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct StoredSemanticCluster {
+    pub id: i32,
+    pub label: String,
+    pub color: String,
+    pub count: usize,
+}
+
+pub(crate) fn encode_embedding_blob(vec: &[f32]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(vec.len() * 4);
+    for &v in vec {
+        out.extend_from_slice(&v.to_le_bytes());
+    }
+    out
+}
+
+pub(crate) fn decode_embedding_blob(blob: &[u8]) -> Vec<f32> {
+    blob.chunks_exact(4)
+        .map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]]))
+        .collect()
+}
+
+pub(crate) fn embedding_scope(root: &Path, dir: &Path) -> String {
+    if let Ok(rel) = dir.strip_prefix(root) {
+        let (key, _) = gallery_relative_key(Path::new(""), rel);
+        return key;
+    }
+    dir.to_string_lossy().into_owned()
+}
+
+pub fn upsert_embedding(path: &Path, model_id: &str, vec: &[f32]) {
+    with_conn(|c, _| upsert_embedding_in(c, path, model_id, vec));
+}
+
+pub(crate) fn upsert_embedding_in(c: &Connection, path: &Path, model_id: &str, vec: &[f32]) {
+    let path_str = path.to_string_lossy().to_string();
+    let blob = encode_embedding_blob(vec);
+    let res = c.execute(
+        r#"
+        INSERT INTO image_embeddings (path, model_id, dim, vec, map_x, map_y, cluster_id, indexed_at)
+        VALUES (?1, ?2, ?3, ?4, NULL, NULL, NULL, ?5)
+        ON CONFLICT(path) DO UPDATE SET
+            model_id   = excluded.model_id,
+            dim        = excluded.dim,
+            vec        = excluded.vec,
+            map_x      = NULL,
+            map_y      = NULL,
+            cluster_id = NULL,
+            indexed_at = excluded.indexed_at
+        "#,
+        params![path_str, model_id, vec.len() as i64, blob, now_ms()],
+    );
+    if let Err(e) = res {
+        log::warn!(
+            "gallery_index: embedding upsert failed for {}: {e}",
+            path_str
+        );
+    }
+}
+
+/// Backfill an `images` row when indexing a legacy file that has no index row yet.
+pub(crate) fn ensure_image_row_if_missing(
+    path: &Path,
+    file_size: u64,
+    format: ImageFormat,
+    metadata: Option<&HashMap<String, String>>,
+) {
+    with_conn(|c, _| {
+        let path_str = path.to_string_lossy().to_string();
+        let exists = c
+            .query_row("SELECT 1 FROM images WHERE path = ?1", [&path_str], |_| {
+                Ok(())
+            })
+            .is_ok();
+        if !exists {
+            upsert_in(c, path, file_size, format, metadata);
+        }
+    });
+}
+
+fn dir_indexed_paths_in(c: &Connection, dir: &Path, model_id: &str) -> Vec<PathBuf> {
+    let Ok(mut stmt) = c.prepare("SELECT path FROM image_embeddings WHERE model_id = ?1") else {
+        return Vec::new();
+    };
+    let Ok(rows) = stmt.query_map([model_id], |r| r.get::<_, String>(0)) else {
+        return Vec::new();
+    };
+    rows.flatten()
+        .map(PathBuf::from)
+        .filter(|p| p.parent() == Some(dir))
+        .collect()
+}
+
+pub(crate) fn prune_missing_embeddings_in(c: &Connection, dir: &Path) -> usize {
+    let Ok(mut stmt) = c.prepare("SELECT path FROM image_embeddings") else {
+        return 0;
+    };
+    let Ok(rows) = stmt.query_map([], |r| r.get::<_, String>(0)) else {
+        return 0;
+    };
+    let missing: Vec<String> = rows
+        .flatten()
+        .filter(|path_str| {
+            let p = Path::new(path_str);
+            p.parent() == Some(dir) && !p.is_file()
+        })
+        .collect();
+    if missing.is_empty() {
+        return 0;
+    }
+    let mut removed = 0usize;
+    if let Ok(tx) = c.unchecked_transaction() {
+        for path_str in &missing {
+            if c.execute("DELETE FROM image_embeddings WHERE path = ?1", [path_str])
+                .is_ok()
+            {
+                removed += 1;
+            }
+        }
+        let _ = tx.commit();
+    }
+    removed
+}
+
+pub(crate) fn semantic_counts(dir: &Path, model_id: &str) -> (usize, usize) {
+    if !dir.exists() {
+        return (0, 0);
+    }
+    let disk_files = list_still_gallery_files(dir);
+    let total = disk_files.len();
+    if total == 0 {
+        return (0, 0);
+    }
+    let indexed = with_conn(|c, _| semantic_counts_in(c, dir, &disk_files, model_id)).unwrap_or(0);
+    (indexed, total)
+}
+
+fn semantic_counts_in(
+    c: &Connection,
+    dir: &Path,
+    disk_files: &[DiskGalleryFile],
+    model_id: &str,
+) -> usize {
+    let indexed_set: std::collections::HashSet<PathBuf> =
+        dir_indexed_paths_in(c, dir, model_id).into_iter().collect();
+    disk_files
+        .iter()
+        .filter(|f| indexed_set.contains(&f.path))
+        .count()
+}
+
+pub(crate) fn unindexed_still_files(dir: &Path, model_id: &str) -> Vec<PathBuf> {
+    if !dir.exists() {
+        return Vec::new();
+    }
+    let disk_files = list_still_gallery_files(dir);
+    with_conn(|c, _| {
+        prune_missing_embeddings_in(c, dir);
+        unindexed_still_files_in(c, dir, &disk_files, model_id)
+    })
+    .unwrap_or_else(|| disk_files.into_iter().map(|f| f.path).collect())
+}
+
+fn unindexed_still_files_in(
+    c: &Connection,
+    dir: &Path,
+    disk_files: &[DiskGalleryFile],
+    model_id: &str,
+) -> Vec<PathBuf> {
+    let indexed_set: std::collections::HashSet<PathBuf> =
+        dir_indexed_paths_in(c, dir, model_id).into_iter().collect();
+    disk_files
+        .iter()
+        .filter(|f| !indexed_set.contains(&f.path))
+        .map(|f| f.path.clone())
+        .collect()
+}
+
+pub(crate) fn embedding_for_path(path: &Path, model_id: &str) -> Option<Vec<f32>> {
+    with_conn(|c, _| embedding_for_path_in(c, path, model_id)).flatten()
+}
+
+pub(crate) fn embedding_for_path_in(
+    c: &Connection,
+    path: &Path,
+    model_id: &str,
+) -> Option<Vec<f32>> {
+    let path_str = path.to_string_lossy();
+    let (dim, blob): (i64, Vec<u8>) = c
+        .query_row(
+            "SELECT dim, vec FROM image_embeddings WHERE path = ?1 AND model_id = ?2",
+            params![path_str.as_ref(), model_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .ok()?;
+    let vec = decode_embedding_blob(&blob);
+    (dim > 0 && vec.len() == dim as usize).then_some(vec)
+}
+
+pub(crate) fn load_dir_embeddings(dir: &Path, model_id: &str) -> Vec<StoredSemanticEmbedding> {
+    with_conn(|c, _| {
+        prune_missing_embeddings_in(c, dir);
+        load_dir_embeddings_in(c, dir, model_id)
+    })
+    .unwrap_or_default()
+}
+
+pub(crate) fn load_dir_embeddings_in(
+    c: &Connection,
+    dir: &Path,
+    model_id: &str,
+) -> Vec<StoredSemanticEmbedding> {
+    let mut stmt = match c.prepare(
+        r#"
+        SELECT e.path, e.dim, e.vec, e.map_x, e.map_y, e.cluster_id, i.prompt, i.checkpoint
+        FROM image_embeddings e
+        LEFT JOIN images i ON i.path = e.path
+        WHERE e.model_id = ?1
+        "#,
+    ) {
+        Ok(s) => s,
+        Err(e) => {
+            log::warn!("gallery_index: load embeddings prepare failed: {e}");
+            return Vec::new();
+        }
+    };
+    let rows = match stmt.query_map([model_id], |r| {
+        Ok((
+            r.get::<_, String>(0)?,
+            r.get::<_, i64>(1)?,
+            r.get::<_, Vec<u8>>(2)?,
+            r.get::<_, Option<f64>>(3)?,
+            r.get::<_, Option<f64>>(4)?,
+            r.get::<_, Option<i32>>(5)?,
+            r.get::<_, Option<String>>(6)?,
+            r.get::<_, Option<String>>(7)?,
+        ))
+    }) {
+        Ok(r) => r,
+        Err(e) => {
+            log::warn!("gallery_index: load embeddings query failed: {e}");
+            return Vec::new();
+        }
+    };
+    let mut out = Vec::new();
+    for (path_str, dim, blob, map_x, map_y, cluster_id, prompt, checkpoint) in rows.flatten() {
+        let path = PathBuf::from(&path_str);
+        if path.parent() != Some(dir) {
+            continue;
+        }
+        let Some(filename) = path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .filter(|n| !n.is_empty())
+        else {
+            continue;
+        };
+        let vec = decode_embedding_blob(&blob);
+        if dim <= 0 || vec.len() != dim as usize {
+            continue;
+        }
+        out.push(StoredSemanticEmbedding {
+            path,
+            filename,
+            vec,
+            map_x: map_x.map(|v| v as f32),
+            map_y: map_y.map(|v| v as f32),
+            cluster_id,
+            prompt,
+            checkpoint,
+        });
+    }
+    out
+}
+
+pub(crate) fn save_map_projection(
+    dir: &Path,
+    assignments: &[(PathBuf, f32, f32, i32)],
+    clusters: &[StoredSemanticCluster],
+) {
+    with_conn(|c, root| {
+        let scope = embedding_scope(root, dir);
+        save_map_projection_in(c, &scope, assignments, clusters);
+    });
+}
+
+pub(crate) fn save_map_projection_in(
+    c: &Connection,
+    scope: &str,
+    assignments: &[(PathBuf, f32, f32, i32)],
+    clusters: &[StoredSemanticCluster],
+) {
+    let Ok(tx) = c.unchecked_transaction() else {
+        return;
+    };
+    for (path, x, y, cid) in assignments {
+        let _ = c.execute(
+            "UPDATE image_embeddings SET map_x = ?1, map_y = ?2, cluster_id = ?3 WHERE path = ?4",
+            params![*x as f64, *y as f64, *cid, path.to_string_lossy()],
+        );
+    }
+    let _ = c.execute("DELETE FROM semantic_clusters WHERE scope = ?1", [scope]);
+    for cl in clusters {
+        let _ = c.execute(
+            "INSERT INTO semantic_clusters (scope, cluster_id, label, color, count) VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![scope, cl.id, cl.label, cl.color, cl.count as i64],
+        );
+    }
+    let _ = tx.commit();
+}
+
+pub(crate) fn load_semantic_clusters(dir: &Path) -> Vec<StoredSemanticCluster> {
+    with_conn(|c, root| {
+        let scope = embedding_scope(root, dir);
+        load_semantic_clusters_in(c, &scope)
+    })
+    .unwrap_or_default()
+}
+
+pub(crate) fn load_semantic_clusters_in(c: &Connection, scope: &str) -> Vec<StoredSemanticCluster> {
+    let Ok(mut stmt) = c.prepare(
+        "SELECT cluster_id, label, color, count FROM semantic_clusters WHERE scope = ?1 ORDER BY cluster_id ASC",
+    ) else {
+        return Vec::new();
+    };
+    let Ok(rows) = stmt.query_map([scope], |r| {
+        Ok(StoredSemanticCluster {
+            id: r.get(0)?,
+            label: r.get(1)?,
+            color: r.get(2)?,
+            count: r.get::<_, i64>(3)?.max(0) as usize,
+        })
+    }) else {
+        return Vec::new();
+    };
+    rows.flatten().collect()
 }
 
 #[cfg(test)]
@@ -1296,6 +1688,91 @@ mod tests {
         // Backfilled rows are now persisted in SQLite for future instant lookups.
         let (persisted, _) = dir_fingerprints_snapshot(&c, &dir);
         assert_eq!(persisted.len(), 3);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn image_embeddings_roundtrip_rename_remove_and_dir_scoping() {
+        let dir = scratch_dir("embeddings");
+        let alice = dir.join("users").join("alice");
+        std::fs::create_dir_all(&alice).unwrap();
+        let c = open_index(&dir).unwrap();
+
+        let img_a = dir.join("a.png");
+        let img_b = dir.join("b.png");
+        let img_alice = alice.join("c.png");
+        std::fs::write(&img_a, b"a").unwrap();
+        std::fs::write(&img_b, b"b").unwrap();
+        std::fs::write(&img_alice, b"c").unwrap();
+
+        upsert_in(
+            &c,
+            &img_a,
+            10,
+            ImageFormat::Png,
+            Some(&flat_metadata("cyberpunk neon city")),
+        );
+        let vec_a: Vec<f32> = (0..512).map(|i| (i as f32) * 0.001).collect();
+        let vec_alice: Vec<f32> = vec![0.5; 512];
+        upsert_embedding_in(&c, &img_a, "clip-vit-b32", &vec_a);
+        upsert_embedding_in(&c, &img_alice, "clip-vit-b32", &vec_alice);
+
+        assert_eq!(
+            embedding_for_path_in(&c, &img_a, "clip-vit-b32"),
+            Some(vec_a.clone())
+        );
+        assert!(embedding_for_path_in(&c, &img_a, "other-model").is_none());
+
+        let disk = list_still_gallery_files(&dir);
+        assert_eq!(semantic_counts_in(&c, &dir, &disk, "clip-vit-b32"), 1);
+        let unindexed = unindexed_still_files_in(&c, &dir, &disk, "clip-vit-b32");
+        assert_eq!(unindexed, vec![img_b.clone()]);
+
+        let loaded = load_dir_embeddings_in(&c, &dir, "clip-vit-b32");
+        assert_eq!(loaded.len(), 1);
+        assert_eq!(loaded[0].filename, "a.png");
+        assert_eq!(loaded[0].prompt.as_deref(), Some("cyberpunk neon city"));
+        assert_eq!(loaded[0].vec, vec_a);
+
+        let clusters = vec![StoredSemanticCluster {
+            id: 0,
+            label: "Cyberpunk · Neon".to_string(),
+            color: "#6366f1".to_string(),
+            count: 1,
+        }];
+        let scope = embedding_scope(&dir, &dir);
+        save_map_projection_in(&c, &scope, &[(img_a.clone(), 0.25, -0.5, 0)], &clusters);
+        let loaded_after = load_dir_embeddings_in(&c, &dir, "clip-vit-b32");
+        assert_eq!(loaded_after[0].map_x, Some(0.25));
+        assert_eq!(loaded_after[0].map_y, Some(-0.5));
+        assert_eq!(loaded_after[0].cluster_id, Some(0));
+        assert_eq!(load_semantic_clusters_in(&c, &scope), clusters);
+
+        // Rename updates both images and image_embeddings.
+        let img_a_renamed = dir.join("a_renamed.png");
+        std::fs::rename(&img_a, &img_a_renamed).unwrap();
+        rename_in(
+            &c,
+            &img_a.to_string_lossy(),
+            &img_a_renamed.to_string_lossy(),
+        )
+        .unwrap();
+        assert!(embedding_for_path_in(&c, &img_a, "clip-vit-b32").is_none());
+        assert_eq!(
+            embedding_for_path_in(&c, &img_a_renamed, "clip-vit-b32"),
+            Some(vec_a)
+        );
+
+        // Remove drops from both tables, leaving alice untouched.
+        remove_in(&c, &img_a_renamed.to_string_lossy()).unwrap();
+        assert!(load_dir_embeddings_in(&c, &dir, "clip-vit-b32").is_empty());
+        assert_eq!(load_dir_embeddings_in(&c, &alice, "clip-vit-b32").len(), 1);
+
+        // Pruning drops rows whose files vanished from disk.
+        std::fs::remove_file(&img_alice).unwrap();
+        assert_eq!(prune_missing_embeddings_in(&c, &alice), 1);
+        assert!(load_dir_embeddings_in(&c, &alice, "clip-vit-b32").is_empty());
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

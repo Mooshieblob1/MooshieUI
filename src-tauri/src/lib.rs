@@ -49,6 +49,8 @@ pub mod package_manager;
 #[cfg(any(feature = "desktop", feature = "server"))]
 pub mod prompt_assistant;
 pub mod related_tags;
+#[cfg(any(feature = "desktop", feature = "server"))]
+pub mod semantic_search;
 #[cfg(feature = "desktop")]
 pub mod setup;
 pub mod state;
@@ -910,6 +912,13 @@ pub fn run() {
             commands::interrogator::tagger_export_batch_zip,
             commands::interrogator::tagger_booru_artist_info,
             commands::interrogator::tagger_booru_artist_preview,
+            commands::semantic::semantic_status,
+            commands::semantic::semantic_download_model,
+            commands::semantic::semantic_start_index,
+            commands::semantic::semantic_cancel_index,
+            commands::semantic::semantic_search_text,
+            commands::semantic::semantic_search_image,
+            commands::semantic::semantic_image_map,
             commands::prompt_assistant::detect_llm_hardware,
             commands::prompt_assistant::list_llm_catalog,
             commands::prompt_assistant::llm_status,

@@ -889,6 +889,8 @@ pub struct AppState {
     #[cfg(any(feature = "desktop", feature = "server"))]
     pub interrogator: Arc<RwLock<InterrogatorState>>,
     #[cfg(any(feature = "desktop", feature = "server"))]
+    pub semantic: Arc<crate::semantic_search::SemanticService>,
+    #[cfg(any(feature = "desktop", feature = "server"))]
     pub python_tagger: Arc<std::sync::Mutex<crate::interrogator_py::PythonTaggerWorker>>,
     #[cfg(any(feature = "desktop", feature = "server"))]
     pub prompt_assistant: Arc<PromptAssistant>,
@@ -1026,6 +1028,8 @@ impl AppState {
             http_client_no_redirect,
             #[cfg(any(feature = "desktop", feature = "server"))]
             interrogator: Arc::new(RwLock::new(InterrogatorState::new())),
+            #[cfg(any(feature = "desktop", feature = "server"))]
+            semantic: Arc::new(crate::semantic_search::SemanticService::default()),
             #[cfg(any(feature = "desktop", feature = "server"))]
             python_tagger: Arc::new(std::sync::Mutex::new(
                 crate::interrogator_py::PythonTaggerWorker::default(),

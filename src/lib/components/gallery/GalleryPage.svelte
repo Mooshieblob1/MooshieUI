@@ -49,6 +49,9 @@
   } from "../../utils/transparentBackdrop.js";
   import type { GalleryViewMode } from "../../stores/gallery.svelte.js";
   import { imageEditor } from "../../stores/imageEditor.svelte.js";
+  import { semantic } from "../../stores/semantic.svelte.js";
+  import { formatSemanticScore } from "../../utils/semanticGallery.js";
+  import ImageMapModal from "./ImageMapModal.svelte";
   import type { OutputImage } from "../../types/index.js";
 
   interface Props {
@@ -69,6 +72,9 @@
   let searchTimer: ReturnType<typeof setTimeout> | null = null;
   let showSearchHelp = $state(false);
   let dirPickerImage = $state<OutputImage | null>(null);
+  let similarFileInput = $state<HTMLInputElement | null>(null);
+  let similarDropActive = $state(false);
+  let tileContextMenu = $state<{ image: OutputImage; x: number; y: number } | null>(null);
   const alphaThumbs = new SvelteSet<string>();
 
   function thumbKey(image: OutputImage): string {
@@ -195,6 +201,24 @@
   function onSearchInput(value: string) {
     searchInput = value;
     if (searchTimer) clearTimeout(searchTimer);
+    if (semantic.searchMode === "semantic") {
+      if (!value.trim()) {
+        if (semantic.activeQueryKind === "text") {
+          semantic.clearResults();
+        }
+        searchTimer = null;
+        return;
+      }
+      searchTimer = setTimeout(() => {
+        searchTimer = null;
+        if (semantic.status?.model_installed) {
+          void semantic.searchText(value);
+        } else {
+          void semantic.refreshStatus();
+        }
+      }, 220);
+      return;
+    }
     searchTimer = setTimeout(() => {
       gallery.searchQuery = value;
       searchTimer = null;
@@ -206,6 +230,51 @@
     searchTimer = null;
     searchInput = "";
     gallery.searchQuery = "";
+    semantic.clearResults();
+  }
+
+  function switchSearchMode(mode: "text" | "semantic") {
+    if (searchTimer) clearTimeout(searchTimer);
+    searchTimer = null;
+    if (mode === semantic.searchMode) return;
+    semantic.setSearchMode(mode);
+    if (mode === "semantic") {
+      gallery.searchQuery = "";
+      if (searchInput.trim() && semantic.status?.model_installed) {
+        void semantic.searchText(searchInput);
+      }
+    } else {
+      gallery.searchQuery = searchInput;
+    }
+  }
+
+  async function findSimilarToImage(image: OutputImage) {
+    tileContextMenu = null;
+    if (isVideoImage(image) || !image.gallery_filename) return;
+    await semantic.searchSimilarGalleryImage(image);
+  }
+
+  async function handleSimilarFiles(files: FileList | File[] | null | undefined) {
+    if (!files || files.length === 0) return;
+    const file = Array.from(files).find(
+      (f) => f.type.startsWith("image/") || /\.(png|jpe?g|webp|jxl|bmp|gif)$/i.test(f.name),
+    );
+    if (!file) return;
+    await semantic.searchSimilarUploadedFile(file);
+  }
+
+  function openTileContextMenu(e: MouseEvent, image: OutputImage) {
+    e.preventDefault();
+    e.stopPropagation();
+    const menuW = 200;
+    const menuH = 260;
+    const x = Math.min(e.clientX, Math.max(8, window.innerWidth - menuW - 8));
+    const y = Math.min(e.clientY, Math.max(8, window.innerHeight - menuH - 8));
+    tileContextMenu = { image, x, y };
+  }
+
+  function formatMb(bytes: number): string {
+    return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
   }
 
   /** Short label for a linked folder: its last path segment. */
@@ -381,7 +450,8 @@
   }
 
   const filtersActive = $derived(
-    gallery.searchQuery.trim() !== "" ||
+    semantic.resultsActive ||
+      gallery.searchQuery.trim() !== "" ||
       gallery.boardFilter !== "all" ||
       gallery.sourceFilter !== "all" ||
       gallery.favouritesOnly ||
@@ -963,7 +1033,22 @@
 
   /** Ctrl/Cmd+A selects everything shown, Escape clears, Delete deletes the selection. */
   function onGalleryKeydown(e: KeyboardEvent) {
-    if (e.defaultPrevented || gallery.lightboxOpen || gallery.compareOpen || dirPickerImage || exportProgress) return;
+    if (tileContextMenu && e.key === "Escape") {
+      e.preventDefault();
+      e.stopPropagation();
+      tileContextMenu = null;
+      return;
+    }
+    if (
+      e.defaultPrevented ||
+      gallery.lightboxOpen ||
+      gallery.compareOpen ||
+      dirPickerImage ||
+      exportProgress ||
+      semantic.imageMapOpen ||
+      tileContextMenu
+    )
+      return;
     if (document.querySelector("[data-modal-open]")) return;
     if (isTypingTarget(e.target)) return;
     if (shortcuts.matches("gallery.select_all", e)) {
@@ -1010,6 +1095,8 @@
     void gallery.characterMatchThreshold;
     void gallery.duplicatesOnly;
     void gallery.visualDuplicatesOnly;
+    void semantic.resultsActive;
+    void semantic.matches;
     galleryRenderLimit = 48;
   });
 
@@ -1077,18 +1164,57 @@
 
       <div class="rounded-xl border border-neutral-800 bg-neutral-900/60 p-3 space-y-3">
         <div>
-          <div class="flex items-center gap-2">
-            <div class="relative flex-1">
+          <div class="flex flex-wrap items-center gap-2">
+            <div
+              class="inline-flex shrink-0 rounded-lg border border-neutral-700 bg-neutral-800/80 p-0.5"
+              role="group"
+              aria-label={locale.t("gallery.semantic.mode_label")}
+            >
+              <button
+                type="button"
+                onclick={() => switchSearchMode("text")}
+                aria-pressed={semantic.searchMode === "text"}
+                class="h-8 px-2.5 rounded-md text-xs font-medium transition-colors {semantic.searchMode === 'text' ? 'bg-indigo-600 text-white shadow-xs' : 'text-neutral-400 hover:text-neutral-200'}"
+              >
+                {locale.t("gallery.semantic.mode_text")}
+              </button>
+              <button
+                type="button"
+                onclick={() => switchSearchMode("semantic")}
+                aria-pressed={semantic.searchMode === "semantic"}
+                class="h-8 px-2.5 rounded-md text-xs font-medium transition-colors {semantic.searchMode === 'semantic' ? 'bg-indigo-600 text-white shadow-xs' : 'text-neutral-400 hover:text-neutral-200'}"
+              >
+                {locale.t("gallery.semantic.mode_semantic")}
+              </button>
+            </div>
+            <div class="relative flex-1 min-w-44">
               <input
                 type="text"
                 value={searchInput}
                 oninput={(e) => onSearchInput((e.target as HTMLInputElement).value)}
-                onkeydown={(e) => { if (e.key === "Escape" && searchInput) { e.stopPropagation(); clearSearch(); } }}
-                placeholder={locale.t("gallery.search.placeholder")}
+                onfocus={() => { if (semantic.searchMode === "semantic" && !semantic.status) void semantic.refreshStatus(); }}
+                onkeydown={(e) => {
+                  if (e.key === "Escape" && (searchInput || semantic.resultsActive)) {
+                    e.stopPropagation();
+                    clearSearch();
+                  } else if (e.key === "Enter" && semantic.searchMode === "semantic") {
+                    e.preventDefault();
+                    if (searchTimer) {
+                      clearTimeout(searchTimer);
+                      searchTimer = null;
+                    }
+                    if (semantic.status?.model_installed) {
+                      void semantic.searchText(searchInput);
+                    } else {
+                      void semantic.refreshStatus();
+                    }
+                  }
+                }}
+                placeholder={semantic.searchMode === "semantic" ? locale.t("gallery.semantic.search_placeholder") : locale.t("gallery.search.placeholder")}
                 aria-label={locale.t("gallery.search.label")}
                 class="w-full bg-neutral-800 border border-neutral-700 rounded-lg pl-3 pr-9 py-2 text-sm text-neutral-100 placeholder-neutral-500 focus:outline-none focus:border-indigo-500"
               />
-              {#if searchInput}
+              {#if searchInput || semantic.resultsActive}
                 <button
                   class="absolute right-1 top-1/2 -translate-y-1/2 w-7 h-7 flex items-center justify-center rounded text-neutral-400 hover:text-neutral-100"
                   onclick={clearSearch}
@@ -1097,13 +1223,54 @@
                 >&times;</button>
               {/if}
             </div>
+            {#if semantic.searchMode === "text"}
+              <button
+                class="w-9 h-9 shrink-0 flex items-center justify-center rounded-lg border text-sm transition-colors {showSearchHelp ? 'border-indigo-500 text-indigo-300' : 'border-neutral-700 text-neutral-400 hover:border-neutral-500'}"
+                onclick={() => (showSearchHelp = !showSearchHelp)}
+                aria-expanded={showSearchHelp}
+                title={locale.t("gallery.search.help_title")}
+                aria-label={locale.t("gallery.search.help_title")}
+              >?</button>
+            {/if}
+            <input
+              bind:this={similarFileInput}
+              type="file"
+              accept="image/*"
+              class="hidden"
+              onchange={(e) => {
+                const input = e.currentTarget as HTMLInputElement;
+                void handleSimilarFiles(input.files);
+                input.value = "";
+              }}
+            />
             <button
-              class="w-9 h-9 shrink-0 flex items-center justify-center rounded-lg border text-sm transition-colors {showSearchHelp ? 'border-indigo-500 text-indigo-300' : 'border-neutral-700 text-neutral-400 hover:border-neutral-500'}"
-              onclick={() => (showSearchHelp = !showSearchHelp)}
-              aria-expanded={showSearchHelp}
-              title={locale.t("gallery.search.help_title")}
-              aria-label={locale.t("gallery.search.help_title")}
-            >?</button>
+              type="button"
+              onclick={() => similarFileInput?.click()}
+              ondragover={(e) => {
+                e.preventDefault();
+                similarDropActive = true;
+              }}
+              ondragleave={() => (similarDropActive = false)}
+              ondrop={(e) => {
+                e.preventDefault();
+                similarDropActive = false;
+                void handleSimilarFiles(e.dataTransfer?.files);
+              }}
+              title={locale.t("gallery.semantic.similar_upload_tip")}
+              class="h-9 shrink-0 flex items-center gap-1.5 px-3 rounded-lg border text-xs transition-colors {similarDropActive ? 'border-indigo-400 bg-indigo-500/20 text-indigo-200' : 'border-neutral-700 text-neutral-300 hover:border-neutral-500 hover:text-white'}"
+            >
+              <svg xmlns="http://www.w3.org/2000/svg" class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></svg>
+              <span>{locale.t("gallery.semantic.similar_to_image")}</span>
+            </button>
+            <button
+              type="button"
+              onclick={() => void semantic.openImageMap()}
+              title={locale.t("gallery.map.open_tip")}
+              class="h-9 shrink-0 flex items-center gap-1.5 px-3 rounded-lg border text-xs transition-colors {semantic.imageMapOpen ? 'border-indigo-500 text-indigo-300' : 'border-neutral-700 text-neutral-300 hover:border-neutral-500 hover:text-white'}"
+            >
+              <svg xmlns="http://www.w3.org/2000/svg" class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="7" cy="8" r="2"/><circle cx="17" cy="7" r="2"/><circle cx="12" cy="17" r="2"/><circle cx="18" cy="15" r="1.5"/><circle cx="6" cy="15" r="1.5"/></svg>
+              <span>{locale.t("gallery.map.button")}</span>
+            </button>
             <button
               class="relative h-9 shrink-0 flex items-center gap-1.5 px-3 rounded-lg border text-xs transition-colors {gallery.filtersCollapsed ? 'border-neutral-700 text-neutral-400 hover:border-neutral-500' : 'border-indigo-500 text-indigo-300'}"
               onclick={() => (gallery.filtersCollapsed = !gallery.filtersCollapsed)}
@@ -1116,7 +1283,7 @@
               {/if}
             </button>
           </div>
-          {#if showSearchHelp}
+          {#if semantic.searchMode === "text" && showSearchHelp}
             <ul class="mt-2 space-y-0.5 text-[11px] text-neutral-400 leading-relaxed">
               <li>{locale.t("gallery.search.help_words")}</li>
               <li>{locale.t("gallery.search.help_phrase")}</li>
@@ -1125,6 +1292,121 @@
               <li>{locale.t("gallery.search.help_numbers")}</li>
               <li>{locale.t("gallery.search.help_tags")}</li>
             </ul>
+          {/if}
+          {#if semantic.searchMode === "semantic" || semantic.resultsActive || semantic.downloading || semantic.status?.indexing || semantic.error}
+            <div class="mt-2 flex flex-wrap items-center gap-2 rounded-lg border border-neutral-800 bg-neutral-950/60 px-3 py-2 text-xs">
+              {#if semantic.statusLoading && !semantic.status}
+                <span class="text-neutral-400">{locale.t("common.loading")}</span>
+              {:else if semantic.status && !semantic.status.model_installed}
+                {#if semantic.downloading && semantic.downloadProgress}
+                  <div class="flex-1 min-w-48 space-y-1">
+                    <div class="flex items-center justify-between text-[11px] text-neutral-300">
+                      <span>
+                        {locale.t("gallery.semantic.downloading_progress", {
+                          percent: Math.round(semantic.downloadProgress.percent),
+                          downloaded: formatMb(semantic.downloadProgress.downloaded),
+                          total: formatMb(semantic.downloadProgress.total),
+                        })}
+                      </span>
+                    </div>
+                    <div class="w-full h-1.5 rounded-full bg-neutral-800 overflow-hidden">
+                      <div
+                        class="h-full bg-indigo-500 transition-all"
+                        style="width: {Math.min(100, semantic.downloadProgress.percent).toFixed(1)}%;"
+                      ></div>
+                    </div>
+                  </div>
+                {:else}
+                  <span class="text-neutral-400">{locale.t("gallery.semantic.setup_description")}</span>
+                  <button
+                    type="button"
+                    onclick={() => void semantic.downloadModel()}
+                    class="px-2.5 py-1 rounded-md font-medium bg-indigo-600 hover:bg-indigo-500 text-white transition-colors"
+                  >
+                    {locale.t("gallery.semantic.download_model")}
+                  </button>
+                {/if}
+              {:else if semantic.status}
+                {#if semantic.status.indexing}
+                  {@const doneCount = semantic.indexProgress?.done ?? semantic.status.indexed_count}
+                  {@const totalCount = semantic.indexProgress?.total ?? semantic.status.total_count}
+                  <div class="flex-1 min-w-44 space-y-1">
+                    <div class="flex items-center justify-between gap-2 text-[11px] text-indigo-300">
+                      <span>
+                        {locale.t("gallery.semantic.indexing_progress", {
+                          done: doneCount,
+                          total: totalCount,
+                        })}
+                      </span>
+                      <button
+                        type="button"
+                        onclick={() => void semantic.cancelIndex()}
+                        class="text-neutral-400 hover:text-white underline"
+                      >
+                        {locale.t("common.cancel")}
+                      </button>
+                    </div>
+                    <div class="w-full h-1.5 rounded-full bg-neutral-800 overflow-hidden">
+                      <div
+                        class="h-full bg-indigo-500 transition-all"
+                        style="width: {((doneCount / Math.max(1, totalCount)) * 100).toFixed(1)}%;"
+                      ></div>
+                    </div>
+                  </div>
+                {:else if semantic.status.indexed_count < semantic.status.total_count}
+                  <span class="text-neutral-400">
+                    {locale.t("gallery.semantic.indexed_fraction", {
+                      indexed: semantic.status.indexed_count,
+                      total: semantic.status.total_count,
+                    })}
+                  </span>
+                  <button
+                    type="button"
+                    onclick={() => void semantic.startIndex()}
+                    class="px-2.5 py-1 rounded-md font-medium bg-indigo-600 hover:bg-indigo-500 text-white transition-colors"
+                  >
+                    {locale.t("gallery.semantic.index_images", {
+                      count: semantic.status.total_count - semantic.status.indexed_count,
+                    })}
+                  </button>
+                {:else}
+                  <span class="text-emerald-400/90">
+                    {locale.t("gallery.semantic.index_ready", {
+                      count: semantic.status.indexed_count,
+                    })}
+                  </span>
+                {/if}
+              {/if}
+
+              {#if semantic.searching}
+                <span class="text-indigo-300">{locale.t("gallery.semantic.searching")}</span>
+              {:else if semantic.resultsActive}
+                <div class="ml-auto inline-flex items-center gap-2 px-2 py-0.5 rounded-full bg-indigo-500/15 border border-indigo-500/40 text-indigo-200 max-w-full">
+                  {#if semantic.activeQueryPreviewUrl}
+                    <img
+                      src={semantic.activeQueryPreviewUrl}
+                      alt=""
+                      class="w-4 h-4 rounded object-cover shrink-0"
+                    />
+                  {/if}
+                  <span class="truncate max-w-56">
+                    {semantic.activeQueryKind === "text"
+                      ? locale.t("gallery.semantic.active_text", { query: semantic.activeQueryLabel ?? "" })
+                      : locale.t("gallery.semantic.active_similar", { name: semantic.activeQueryLabel ?? "" })}
+                  </span>
+                  <button
+                    type="button"
+                    onclick={() => semantic.clearResults()}
+                    class="text-indigo-300 hover:text-white"
+                    aria-label={locale.t("gallery.search.clear")}
+                  >&times;</button>
+                </div>
+              {/if}
+
+              {#if semantic.error}
+                <span class="text-red-400">{semantic.error}</span>
+              {/if}
+            </div>
           {/if}
           {#if filtersActive || (gallery.hydratingMetadata && gallery.searchQuery.trim())}
             <div class="mt-1.5 flex flex-wrap gap-x-3 text-[11px] text-neutral-500">
@@ -1404,7 +1686,10 @@
         {#if filtersActive}
           <button
             type="button"
-            onclick={() => gallery.resetFilters()}
+            onclick={() => {
+              searchInput = "";
+              gallery.resetFilters();
+            }}
             class="ml-auto flex items-center gap-1.5 px-2.5 py-1 text-xs rounded-full border border-amber-700/70 text-amber-300 transition-colors hover:border-amber-500 hover:text-amber-200"
           >
             <svg class="w-3 h-3" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12" /></svg>
@@ -1433,7 +1718,8 @@
               {#each group.images as image (image)}
                 {@const transparentTile = isTransparentImage(image) || alphaThumbs.has(thumbKey(image))}
                 {@const layerInfo = mingLayerBadgeInfo(image, image.prompt_id ? layerSiblingsByPrompt.get(image.prompt_id) : undefined)}
-                <div class="grid grid-cols-[28px_72px_1fr_150px_120px_420px] gap-2 px-3 py-2 items-center border-b border-neutral-900/80 last:border-b-0 [content-visibility:auto] [contain-intrinsic-size:auto_76px] {selection.has(image) ? 'bg-indigo-500/10' : ''} {cursor === image ? 'outline-2 -outline-offset-2 outline-white' : ''}" data-gallery-cursor={cursor === image ? "" : undefined}>
+                {@const semanticScore = semantic.scoreFor(image)}
+                <div role="row" tabindex="0" oncontextmenu={(e) => openTileContextMenu(e, image)} class="grid grid-cols-[28px_72px_1fr_150px_120px_420px] gap-2 px-3 py-2 items-center border-b border-neutral-900/80 last:border-b-0 [content-visibility:auto] [contain-intrinsic-size:auto_76px] {selection.has(image) ? 'bg-indigo-500/10' : ''} {cursor === image ? 'outline-2 -outline-offset-2 outline-white' : ''}" data-gallery-cursor={cursor === image ? "" : undefined}>
                   {@render selectBox(image, true)}
                   <button class="w-14 h-14 rounded border border-neutral-800 overflow-hidden" onclick={(e) => onTileClick(e, image)}>
                     <img use:lazyThumbnail={{ image, size: thumbSize }} onload={(e) => handleThumbLoad(e, image)} alt={image.filename} loading="lazy" decoding="async" class="w-full h-full object-cover {transparentTile ? CHECKERBOARD_CLASS : ''} {gallery.shouldBlur(image) ? 'blur-md scale-110' : ''}" />
@@ -1441,6 +1727,11 @@
                   <div class="min-w-0">
                     <div class="flex items-center gap-1.5 min-w-0">
                       <span class="text-sm text-neutral-200 truncate" title={image.filename}>{image.filename}</span>
+                      {#if semanticScore !== null}
+                        <span class="shrink-0 px-1.5 py-0.5 rounded bg-indigo-950/90 border border-indigo-600/50 text-[10px] text-indigo-200 font-mono tabular-nums" title={locale.t("gallery.semantic.score_tip", { score: semanticScore.toFixed(3) })}>
+                          {formatSemanticScore(semanticScore)}
+                        </span>
+                      {/if}
                       {#if layerInfo}
                         <span class="shrink-0 px-1.5 py-0.5 rounded bg-indigo-950/90 border border-indigo-700/50 text-[10px] text-indigo-200 font-medium">
                           {locale.t("gallery.layer_badge", { index: String(layerInfo.index), total: String(layerInfo.total) })}
@@ -1509,6 +1800,9 @@
                         <button class="px-2 py-1 text-[11px] rounded bg-[#FFCC00] hover:bg-[#FFDD4D] text-black font-semibold" title={locale.t("gallery.make_3d_title")} onclick={() => onMake3D?.(image)}>{locale.t("gallery.make_3d")}</button>
                       {/if}
                       <button class="px-2 py-1 text-[11px] rounded bg-neutral-800 hover:bg-neutral-700 text-neutral-100" onclick={() => gallery.copyToClipboard(image)}>{locale.t("gallery.copy")}</button>
+                      {#if image.gallery_filename}
+                        <button class="px-2 py-1 text-[11px] rounded bg-neutral-800 hover:bg-neutral-700 text-indigo-200" title={locale.t("gallery.semantic.find_similar")} onclick={() => void findSimilarToImage(image)}>{locale.t("gallery.semantic.find_similar_short")}</button>
+                      {/if}
                       <button class="px-2 py-1 text-[11px] rounded text-neutral-100 {gallery.comparePin === image ? 'bg-indigo-600 hover:bg-indigo-500' : 'bg-neutral-800 hover:bg-neutral-700'}" title={comparePinTitle(image)} onclick={() => gallery.toggleComparePin(image)}>{locale.t("gallery.compare.short")}</button>
                     {/if}
                     <button class="px-2 py-1 text-[11px] rounded bg-neutral-800 hover:bg-neutral-700 text-neutral-100 disabled:opacity-50" disabled={gallery.saving} onclick={() => gallery.saveImageAs(image)}>{gallery.saving ? locale.t("gallery.saving") : locale.t("gallery.save")}</button>
@@ -1540,7 +1834,8 @@
                     {#each row.images as image (image)}
                     {@const transparentTile = isTransparentImage(image) || alphaThumbs.has(thumbKey(image))}
                     {@const layerInfo = mingLayerBadgeInfo(image, image.prompt_id ? layerSiblingsByPrompt.get(image.prompt_id) : undefined)}
-                    <div role="presentation" ondragstart={(e) => onTileDragStart(e, image)} ondragend={onTileDragEnd} class="group relative h-full rounded-lg overflow-hidden border transition-colors {selection.has(image) ? 'border-indigo-400 ring-2 ring-indigo-500' : layerInfo ? 'border-indigo-700/60 hover:border-indigo-400' : 'border-neutral-800 hover:border-indigo-500'} {cursor === image ? 'outline-2 outline-offset-2 outline-white' : ''}">
+                    {@const semanticScore = semantic.scoreFor(image)}
+                    <div role="presentation" ondragstart={(e) => onTileDragStart(e, image)} ondragend={onTileDragEnd} oncontextmenu={(e) => openTileContextMenu(e, image)} class="group relative h-full rounded-lg overflow-hidden border transition-colors {selection.has(image) ? 'border-indigo-400 ring-2 ring-indigo-500' : layerInfo ? 'border-indigo-700/60 hover:border-indigo-400' : 'border-neutral-800 hover:border-indigo-500'} {cursor === image ? 'outline-2 outline-offset-2 outline-white' : ''}">
                       <button
                         class="w-full h-full"
                         title={isVideoImage(image) ? locale.t("gallery.play_video") : image.filename}
@@ -1570,6 +1865,11 @@
                       {#if gallery.showGenerationTime && image.generationTimeMs != null}
                         <div class="absolute {isVideoImage(image) && image.duration_seconds != null ? 'top-7' : 'top-1'} right-1 px-1.5 py-0.5 rounded bg-black/70 text-amber-300 text-[10px] font-mono pointer-events-none">
                           {formatGenerationTime(image.generationTimeMs, locale.current)}
+                        </div>
+                      {/if}
+                      {#if semanticScore !== null}
+                        <div class="absolute {gallery.showGenerationTime && image.generationTimeMs != null ? 'top-7' : 'top-1'} right-1 px-1.5 py-0.5 rounded bg-indigo-950/90 border border-indigo-500/60 text-indigo-200 text-[10px] font-mono tabular-nums pointer-events-none" title={locale.t("gallery.semantic.score_tip", { score: semanticScore.toFixed(3) })}>
+                          {formatSemanticScore(semanticScore)}
                         </div>
                       {/if}
                       <div class="absolute top-1 left-1 flex items-center gap-1 pointer-events-none">
@@ -1629,6 +1929,9 @@
                             <button class="w-7 h-7 flex items-center justify-center rounded bg-indigo-500/95 hover:bg-indigo-400 text-white shadow" title={locale.t("novelai.enhance.tab_face_detail")} onclick={(e) => { e.stopPropagation(); naiImageEnhance.open(image, image.thumbnailUrl || image.url || null, "face_detail"); }}><svg xmlns="http://www.w3.org/2000/svg" class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><circle cx="9" cy="10" r="1"/><circle cx="15" cy="10" r="1"/><path d="M8.5 14.5a4 4 0 0 0 7 0"/></svg></button>
                           {/if}
                           <button class="w-7 h-7 flex items-center justify-center rounded bg-neutral-800/90 hover:bg-neutral-700 text-neutral-200 shadow" title={locale.t("gallery.copy")} onclick={(e) => { e.stopPropagation(); gallery.copyToClipboard(image); }}><svg xmlns="http://www.w3.org/2000/svg" class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M15 5.5A2.5 2.5 0 0 0 12.5 3h-7A2.5 2.5 0 0 0 3 5.5v7A2.5 2.5 0 0 0 5.5 15"/></svg></button>
+                          {#if image.gallery_filename}
+                            <button class="w-7 h-7 flex items-center justify-center rounded bg-neutral-800/90 hover:bg-indigo-600 text-indigo-200 hover:text-white shadow" title={locale.t("gallery.semantic.find_similar")} aria-label={locale.t("gallery.semantic.find_similar")} onclick={(e) => { e.stopPropagation(); void findSimilarToImage(image); }}><svg xmlns="http://www.w3.org/2000/svg" class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg></button>
+                          {/if}
                           <button class="w-7 h-7 flex items-center justify-center rounded shadow {gallery.comparePin === image ? 'bg-indigo-600 hover:bg-indigo-500 text-neutral-100' : 'bg-neutral-800/90 hover:bg-neutral-700 text-neutral-200'}" title={comparePinTitle(image)} onclick={(e) => { e.stopPropagation(); gallery.toggleComparePin(image); }}>⇄</button>
                         {/if}
                         <button class="w-7 h-7 flex items-center justify-center rounded shadow {gallery.isFavourite(image) ? 'bg-pink-700/90 hover:bg-pink-600 text-white' : 'bg-neutral-800/90 hover:bg-neutral-700 text-neutral-200'}" aria-pressed={gallery.isFavourite(image)} title={locale.t(gallery.isFavourite(image) ? "gallery.unfavourite" : "gallery.favourite")} onclick={(e) => { e.stopPropagation(); gallery.toggleFavourite(image); }}>♥</button>
@@ -1739,6 +2042,103 @@
         {/each}
       </div>
       <button class="mt-3 w-full px-3 py-2 rounded border border-neutral-700 text-neutral-300 hover:border-neutral-500" onclick={() => (dirPickerImage = null)}>{locale.t("common.cancel")}</button>
+    </div>
+  </div>
+{/if}
+
+<ImageMapModal onFindSimilar={(img) => void findSimilarToImage(img)} />
+
+{#if tileContextMenu}
+  {@const ctxImg = tileContextMenu.image}
+  <div
+    use:portal
+    class="fixed inset-0 z-50"
+    role="presentation"
+    onclick={() => (tileContextMenu = null)}
+    oncontextmenu={(e) => {
+      e.preventDefault();
+      tileContextMenu = null;
+    }}
+  >
+    <div
+      class="fixed w-48 rounded-xl border border-neutral-700 bg-neutral-900/95 shadow-2xl py-1 text-xs text-neutral-200"
+      style="left: {tileContextMenu.x}px; top: {tileContextMenu.y}px;"
+      role="menu"
+      tabindex="-1"
+      onclick={(e) => e.stopPropagation()}
+      onkeydown={(e) => {
+        if (e.key === "Escape") {
+          e.stopPropagation();
+          tileContextMenu = null;
+        }
+      }}
+    >
+      <button
+        type="button"
+        role="menuitem"
+        class="w-full text-left px-3 py-1.5 hover:bg-neutral-800 transition-colors"
+        onclick={() => {
+          tileContextMenu = null;
+          void gallery.openLightbox(ctxImg);
+        }}
+      >
+        {locale.t("gallery.open_viewer")}
+      </button>
+      {#if !isVideoImage(ctxImg) && ctxImg.gallery_filename}
+        <button
+          type="button"
+          role="menuitem"
+          class="w-full text-left px-3 py-1.5 text-indigo-300 hover:bg-neutral-800 transition-colors"
+          onclick={() => void findSimilarToImage(ctxImg)}
+        >
+          {locale.t("gallery.semantic.find_similar")}
+        </button>
+        <button
+          type="button"
+          role="menuitem"
+          class="w-full text-left px-3 py-1.5 hover:bg-neutral-800 transition-colors"
+          onclick={() => {
+            tileContextMenu = null;
+            gallery.toggleComparePin(ctxImg);
+          }}
+        >
+          {comparePinTitle(ctxImg)}
+        </button>
+        <button
+          type="button"
+          role="menuitem"
+          class="w-full text-left px-3 py-1.5 hover:bg-neutral-800 transition-colors"
+          onclick={() => {
+            tileContextMenu = null;
+            void gallery.copyToClipboard(ctxImg);
+          }}
+        >
+          {locale.t("gallery.copy")}
+        </button>
+      {/if}
+      <button
+        type="button"
+        role="menuitem"
+        class="w-full text-left px-3 py-1.5 hover:bg-neutral-800 transition-colors"
+        onclick={() => {
+          tileContextMenu = null;
+          gallery.toggleFavourite(ctxImg);
+        }}
+      >
+        {locale.t(gallery.isFavourite(ctxImg) ? "gallery.unfavourite" : "gallery.favourite")}
+      </button>
+      <div class="my-1 border-t border-neutral-800"></div>
+      <button
+        type="button"
+        role="menuitem"
+        class="w-full text-left px-3 py-1.5 text-red-400 hover:bg-red-950/60 transition-colors"
+        onclick={() => {
+          tileContextMenu = null;
+          deleteWithUndo([ctxImg]);
+        }}
+      >
+        {locale.t("gallery.delete")}
+      </button>
     </div>
   </div>
 {/if}

@@ -1412,3 +1412,49 @@ export interface KeyEnvStatus {
   available: boolean;
   keys: Partial<Record<KeyEnvField, EnvKeyRef>>;
 }
+
+export interface SemanticStatus {
+  model_installed: boolean;
+  ort_ready: boolean;
+  indexing: boolean;
+  indexed_count: number;
+  total_count: number;
+}
+
+export interface SemanticDownloadProgress {
+  file: string;
+  downloaded: number;
+  total: number;
+  percent: number;
+  done: boolean;
+}
+
+export interface SemanticIndexProgress {
+  done: number;
+  total: number;
+  indexing: boolean;
+}
+
+export interface SemanticMatch {
+  path: string;
+  score: number;
+}
+
+export interface SemanticMapPoint {
+  path: string;
+  x: number;
+  y: number;
+  cluster_id: number;
+}
+
+export interface SemanticCluster {
+  id: number;
+  label: string;
+  count: number;
+  color: string;
+}
+
+export interface SemanticImageMap {
+  points: SemanticMapPoint[];
+  clusters: SemanticCluster[];
+}
