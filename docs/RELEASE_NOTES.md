@@ -1,3 +1,26 @@
+## What's New in v2.4.25
+
+### Video & Music Generation
+- **Local LTX-2.5 and Wan 2.2 video engines**: added **LTX-2.5** and **Wan 2.2** under **Local Engine** alongside **MiniMax H3**. **LTX-2.5** supports text-to-video, image-to-video, and first/last-frame conditioning with synchronized stereo audio, GGUF/Hugging Face model presets, and optional **2-stage x2 spatial refinement** (`Latent Upscaler (2x)`). **Wan 2.2** supports **14B T2V**, **14B I2V** (including **Dual-expert 14B (High + Low noise)** with separate **High-Noise LoRAs** and **Low-Noise LoRAs**), and **TI2V-5B** with verified Comfy-Org weights and 4-step LightX2V LoRA downloads.
+- **Local ACE-Step 1.5 and MiniMax Music 3 engines**: added **ACE-Step 1.5** (both **All-in-one checkpoints** and **Split diffusion models**) and **MiniMax Music 3** under **Music engine**, with **BPM**, **Key & scale**, **Time sig**, **Language**, **Generate audio codes**, and **DiT CFG** controls, tiled audio VAE decoding, verified Hugging Face downloads, and MCP parity (`generate_music` and `list_models`).
+
+### New Image Models, Model Categories & Hugging Face Browser
+- **Ming-Image 0.2 and HiDream-O1**: added **Ming-Image 0.2 Design** and **Ming-Image 0.2 Layer** (transparent RGBA and layer decomposition with Ling-mini 2.0 0.2 encoders) plus **HiDream-O1 Base** and **HiDream-O1 Dev** checkpoints (with Image Edit support for up to 10 reference images).
+- **Live Hugging Face browser & hash deduplication**: added a **Hugging Face** tab in **Model Hub** (`Browse Popular`, repo search and `Inspect Repo` for `owner/repo` or URLs, **List** / **Folder Tree** views, **Model Patches** filter, **Installed (hash match)** badges, and pre-download SHA-256 skipping) plus optional **HF Token** / **Access Token** configuration for gated repositories.
+- **Custom Model Categories**: added 10-color **Model Categories** across checkpoints, diffusion models, and LoRAs with filter pills (**All**, **Uncategorized**, custom categories), colored chips, `@category` search and `<lora:` autocomplete filtering, multi-select bulk **Set Categories** in Model Manager, and synced preference/backup storage.
+
+### Gallery Search, Magic Select & ControlNet
+- **Local CLIP Semantic Search & 2D Image Map**: added local CLIP ViT-B/32 indexing in the Gallery with a **Search mode** toggle (**Text / Metadata** vs **Semantic**), **Find Similar** image search, and an interactive clustered 2D **Gallery Image Map** (**Image Map**).
+- **Magic Select (`W`) & type-first ControlNet**: added SAM3 click-to-select (`+`/`-` points) and optional text masking (**Magic Select**) powered by ComfyUI's built-in `SAM3_Detect` node across both the Inpaint Canvas (**Apply to Mask**) and the Image Editor (**Add Layer Mask**), with 1-click `sam3.1_multiplex_fp16.safetensors` download when missing. Added **Intent** pills (`Pose`, `Depth`, `Edges`, `Line Art`, `Soft Edge`, `Tile / Detail`, `Inpaint`) in ControlNet settings, **Use as Control** in the Gallery, and **Send to** (`Image to Image`, `Inpaint`, `ControlNet`) in the Image Editor.
+
+### Generate Workspace, Performance & Linux Fixes
+- **Generate workspace polish & declutter**: unified two-tier border contrast, added filled-rail range sliders and quieter passive badges/tooltips, added the **Active** prompt modifiers popover, moved dimension/output controls to compact segmented bars, and added live summaries to collapsed sections.
+- **Split-model move, preview/VRAM/OOM controls & generation blockers**: added a one-click **Move to Diffusion Models** action for split-only models placed in `checkpoints/`, added **Live Preview Method** (`Auto`, `Latent2RGB (Fast)`, `TAESD (Sharp)`, `None`), **Reserve VRAM (GB)** (`--reserve-vram`), and **Auto-restart on CUDA OOM** (60s cooldown) in **Settings > Performance**, added a **Generation blocked** popover with **Start ComfyUI & Generate** and missing-component downloads, and added a quick CFG/steps chip for active Turbo/distilled LoRAs.
+- **Comfy Kitchen INT8 attention & Triton backend**: added **Comfy Kitchen (INT8, Built-in)** (`--use-ck-attention`) and the **Comfy Kitchen Triton backend** toggle (`--enable-triton-backend`) in **Settings > Performance** and the Setup Wizard, probing active venv availability and falling back safely to PyTorch SDPA on unsupported GPUs.
+- **Linux AppImage video playback**: bundled the GStreamer media framework plugins into the Linux AppImage so video playback works out of the box across distributions, isolated the AppImage GStreamer registry cache, stripped `GST_*` env vars from child processes, and added GStreamer runtime recommendations to `.deb` packages.
+
+---
+
 ## What's New in v2.4.24
 
 ### NovelAI Parity & Clean Imports
