@@ -25,6 +25,12 @@
     modelCategory,
     type ControlNetModelEntry,
   } from "../../config/controlnet-presets.js";
+  import {
+    CONTROLNET_INTENTS,
+    CONTROLNET_PREPROCESSOR_OPTIONS,
+    resolveControlNetIntent,
+    type ControlNetIntent,
+  } from "../../utils/controlnetIntents.js";
   import { ipcListen, isTauri, authHeaders } from "../../utils/ipc.js";
   import { onMount } from "svelte";
   import InfoTip from "../ui/InfoTip.svelte";
@@ -44,10 +50,12 @@
   let dlBytes = $state(0);
   let dlTotal = $state(0);
   let uploadingImage = $state(false);
-  let imagePreviewUrl = $state<string | null>(null);
+  let selectedIntent = $state<ControlNetIntent | null>(null);
+  let customPreprocessorInput = $state(false);
   let controlnetDropZone = $state<HTMLElement | null>(null);
   let controlnetPasteActive = $state(false);
   const ANIMA_PRESET_IDS = ["depth", "anytest_2000", "anytest_1000", "inpainting"];
+  const imagePreviewUrl = $derived(generation.controlnetImagePreviewUrl);
 
   $effect(() => {
     const el = controlnetDropZone;
@@ -90,7 +98,31 @@
       ? getPresetPreprocessor(generation.controlnetPreset, generation.modelFamily)
       : null,
   );
-  const presetNeedsPreprocessor = $derived(!!selectedPresetPreprocessor);
+  const activePreprocessor = $derived(
+    generation.controlnetMode === "preset"
+      ? selectedPresetPreprocessor
+      : generation.controlnetPreprocessor &&
+          generation.controlnetPreprocessor !== "none"
+        ? generation.controlnetPreprocessor
+        : null,
+  );
+  const activeNeedsPreprocessor = $derived(!!activePreprocessor);
+
+  const activeIntentResolution = $derived(
+    selectedIntent
+      ? resolveControlNetIntent(
+          selectedIntent,
+          generation.modelFamily,
+          models.controlnetModels,
+          models.modelPatches,
+        )
+      : null,
+  );
+  const activeIntentPresetModel = $derived.by(() => {
+    if (!selectedIntent) return null;
+    const def = CONTROLNET_INTENTS.find((d) => d.id === selectedIntent);
+    return def?.presetId ? getPresetModel(def.presetId, generation.modelFamily) : null;
+  });
 
   let preprocessorPreviewTimeout: ReturnType<typeof setTimeout> | null = null;
 
@@ -181,6 +213,7 @@
   }
 
   async function selectPreset(presetId: string) {
+    selectedIntent = null;
     const preset = getPreset(presetId);
     if (!preset) return;
 
@@ -203,16 +236,54 @@
     generation.saveSettings();
   }
 
+  function resetPreprocessorPreview() {
+    clearPreprocessorPreviewTimeout();
+    preprocessorPreviewPromptId = null;
+    preprocessorPreviewStatus = "idle";
+    if (preprocessorPreviewUrl?.startsWith("blob:")) URL.revokeObjectURL(preprocessorPreviewUrl);
+    preprocessorPreviewUrl = null;
+  }
+
+  function selectIntent(intent: ControlNetIntent) {
+    selectedIntent = intent;
+    customPreprocessorInput = false;
+    downloadError = null;
+    resetPreprocessorPreview();
+
+    const resolution = resolveControlNetIntent(
+      intent,
+      generation.modelFamily,
+      models.controlnetModels,
+      models.modelPatches,
+    );
+    generation.controlnetMode = "custom";
+    generation.controlnetPreprocessor =
+      resolution.preprocessor === "none" ? null : resolution.preprocessor;
+    generation.controlnetModel = resolution.matchedModel;
+    generation.saveSettings();
+  }
+
+  async function downloadIntentSuggestedModel(model: ControlNetModelEntry) {
+    downloading = model.filename;
+    downloadError = null;
+    try {
+      await downloadModel(model.url, modelCategory(model), model.filename);
+      await models.refresh();
+      generation.controlnetModel = model.filename;
+      generation.saveSettings();
+    } catch (e) {
+      downloadError = locale.t("generation.controlnet.download_failed", { error: String(e) });
+    } finally {
+      downloading = null;
+    }
+  }
+
   function setPreview(file: File) {
-    if (imagePreviewUrl) URL.revokeObjectURL(imagePreviewUrl);
-    imagePreviewUrl = URL.createObjectURL(file);
+    generation.setControlNetImage(generation.controlnetImage, URL.createObjectURL(file));
   }
 
   function clearPreview() {
-    if (imagePreviewUrl) {
-      URL.revokeObjectURL(imagePreviewUrl);
-      imagePreviewUrl = null;
-    }
+    generation.setControlNetImage(null, null);
   }
 
   async function handleImageUpload(event: Event) {
@@ -225,8 +296,7 @@
       const buffer = await file.arrayBuffer();
       const bytes = Array.from(new Uint8Array(buffer));
       const result = await uploadImageBytes(bytes, file.name);
-      generation.controlnetImage = result.name;
-      setPreview(file);
+      generation.setControlNetImage(result.name, URL.createObjectURL(file));
     } catch (e) {
       console.error("Failed to upload control image:", e);
     } finally {
@@ -239,10 +309,9 @@
       const bytes = await readClipboardImageSafe();
       uploadingImage = true;
       const result = await uploadImageBytes(bytes, "pasted_image.png");
-      generation.controlnetImage = result.name;
       const blob = new Blob([new Uint8Array(bytes)], { type: "image/png" });
       const file = new File([blob], "pasted_image.png", { type: "image/png" });
-      setPreview(file);
+      generation.setControlNetImage(result.name, URL.createObjectURL(file));
     } catch (e) {
       console.error("Failed to paste image:", e);
     } finally {
@@ -260,8 +329,7 @@
       const buffer = await file.arrayBuffer();
       const bytes = Array.from(new Uint8Array(buffer));
       const result = await uploadImageBytes(bytes, file.name);
-      generation.controlnetImage = result.name;
-      setPreview(file);
+      generation.setControlNetImage(result.name, URL.createObjectURL(file));
     } catch (e) {
       console.error("Failed to upload control image:", e);
     } finally {
@@ -275,12 +343,14 @@
     uploadingImage = true;
     try {
       const result = await uploadImage(path);
-      generation.controlnetImage = result.name;
       if (isTauri) {
         const { readFile } = await import("@tauri-apps/plugin-fs");
         const bytes = await readFile(path);
         const blob = new Blob([bytes], { type: "image/png" });
-        setPreview(new File([blob], filename, { type: "image/png" }));
+        const file = new File([blob], filename, { type: "image/png" });
+        generation.setControlNetImage(result.name, URL.createObjectURL(file));
+      } else {
+        generation.setControlNetImage(result.name, null);
       }
     } catch (e) {
       console.error("Failed to upload control image from Tauri drop:", e);
@@ -403,11 +473,9 @@
       if (!result) throw new Error(locale.t("generation.controlnet.no_image_data"));
       const filename = `controlnet-preprocessed-${Date.now()}.png`;
       const uploaded = await uploadImageBytes(result.bytes, filename);
-      generation.controlnetImage = uploaded.name;
       generation.controlnetPreprocessor = null;
       // Update control image preview to show the preprocessed output
-      if (imagePreviewUrl?.startsWith("blob:")) URL.revokeObjectURL(imagePreviewUrl);
-      imagePreviewUrl = URL.createObjectURL(result.blob);
+      generation.setControlNetImage(uploaded.name, URL.createObjectURL(result.blob));
       // Also set the preprocessor preview URL
       if (preprocessorPreviewUrl?.startsWith("blob:")) URL.revokeObjectURL(preprocessorPreviewUrl);
       preprocessorPreviewUrl = URL.createObjectURL(result.blob);
@@ -432,7 +500,8 @@
   }
 
   async function preparePreprocessorImage() {
-    if (!generation.controlnetImage || !selectedPresetPreprocessor) return;
+    const preprocessor = activePreprocessor;
+    if (!generation.controlnetImage || !preprocessor) return;
     preprocessorPreviewStatus = "preparing";
     if (preprocessorPreviewUrl?.startsWith("blob:")) URL.revokeObjectURL(preprocessorPreviewUrl);
     preprocessorPreviewUrl = null;
@@ -449,7 +518,7 @@
     try {
       const result = await generateControlnetPreprocessorPreview(
         generation.controlnetImage,
-        selectedPresetPreprocessor,
+        preprocessor,
       );
       preprocessorPreviewPromptId = result.prompt_id;
       // Check if the event already arrived in the buffer (listener registered in onMount)
@@ -551,7 +620,7 @@
     {/if}
 
     <!-- Preprocessor warning / install progress -->
-    {#if preprocessorAvailable === false && generation.controlnetMode === "preset" && presetNeedsPreprocessor}
+    {#if preprocessorAvailable === false && activeNeedsPreprocessor}
       <div
         class="bg-amber-900/30 border border-amber-700/50 rounded-lg px-3 py-2 text-xs text-amber-300"
       >
@@ -601,6 +670,50 @@
         {/if}
       </div>
     {/if}
+
+    <!-- Type-First Intent pill bar -->
+    <div>
+      <div class="flex items-center justify-between mb-1">
+        <span class="text-xs text-neutral-400">
+          {locale.t("generation.controlnet.intent_label")}<InfoTip
+            text={locale.t("generation.controlnet.intent_tip")}
+          />
+        </span>
+      </div>
+      <div class="flex flex-wrap gap-1">
+        {#each CONTROLNET_INTENTS as item}
+          {@const active = selectedIntent === item.id}
+          <button
+            type="button"
+            disabled={downloading !== null}
+            onclick={() => selectIntent(item.id)}
+            class="px-2 py-1 text-[11px] rounded-md border transition-colors {active
+              ? 'border-indigo-500 bg-indigo-500/20 text-indigo-200 font-medium'
+              : 'border-neutral-700 bg-neutral-800/60 text-neutral-300 hover:border-neutral-500 hover:text-white'}"
+          >
+            {locale.t(item.labelKey)}
+          </button>
+        {/each}
+      </div>
+      {#if activeIntentResolution && !activeIntentResolution.matchedModel && !generation.controlnetModel}
+        <div class="mt-1.5 flex items-center justify-between gap-2 rounded-md border border-amber-700/50 bg-amber-950/30 px-2.5 py-1.5 text-[11px] text-amber-200">
+          <div class="min-w-0 truncate" title={activeIntentResolution.suggestedModelHint}>
+            <span class="font-medium">{locale.t("generation.controlnet.intent_no_model")}:</span>
+            <span class="font-mono text-amber-300/90 ml-1">{activeIntentResolution.suggestedModelHint}</span>
+          </div>
+          {#if activeIntentPresetModel && !isModelInstalled(activeIntentPresetModel)}
+            <button
+              type="button"
+              disabled={downloading !== null}
+              onclick={() => activeIntentPresetModel && downloadIntentSuggestedModel(activeIntentPresetModel)}
+              class="shrink-0 px-2 py-0.5 rounded bg-amber-600 hover:bg-amber-500 text-white text-[11px] font-medium transition-colors disabled:opacity-50"
+            >
+              {locale.t("generation.controlnet.download_suggested")}
+            </button>
+          {/if}
+        </div>
+      {/if}
+    </div>
 
     <!-- Mode tabs -->
     <div class="flex rounded-lg bg-neutral-800 p-0.5">
@@ -685,41 +798,6 @@
       {#if downloadError}
         <p class="text-xs text-red-400">{downloadError}</p>
       {/if}
-
-      <!-- Preprocessor preview -->
-      {#if presetNeedsPreprocessor && generation.controlnetImage && connection.connected}
-        <div class="flex items-center justify-between">
-          <span class="text-xs text-neutral-400">{locale.t('generation.controlnet.prepare_preprocessor')}<InfoTip text={locale.t('generation.controlnet.prepare_preprocessor_tip')} /></span>
-          {#if preprocessorPreviewStatus === "preparing"}
-            <span class="text-xs text-neutral-400 flex items-center gap-1">
-              <div class="w-3 h-3 border-2 border-neutral-400 border-t-transparent rounded-full animate-spin"></div>
-              {locale.t('generation.controlnet.preprocessor_preparing')}
-            </span>
-          {:else if preprocessorPreviewStatus === "ready"}
-            <div class="flex items-center gap-2">
-              <span class="text-xs text-green-400">{locale.t('generation.controlnet.preprocessor_ready')}</span>
-              <button onclick={preparePreprocessorImage} class="text-xs text-indigo-400 hover:text-indigo-300" title={locale.t('generation.controlnet.preprocessor_rerun')}>↺</button>
-            </div>
-          {:else if preprocessorPreviewStatus === "failed"}
-            <div class="flex items-center gap-2">
-              <span class="text-xs text-red-400">{locale.t('generation.controlnet.preprocessor_preview_failed')}</span>
-              <button onclick={preparePreprocessorImage} class="text-xs text-indigo-400 hover:text-indigo-300" title={locale.t('generation.controlnet.preprocessor_retry')}>↺</button>
-            </div>
-          {:else}
-            <button
-              onclick={preparePreprocessorImage}
-              class="px-2 py-1 text-xs rounded bg-neutral-800 hover:bg-neutral-700 text-neutral-300 transition-colors"
-            >
-              {locale.t('generation.controlnet.prepare_preprocessor')}
-            </button>
-          {/if}
-        </div>
-        {#if preprocessorPreviewUrl && preprocessorPreviewStatus === "ready"}
-          <div class="relative rounded-lg overflow-hidden bg-neutral-800 border border-neutral-700">
-            <img src={preprocessorPreviewUrl} alt={locale.t("controlnet.preprocessor_preview_alt")} class="w-full max-h-32 object-contain" />
-          </div>
-        {/if}
-      {/if}
     {:else}
       <!-- Custom mode -->
       <div>
@@ -730,6 +808,7 @@
         >
         <select
           bind:value={generation.controlnetModel}
+          onchange={() => generation.saveSettings()}
           class="w-full bg-neutral-800 border border-neutral-700 rounded-lg px-3 py-2 text-sm text-neutral-100 focus:outline-none focus:border-indigo-500 transition-colors"
         >
           <option value={null}>{locale.t('generation.controlnet.select_model')}</option>
@@ -743,11 +822,13 @@
         <input
           type="checkbox"
           id="cn-use-preprocessor"
-          checked={!!generation.controlnetPreprocessor}
+          checked={!!generation.controlnetPreprocessor && generation.controlnetPreprocessor !== "none"}
           onchange={(e) => {
             generation.controlnetPreprocessor = (e.target as HTMLInputElement).checked
               ? "CannyEdgePreprocessor"
               : null;
+            customPreprocessorInput = false;
+            generation.saveSettings();
           }}
           class="w-4 h-4 accent-indigo-500 rounded"
         />
@@ -756,15 +837,77 @@
         </label>
       </div>
 
-      {#if generation.controlnetPreprocessor !== null}
-        <div>
-          <label class="block text-xs text-neutral-400 mb-1">{locale.t('generation.controlnet.preprocessor_label')}</label>
-          <input
-            type="text"
-            bind:value={generation.controlnetPreprocessor}
-            placeholder={locale.t('generation.controlnet.preprocessor_placeholder')}
+      {#if generation.controlnetPreprocessor !== null && generation.controlnetPreprocessor !== "none"}
+        {@const inKnownList = CONTROLNET_PREPROCESSOR_OPTIONS.includes(generation.controlnetPreprocessor)}
+        <div class="space-y-1.5">
+          <label for="cn-preprocessor-select" class="block text-xs text-neutral-400">{locale.t('generation.controlnet.preprocessor_label')}</label>
+          <select
+            id="cn-preprocessor-select"
+            value={customPreprocessorInput ? "__custom__" : (inKnownList ? generation.controlnetPreprocessor : "__custom__")}
+            onchange={(e) => {
+              const val = (e.target as HTMLSelectElement).value;
+              if (val === "__custom__") {
+                customPreprocessorInput = true;
+              } else {
+                customPreprocessorInput = false;
+                generation.controlnetPreprocessor = val || null;
+                generation.saveSettings();
+              }
+            }}
             class="w-full bg-neutral-800 border border-neutral-700 rounded-lg px-3 py-2 text-sm text-neutral-100 focus:outline-none focus:border-indigo-500 transition-colors"
-          />
+          >
+            {#each CONTROLNET_PREPROCESSOR_OPTIONS as opt}
+              <option value={opt}>{opt}</option>
+            {/each}
+            {#if !inKnownList && generation.controlnetPreprocessor}
+              <option value={generation.controlnetPreprocessor}>{generation.controlnetPreprocessor}</option>
+            {/if}
+            <option value="__custom__">{locale.t("generation.controlnet.preprocessor_custom_option")}</option>
+          </select>
+          {#if customPreprocessorInput || !inKnownList}
+            <input
+              type="text"
+              bind:value={generation.controlnetPreprocessor}
+              onchange={() => generation.saveSettings()}
+              placeholder={locale.t('generation.controlnet.preprocessor_placeholder')}
+              class="w-full bg-neutral-800 border border-neutral-700 rounded-lg px-3 py-2 text-sm text-neutral-100 focus:outline-none focus:border-indigo-500 transition-colors"
+            />
+          {/if}
+        </div>
+      {/if}
+    {/if}
+
+    <!-- Preprocessor preview (shared across Preset and Intent/Custom modes) -->
+    {#if activeNeedsPreprocessor && generation.controlnetImage && connection.connected}
+      <div class="flex items-center justify-between">
+        <span class="text-xs text-neutral-400">{locale.t('generation.controlnet.prepare_preprocessor')}<InfoTip text={locale.t('generation.controlnet.prepare_preprocessor_tip')} /></span>
+        {#if preprocessorPreviewStatus === "preparing"}
+          <span class="text-xs text-neutral-400 flex items-center gap-1">
+            <div class="w-3 h-3 border-2 border-neutral-400 border-t-transparent rounded-full animate-spin"></div>
+            {locale.t('generation.controlnet.preprocessor_preparing')}
+          </span>
+        {:else if preprocessorPreviewStatus === "ready"}
+          <div class="flex items-center gap-2">
+            <span class="text-xs text-green-400">{locale.t('generation.controlnet.preprocessor_ready')}</span>
+            <button onclick={preparePreprocessorImage} class="text-xs text-indigo-400 hover:text-indigo-300" title={locale.t('generation.controlnet.preprocessor_rerun')}>↺</button>
+          </div>
+        {:else if preprocessorPreviewStatus === "failed"}
+          <div class="flex items-center gap-2">
+            <span class="text-xs text-red-400">{locale.t('generation.controlnet.preprocessor_preview_failed')}</span>
+            <button onclick={preparePreprocessorImage} class="text-xs text-indigo-400 hover:text-indigo-300" title={locale.t('generation.controlnet.preprocessor_retry')}>↺</button>
+          </div>
+        {:else}
+          <button
+            onclick={preparePreprocessorImage}
+            class="px-2 py-1 text-xs rounded bg-neutral-800 hover:bg-neutral-700 text-neutral-300 transition-colors"
+          >
+            {locale.t('generation.controlnet.prepare_preprocessor')}
+          </button>
+        {/if}
+      </div>
+      {#if preprocessorPreviewUrl && preprocessorPreviewStatus === "ready"}
+        <div class="relative rounded-lg overflow-hidden bg-neutral-800 border border-neutral-700">
+          <img src={preprocessorPreviewUrl} alt={locale.t("controlnet.preprocessor_preview_alt")} class="w-full max-h-32 object-contain" />
         </div>
       {/if}
     {/if}

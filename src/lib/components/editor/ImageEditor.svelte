@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { tick } from "svelte";
+  import { onMount, tick } from "svelte";
   import Move from "@lucide/svelte/icons/move";
   import Type from "@lucide/svelte/icons/type";
   import Bold from "@lucide/svelte/icons/bold";
@@ -10,6 +10,8 @@
   import Crop from "@lucide/svelte/icons/crop";
   import SquareDashed from "@lucide/svelte/icons/square-dashed";
   import Lasso from "@lucide/svelte/icons/lasso";
+  import WandSparkles from "@lucide/svelte/icons/wand-sparkles";
+  import Send from "@lucide/svelte/icons/send";
   import Brush from "@lucide/svelte/icons/brush";
   import Eraser from "@lucide/svelte/icons/eraser";
   import Stamp from "@lucide/svelte/icons/stamp";
@@ -38,15 +40,28 @@
   import { locale } from "../../stores/locale.svelte.js";
   import { generation } from "../../stores/generation.svelte.js";
   import { gallery } from "../../stores/gallery.svelte.js";
+  import { models } from "../../stores/models.svelte.js";
   import { imageEditor } from "../../stores/imageEditor.svelte.js";
   import type { ImageEditorSource } from "../../stores/imageEditor.svelte.js";
   import {
+    downloadModel,
     embedImageMetadataBytes,
     loadGalleryImagePng,
     readImageMetadata,
     readImageMetadataBytes,
+    sam3SegmentImage,
     saveToGalleryBytes,
   } from "../../utils/api.js";
+  import { ipcListen } from "../../utils/ipc.js";
+  import {
+    SAM3_MODEL_SPEC,
+    buildAlphaMaskOutline,
+    decodeSam3MaskToAlphaCanvas,
+    hasSam3Checkpoint,
+    tintAlphaMaskCanvas,
+  } from "../../utils/sam3.js";
+  import { sendImageBytesToEditMode, useImageBytesAsControl } from "../../utils/galleryActions.js";
+  import InfoTip from "../ui/InfoTip.svelte";
   import {
     ADJUSTMENT_KEYS,
     NEUTRAL_ADJUSTMENTS,
@@ -73,7 +88,13 @@
   import type { AdjustmentKey, Adjustments, CropHandle, CurvePoint, EditOp, PaintTool, Rect } from "../../utils/imageEditorOps.js";
   import type { GenerationMode } from "../../types/index.js";
 
-  type Tool = "move" | "text" | "hand" | "zoom" | "crop" | "marquee" | "lasso" | "brush" | "eraser" | "clone" | "eyedropper";
+  interface Props {
+    onSwitchToGenerate?: () => void;
+  }
+
+  let { onSwitchToGenerate }: Props = $props();
+
+  type Tool = "move" | "text" | "hand" | "zoom" | "crop" | "marquee" | "lasso" | "sam3" | "brush" | "eraser" | "clone" | "eyedropper";
 
   const isPaintTool = (t: Tool): t is PaintTool => t === "brush" || t === "eraser" || t === "clone";
 
@@ -85,6 +106,7 @@
     c: "crop",
     m: "marquee",
     l: "lasso",
+    w: "sam3",
     b: "brush",
     e: "eraser",
     s: "clone",
@@ -143,11 +165,20 @@
     text: TextSpec | null;
   }
 
-  /** A closed outline in document pixels; `inverted` selects everything outside it. */
-  interface Selection {
-    points: [number, number][];
-    inverted: boolean;
-  }
+  /** A closed outline or pixel mask in document pixels; `inverted` selects everything outside it. */
+  type Selection =
+    | {
+        kind: "poly";
+        points: [number, number][];
+        inverted: boolean;
+      }
+    | {
+        kind: "mask";
+        mask: HTMLCanvasElement;
+        outline: Path2D;
+        bounds: Rect;
+        inverted: boolean;
+      };
 
   interface Stroke {
     tool: PaintTool;
@@ -287,6 +318,30 @@
   let sizeW = $state(0);
   let sizeH = $state(0);
   let sizeLocked = $state(true);
+  let sendOpen = $state(false);
+
+  // SAM3 Magic Select state
+  let sam3Points = $state<{ x: number; y: number; positive: boolean }[]>([]);
+  let sam3Prompt = $state("");
+  let sam3Threshold = $state(0.5);
+  let sam3Running = $state(false);
+  let sam3Error = $state("");
+  let sam3MaskBase64 = $state<string | null>(null);
+  let sam3Inverted = $state(false);
+  let sam3OverlayCanvas: HTMLCanvasElement | null = null;
+  let sam3RequestSeq = 0;
+  let sam3DebounceTimer: ReturnType<typeof setTimeout> | null = null;
+  let downloadingSam3 = $state(false);
+  let sam3DlBytes = $state(0);
+  let sam3DlTotal = $state(0);
+  const sam3Installed = $derived(hasSam3Checkpoint(models.checkpoints));
+  const sam3PosCount = $derived(sam3Points.filter((p) => p.positive).length);
+  const sam3NegCount = $derived(sam3Points.filter((p) => !p.positive).length);
+  const sam3CanDetect = $derived(
+    sam3Installed &&
+      !sam3Running &&
+      (sam3Points.length > 0 || sam3Prompt.trim().length > 0),
+  );
 
   // Preview buffer for the adjustment sliders.
   let adjusted: HTMLCanvasElement | null = null;
@@ -369,6 +424,8 @@
     tool = "hand";
     crop = null;
     sizeOpen = false;
+    sendOpen = false;
+    clearSam3State();
     adjustments = { ...NEUTRAL_ADJUSTMENTS };
     layers = [];
     stroke = null;
@@ -647,8 +704,12 @@
     if (busy || !activeLayer || activeLayer.mask) return;
     const mask = makeCanvas(docW, docH);
     const ctx = mask.getContext("2d")!;
-    clipToSelection(ctx);
-    ctx.fillRect(0, 0, docW, docH);
+    if (selection?.kind === "mask") {
+      ctx.drawImage(effectiveSelectionMask(selection), 0, 0);
+    } else {
+      clipToSelection(ctx);
+      ctx.fillRect(0, 0, docW, docH);
+    }
     commit(withActive({ mask, maskOn: true }), { op: "mask", n: 1 });
     maskEdit = true;
   }
@@ -675,8 +736,15 @@
     if (busy || !layer || layers.length >= MAX_LAYERS) return;
     const canvas = makeCanvas(docW, docH);
     const ctx = canvas.getContext("2d")!;
-    clipToSelection(ctx);
-    ctx.drawImage(selection ? masked(layer) : layer.canvas, 0, 0);
+    if (selection?.kind === "mask") {
+      ctx.drawImage(masked(layer), 0, 0);
+      ctx.globalCompositeOperation = "destination-in";
+      ctx.drawImage(effectiveSelectionMask(selection), 0, 0);
+      ctx.globalCompositeOperation = "source-over";
+    } else {
+      clipToSelection(ctx);
+      ctx.drawImage(selection ? masked(layer) : layer.canvas, 0, 0);
+    }
     const hadSelection = !!selection;
     if (hadSelection) selection = null;
     insertAbove({
@@ -699,8 +767,16 @@
     }
     const lifted = makeCanvas(docW, docH);
     const lctx = lifted.getContext("2d")!;
-    clipToSelection(lctx);
-    lctx.drawImage(masked(activeLayer), 0, 0);
+    const maskCanvas = selection.kind === "mask" ? effectiveSelectionMask(selection) : null;
+    if (maskCanvas) {
+      lctx.drawImage(masked(activeLayer), 0, 0);
+      lctx.globalCompositeOperation = "destination-in";
+      lctx.drawImage(maskCanvas, 0, 0);
+      lctx.globalCompositeOperation = "source-over";
+    } else {
+      clipToSelection(lctx);
+      lctx.drawImage(masked(activeLayer), 0, 0);
+    }
 
     if (!layerBounds({ ...activeLayer, canvas: lifted })) return false;
 
@@ -720,8 +796,14 @@
     if (cut) {
       const cleared = copyCanvas(activeLayer.canvas);
       const cctx = cleared.getContext("2d")!;
-      clipToSelection(cctx);
-      cctx.clearRect(0, 0, docW, docH);
+      if (maskCanvas) {
+        cctx.globalCompositeOperation = "destination-out";
+        cctx.drawImage(maskCanvas, 0, 0);
+        cctx.globalCompositeOperation = "source-over";
+      } else {
+        clipToSelection(cctx);
+        cctx.clearRect(0, 0, docW, docH);
+      }
       next = [
         ...layers.slice(0, index),
         { ...activeLayer, canvas: cleared, text: null },
@@ -795,27 +877,52 @@
   // ------------------------------------------------------------- selection
 
   function selectionOutline(sel: Selection): Path2D {
+    if (sel.kind === "mask") return sel.outline;
     const path = new Path2D();
     sel.points.forEach(([x, y], i) => (i === 0 ? path.moveTo(x, y) : path.lineTo(x, y)));
     path.closePath();
     return path;
   }
 
-  /** Restrict drawing on a document-sized context to the selection, if any. */
+  function effectiveSelectionMask(sel: Extract<Selection, { kind: "mask" }>): HTMLCanvasElement {
+    if (!sel.inverted) return sel.mask;
+    const out = makeCanvas(docW, docH);
+    const ctx = out.getContext("2d")!;
+    ctx.fillStyle = "#ffffff";
+    ctx.fillRect(0, 0, docW, docH);
+    ctx.globalCompositeOperation = "destination-out";
+    ctx.drawImage(sel.mask, 0, 0);
+    return out;
+  }
+
+  function selectionRectBounds(sel: Selection): Rect | null {
+    if (sel.kind === "poly") {
+      return selectionBounds(sel.points, sel.inverted, docW, docH);
+    }
+    return sel.inverted ? { x: 0, y: 0, w: docW, h: docH } : sel.bounds;
+  }
+
+  /** Restrict drawing on a document-sized context to a polygonal selection, if any. */
   function clipToSelection(ctx: CanvasRenderingContext2D) {
-    if (!selection) return;
+    if (!selection || selection.kind !== "poly") return;
     const path = selectionOutline(selection);
     if (selection.inverted) path.rect(0, 0, docW, docH);
     ctx.clip(path, "evenodd");
   }
 
   function selectAll() {
-    selection = { points: [[0, 0], [docW, 0], [docW, docH], [0, docH]], inverted: false };
+    selection = { kind: "poly", points: [[0, 0], [docW, 0], [docW, docH], [0, docH]], inverted: false };
   }
 
   function invertSelection() {
     if (!selection) selectAll();
-    else selection = { ...selection, inverted: !selection.inverted };
+    else {
+      selection = { ...selection, inverted: !selection.inverted };
+      if (selection.kind === "mask" && sam3MaskBase64) {
+        sam3Inverted = selection.inverted;
+        void rebuildSam3Overlay();
+      }
+    }
   }
 
   /** Alt+Backspace: fill the selection (or the layer) with the brush colour. On a mask it hides. */
@@ -824,6 +931,24 @@
     if (busy || !layer || !layer.visible) return;
     const canvas = copyCanvas(onMask && layer.mask ? layer.mask : layer.canvas);
     const ctx = canvas.getContext("2d")!;
+    if (selection?.kind === "mask") {
+      const maskCanvas = effectiveSelectionMask(selection);
+      if (onMask) {
+        ctx.globalCompositeOperation = "destination-out";
+        ctx.drawImage(maskCanvas, 0, 0);
+        commit(withActive({ mask: canvas }), { op: "mask", n: 1 });
+        return;
+      }
+      const paint = makeCanvas(docW, docH);
+      const pctx = paint.getContext("2d")!;
+      pctx.fillStyle = color;
+      pctx.fillRect(0, 0, docW, docH);
+      pctx.globalCompositeOperation = "destination-in";
+      pctx.drawImage(maskCanvas, 0, 0);
+      ctx.drawImage(paint, 0, 0);
+      commit(withActive({ canvas, text: null }), { op: "fill", n: 1 });
+      return;
+    }
     clipToSelection(ctx);
     if (onMask) {
       ctx.clearRect(0, 0, docW, docH);
@@ -841,6 +966,18 @@
     if (busy || !layer || !layer.visible || !selection) return;
     const canvas = copyCanvas(onMask && layer.mask ? layer.mask : layer.canvas);
     const ctx = canvas.getContext("2d")!;
+    if (selection.kind === "mask") {
+      const maskCanvas = effectiveSelectionMask(selection);
+      if (onMask) {
+        ctx.drawImage(maskCanvas, 0, 0);
+        commit(withActive({ mask: canvas }), { op: "mask", n: 1 });
+        return;
+      }
+      ctx.globalCompositeOperation = "destination-out";
+      ctx.drawImage(maskCanvas, 0, 0);
+      commit(withActive({ canvas, text: null }), { op: "clear", n: 1 });
+      return;
+    }
     clipToSelection(ctx);
     if (onMask) {
       ctx.fillRect(0, 0, docW, docH);
@@ -849,6 +986,139 @@
     }
     ctx.clearRect(0, 0, docW, docH);
     commit(withActive({ canvas, text: null }), { op: "clear", n: 1 });
+  }
+
+  function clearSam3Points() {
+    if (sam3DebounceTimer) {
+      clearTimeout(sam3DebounceTimer);
+      sam3DebounceTimer = null;
+    }
+    sam3RequestSeq += 1;
+    sam3Points = [];
+    sam3MaskBase64 = null;
+    sam3Inverted = false;
+    sam3OverlayCanvas = null;
+    sam3Running = false;
+    sam3Error = "";
+    if (selection?.kind === "mask") {
+      selection = null;
+    }
+  }
+
+  function clearSam3State() {
+    clearSam3Points();
+    sam3Prompt = "";
+  }
+
+  async function rebuildSam3Overlay() {
+    if (!sam3MaskBase64 || docW <= 0 || docH <= 0) {
+      sam3OverlayCanvas = null;
+      return;
+    }
+    const alphaCanvas = await decodeSam3MaskToAlphaCanvas(
+      sam3MaskBase64,
+      docW,
+      docH,
+      false,
+    );
+    const displayAlpha = sam3Inverted
+      ? await decodeSam3MaskToAlphaCanvas(sam3MaskBase64, docW, docH, true)
+      : alphaCanvas;
+    sam3OverlayCanvas = tintAlphaMaskCanvas(displayAlpha, "#38bdf8", 0.35);
+    const { outline, bounds } = buildAlphaMaskOutline(alphaCanvas);
+    if (bounds) {
+      selection = {
+        kind: "mask",
+        mask: alphaCanvas,
+        outline,
+        bounds,
+        inverted: sam3Inverted,
+      };
+    } else {
+      selection = null;
+    }
+  }
+
+  function scheduleSam3Run(delayMs = 180) {
+    if (sam3DebounceTimer) clearTimeout(sam3DebounceTimer);
+    sam3DebounceTimer = setTimeout(() => {
+      sam3DebounceTimer = null;
+      void runSam3();
+    }, delayMs);
+  }
+
+  async function runSam3() {
+    if (sam3DebounceTimer) {
+      clearTimeout(sam3DebounceTimer);
+      sam3DebounceTimer = null;
+    }
+    const positivePoints = sam3Points.filter((p) => p.positive).map((p) => ({ x: p.x, y: p.y }));
+    const negativePoints = sam3Points.filter((p) => !p.positive).map((p) => ({ x: p.x, y: p.y }));
+    const trimmedPrompt = sam3Prompt.trim();
+    if (positivePoints.length === 0 && negativePoints.length === 0 && !trimmedPrompt) {
+      sam3MaskBase64 = null;
+      sam3OverlayCanvas = null;
+      sam3Error = "";
+      return;
+    }
+    const flat = composite();
+    if (!flat) return;
+
+    const reqSeq = ++sam3RequestSeq;
+    sam3Running = true;
+    sam3Error = "";
+
+    try {
+      let out = flat;
+      if (!isNeutral(adjustments)) {
+        out = makeCanvas(flat.width, flat.height);
+        const ctx = out.getContext("2d", { willReadFrequently: true })!;
+        ctx.drawImage(flat, 0, 0);
+        const data = ctx.getImageData(0, 0, out.width, out.height);
+        applyAdjustments(data.data, data.width, data.height, adjustments, 1);
+        ctx.putImageData(data, 0, 0);
+      }
+      const dataUrl = out.toDataURL("image/png");
+      const comma = dataUrl.indexOf(",");
+      const imageBase64 = comma >= 0 ? dataUrl.slice(comma + 1) : dataUrl;
+
+      const result = await sam3SegmentImage({
+        imageBase64,
+        positivePoints,
+        negativePoints,
+        textPrompt: trimmedPrompt || null,
+        threshold: sam3Threshold,
+      });
+      if (reqSeq !== sam3RequestSeq) return;
+      sam3MaskBase64 = result.mask_base64;
+      await rebuildSam3Overlay();
+    } catch (e) {
+      if (reqSeq !== sam3RequestSeq) return;
+      const msg = e instanceof Error ? e.message : String(e);
+      sam3Error = msg.replace(/^Error:\s*/, "");
+    } finally {
+      if (reqSeq === sam3RequestSeq) {
+        sam3Running = false;
+      }
+    }
+  }
+
+  async function handleDownloadSam3() {
+    downloadingSam3 = true;
+    sam3Error = "";
+    try {
+      await downloadModel(
+        SAM3_MODEL_SPEC.url,
+        SAM3_MODEL_SPEC.category,
+        SAM3_MODEL_SPEC.filename,
+        SAM3_MODEL_SPEC.sha256,
+      );
+      await models.refresh();
+    } catch (e) {
+      sam3Error = e instanceof Error ? e.message : String(e);
+    } finally {
+      downloadingSam3 = false;
+    }
   }
 
   // -------------------------------------------------------------- painting
@@ -1542,6 +1812,10 @@
     ctx.imageSmoothingQuality = "high";
     ctx.drawImage(src, panX, panY, w, h);
 
+    if (tool === "sam3" && sam3OverlayCanvas && selection?.kind === "mask") {
+      ctx.drawImage(sam3OverlayCanvas, panX, panY, w, h);
+    }
+
     if (selection) {
       // Two offset dash passes read on any background.
       ctx.save();
@@ -1556,6 +1830,31 @@
       ctx.lineDashOffset = 5 / zoom;
       ctx.strokeStyle = "#000000";
       ctx.stroke(path);
+      ctx.restore();
+    }
+
+    if (tool === "sam3" && sam3Points.length > 0) {
+      ctx.save();
+      for (const pt of sam3Points) {
+        const px = panX + pt.x * zoom;
+        const py = panY + pt.y * zoom;
+        ctx.beginPath();
+        ctx.arc(px, py, 7, 0, Math.PI * 2);
+        ctx.fillStyle = pt.positive ? "#10b981" : "#ef4444";
+        ctx.fill();
+        ctx.lineWidth = 1.5;
+        ctx.strokeStyle = "#ffffff";
+        ctx.stroke();
+
+        ctx.beginPath();
+        ctx.moveTo(px - 3.5, py);
+        ctx.lineTo(px + 3.5, py);
+        if (pt.positive) {
+          ctx.moveTo(px, py - 3.5);
+          ctx.lineTo(px, py + 3.5);
+        }
+        ctx.stroke();
+      }
       ctx.restore();
     }
 
@@ -1644,6 +1943,8 @@
     void stageH;
     void crop;
     void selection;
+    void sam3Points;
+    void sam3OverlayCanvas;
     void hover;
     void tool;
     void spaceDown;
@@ -1679,7 +1980,7 @@
     const bounds = layerBounds(activeLayer);
     if (!bounds) return null;
     if (tool === "move" && selection && !onMask && layers.length < MAX_LAYERS) {
-      const sel = selectionBounds(selection.points, selection.inverted, docW, docH);
+      const sel = selectionRectBounds(selection);
       return sel ? intersectRect(bounds, sel) : null;
     }
     return bounds;
@@ -1750,6 +2051,16 @@
     const panning = spaceDown || e.button === 1 || (tool === "hand" && e.button === 0);
     if (panning) {
       drag = { kind: "pan", x: e.clientX, y: e.clientY, panX, panY };
+    } else if (tool === "sam3" && (e.button === 0 || e.button === 2) && !saving) {
+      e.preventDefault();
+      const positive = e.button === 0 && !e.altKey;
+      sam3Points = [
+        ...sam3Points,
+        { x: Math.round(clampX(ix)), y: Math.round(clampY(iy)), positive },
+      ];
+      sam3Error = "";
+      scheduleSam3Run();
+      return;
     } else if (e.button !== 0 || saving) {
       return;
     } else if (tool === "zoom") {
@@ -1846,7 +2157,7 @@
       const y0 = Math.round(r.y);
       const x1 = Math.round(r.x + r.w);
       const y1 = Math.round(r.y + r.h);
-      selection = x1 > x0 && y1 > y0 ? { points: [[x0, y0], [x1, y0], [x1, y1], [x0, y1]], inverted: false } : null;
+      selection = x1 > x0 && y1 > y0 ? { kind: "poly", points: [[x0, y0], [x1, y0], [x1, y1], [x0, y1]], inverted: false } : null;
     } else if (drag.kind === "lasso") {
       const last = drag.points[drag.points.length - 1];
       const px = clampX(ix);
@@ -1854,7 +2165,7 @@
       // Skip sub-pixel jitter so the outline stays light.
       if (Math.hypot(px - last[0], py - last[1]) * zoom >= 2) {
         drag.points.push([px, py]);
-        selection = drag.points.length >= 3 ? { points: [...drag.points], inverted: false } : null;
+        selection = drag.points.length >= 3 ? { kind: "poly", points: [...drag.points], inverted: false } : null;
       }
     } else {
       const dx = (e.clientX - drag.x) / zoom;
@@ -1995,6 +2306,30 @@
     imageEditor.close();
   }
 
+  async function sendEditorTo(target: "controlnet" | "img2img" | "inpainting") {
+    if (busy || stroke || layers.length === 0) return;
+    sendOpen = false;
+    saving = true;
+    error = "";
+    try {
+      const bytes = await renderPng();
+      const name = outputName();
+      const ok =
+        target === "controlnet"
+          ? await useImageBytesAsControl(bytes, name)
+          : await sendImageBytesToEditMode(bytes, name, target);
+      if (ok) {
+        imageEditor.close();
+        onSwitchToGenerate?.();
+      }
+    } catch (e) {
+      console.error(`Image editor: failed to send to ${target}:`, e);
+      error = locale.t("editor.save_failed");
+    } finally {
+      saving = false;
+    }
+  }
+
   // -------------------------------------------------------------- keyboard
 
   /** True only for fields that take text, so sliders and the colour swatch keep shortcuts working. */
@@ -2013,6 +2348,7 @@
     if (key === "escape") {
       e.preventDefault();
       if (textInput && e.target === textInput) textInput.blur();
+      else if (sendOpen) sendOpen = false;
       else if (presetNaming) presetNaming = false;
       else if (sizeOpen) sizeOpen = false;
       else if (tool === "crop") cancelCrop();
@@ -2139,6 +2475,32 @@
     };
   });
 
+  onMount(() => {
+    let unlistenDl: (() => void) | null = null;
+    void ipcListen("download:progress", (event: any) => {
+      const data = event.payload as {
+        filename: string;
+        downloaded: number;
+        total: number;
+        done: boolean;
+      };
+      if (data.filename !== SAM3_MODEL_SPEC.filename) return;
+      if (data.done) {
+        sam3DlBytes = 0;
+        sam3DlTotal = 0;
+      } else {
+        sam3DlBytes = data.downloaded;
+        sam3DlTotal = data.total;
+      }
+    }).then((fn) => {
+      unlistenDl = fn;
+    });
+    return () => {
+      unlistenDl?.();
+      if (sam3DebounceTimer) clearTimeout(sam3DebounceTimer);
+    };
+  });
+
   const barButton =
     "flex items-center justify-center w-8 h-8 rounded-md text-neutral-300 hover:bg-neutral-800 hover:text-neutral-100 transition-colors disabled:opacity-35 disabled:hover:bg-transparent disabled:cursor-default";
   const optionButton =
@@ -2152,6 +2514,7 @@
     { tool: "crop", icon: Crop },
     { tool: "marquee", icon: SquareDashed, gap: true },
     { tool: "lasso", icon: Lasso },
+    { tool: "sam3", icon: WandSparkles },
     { tool: "brush", icon: Brush, gap: true },
     { tool: "eraser", icon: Eraser },
     { tool: "clone", icon: Stamp },
@@ -2219,6 +2582,46 @@
         {:else if error && phase === "ready"}
           <span class="px-2 text-xs text-red-400">{error}</span>
         {/if}
+        <div class="relative">
+          <button
+            type="button"
+            class="flex items-center gap-1.5 h-8 px-2.5 rounded-md bg-neutral-800 hover:bg-neutral-700 text-neutral-100 text-xs font-medium transition-colors disabled:opacity-40"
+            title={locale.t("editor.send_to")}
+            aria-expanded={sendOpen}
+            disabled={busy}
+            onclick={() => (sendOpen = !sendOpen)}
+          >
+            <Send size={13} />
+            {locale.t("editor.send_to")}
+          </button>
+          {#if sendOpen}
+            <div class="absolute top-full right-0 z-20 mt-1 w-44 rounded-lg bg-neutral-900 border border-neutral-700 shadow-xl py-1 text-xs">
+              <button
+                type="button"
+                class="w-full px-3 py-1.5 text-left text-neutral-200 hover:bg-neutral-800 transition-colors"
+                onclick={() => sendEditorTo("img2img")}
+              >
+                {locale.t("editor.send_to_img2img")}
+              </button>
+              <button
+                type="button"
+                class="w-full px-3 py-1.5 text-left text-neutral-200 hover:bg-neutral-800 transition-colors"
+                onclick={() => sendEditorTo("inpainting")}
+              >
+                {locale.t("editor.send_to_inpaint")}
+              </button>
+              {#if !generation.isNovelAi && !generation.isComfyPartner}
+                <button
+                  type="button"
+                  class="w-full px-3 py-1.5 text-left text-indigo-300 hover:bg-neutral-800 transition-colors"
+                  onclick={() => sendEditorTo("controlnet")}
+                >
+                  {locale.t("editor.send_to_controlnet")}
+                </button>
+              {/if}
+            </div>
+          {/if}
+        </div>
         <button type="button" class={barButton} title={locale.t("editor.save_file")} aria-label={locale.t("editor.save_file")} disabled={busy} onclick={saveAsFile}><Download size={16} /></button>
         <button type="button" class="flex items-center gap-1.5 h-8 px-3 rounded-md bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-medium transition-colors disabled:opacity-40" title={locale.t("editor.save")} disabled={busy} onclick={saveToGallery}><Save size={14} />{locale.t("common.save")}</button>
       {/if}
@@ -2338,6 +2741,89 @@
           disabled={busy || !selection || !activeLayer?.visible || onMask || layers.length >= MAX_LAYERS}
           onclick={() => liftSelectionToLayer(false, true)}
         >{locale.t("editor.select.copy_layer")}</button>
+      {:else if tool === "sam3"}
+        <span class="flex items-center gap-1 font-medium text-sky-300 mr-1">
+          {locale.t("canvas.sam3.tool")}
+          <InfoTip text={locale.t("canvas.sam3.tip")} />
+        </span>
+        {#if !sam3Installed}
+          <span class="text-amber-300">{locale.t("canvas.sam3.model_missing")}</span>
+          <button
+            type="button"
+            disabled={downloadingSam3}
+            onclick={handleDownloadSam3}
+            class="h-7 px-2.5 rounded bg-amber-600 hover:bg-amber-500 text-white text-[11px] font-medium transition-colors disabled:opacity-50"
+          >
+            {downloadingSam3
+              ? sam3DlTotal > 0
+                ? `${Math.round((sam3DlBytes / sam3DlTotal) * 100)}%`
+                : locale.t("canvas.sam3.downloading")
+              : locale.t("canvas.sam3.download_button", { size: SAM3_MODEL_SPEC.size })}
+          </button>
+        {:else}
+          <input
+            type="text"
+            bind:value={sam3Prompt}
+            onkeydown={(e) => {
+              if (e.key === "Enter" && sam3CanDetect) {
+                e.preventDefault();
+                void runSam3();
+              }
+            }}
+            placeholder={locale.t("canvas.sam3.prompt_placeholder")}
+            class="w-40 h-7 px-2 rounded bg-neutral-800 border border-neutral-700 text-xs text-neutral-100 placeholder:text-neutral-500 focus:outline-none focus:border-sky-500 select-text"
+          />
+          <label class="flex items-center gap-1 text-[11px] text-neutral-400 mx-1">
+            <span>{locale.t("canvas.sam3.threshold")}</span>
+            <input
+              type="range"
+              min="0.1"
+              max="0.95"
+              step="0.05"
+              bind:value={sam3Threshold}
+              onchange={() => {
+                if (sam3Points.length > 0 || sam3Prompt.trim()) void runSam3();
+              }}
+              class="w-16 accent-sky-400"
+            />
+            <span class="tabular-nums text-neutral-300 w-7">{sam3Threshold.toFixed(2)}</span>
+          </label>
+          {#if sam3Points.length > 0}
+            <span class="tabular-nums text-[11px] text-neutral-400 mr-1">
+              <span class="text-emerald-400">+{sam3PosCount}</span>/<span class="text-red-400">-{sam3NegCount}</span>
+            </span>
+          {/if}
+          <button type="button" class={optionButton} disabled={!sam3CanDetect} onclick={() => void runSam3()}>
+            {sam3Running ? locale.t("canvas.sam3.detecting") : locale.t("canvas.sam3.detect")}
+          </button>
+          <button
+            type="button"
+            class={toggleChip(sam3Inverted)}
+            disabled={busy || !selection}
+            onclick={invertSelection}
+          >{locale.t("canvas.sam3.invert")}</button>
+          <button
+            type="button"
+            class={optionButton}
+            disabled={busy || !selection || !activeLayer || !!activeLayer.mask}
+            onclick={addMask}
+          >{locale.t("editor.sam3.add_layer_mask")}</button>
+          <button
+            type="button"
+            class={optionButton}
+            disabled={busy || !selection || !activeLayer?.visible || onMask || layers.length >= MAX_LAYERS}
+            onclick={() => liftSelectionToLayer(false, true)}
+          >{locale.t("editor.select.copy_layer")}</button>
+          <button
+            type="button"
+            class={optionButton}
+            disabled={sam3Points.length === 0 && !sam3MaskBase64 && !sam3Prompt}
+            onclick={clearSam3State}
+          >{locale.t("canvas.sam3.clear_points")}</button>
+        {/if}
+        {#if sam3Error}
+          <span class="text-[11px] text-red-400 truncate max-w-48" title={sam3Error}>{sam3Error}</span>
+        {/if}
       {:else}
         <button type="button" class={optionButton} onclick={() => fitView()}>{locale.t("editor.fit")}</button>
         <button type="button" class={optionButton} onclick={() => zoomTo(1)}>100%</button>
@@ -2373,6 +2859,7 @@
         onpointerup={onPointerUp}
         onpointercancel={onPointerUp}
         onpointerleave={() => (hover = null)}
+        oncontextmenu={(e) => e.preventDefault()}
       >
         <canvas bind:this={viewEl} class="absolute inset-0 w-full h-full"></canvas>
         {#if phase === "error"}

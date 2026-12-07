@@ -1,8 +1,15 @@
-import { uploadImageBytes } from "../utils/api.js";
+import { sam3SegmentImage, uploadImageBytes } from "../utils/api.js";
+import { decodeSam3MaskToAlphaCanvas } from "../utils/sam3.js";
 import { generation } from "./generation.svelte.js";
 import { locale } from "./locale.svelte.js";
 
-export type ToolType = "brush" | "eraser" | "rectFill" | "lasso" | "eyedropper" | "move" | "view" | "transform";
+export type ToolType = "brush" | "eraser" | "rectFill" | "lasso" | "sam3" | "eyedropper" | "move" | "view" | "transform";
+
+export interface Sam3PointEntry {
+  x: number;
+  y: number;
+  positive: boolean;
+}
 
 export interface CanvasLayer {
   id: string;
@@ -91,6 +98,21 @@ class CanvasStore {
   maskOverlayOpacity = $state(0.45);
   maskOverlayVisible = $state(true);
 
+  // SAM3 Magic Select state
+  sam3Points = $state<Sam3PointEntry[]>([]);
+  sam3TextPrompt = $state("");
+  sam3Threshold = $state(0.5);
+  sam3MaskBase64 = $state<string | null>(null);
+  sam3MaskWidth = $state(0);
+  sam3MaskHeight = $state(0);
+  sam3Inverted = $state(false);
+  sam3Running = $state(false);
+  sam3Error = $state<string | null>(null);
+  private _sam3RequestSeq = 0;
+  private _sam3DebounceTimer: ReturnType<typeof setTimeout> | null = null;
+  private _sam3CompositeProvider: (() => HTMLCanvasElement | null) | null = null;
+  private _sam3MaskApplier: ((alphaCanvas: HTMLCanvasElement) => Promise<void>) | null = null;
+
   // UI state
   isCanvasMode = $state(false);
   isPointerOverStage = $state(false);
@@ -153,6 +175,125 @@ class CanvasStore {
 
   getStageRef(): any {
     return this._stageRef;
+  }
+
+  setSam3Handlers(
+    compositeProvider: (() => HTMLCanvasElement | null) | null,
+    maskApplier: ((alphaCanvas: HTMLCanvasElement) => Promise<void>) | null,
+  ) {
+    this._sam3CompositeProvider = compositeProvider;
+    this._sam3MaskApplier = maskApplier;
+  }
+
+  addSam3Point(x: number, y: number, positive: boolean, autoRun = true) {
+    const px = Math.max(0, Math.min(this.canvasWidth - 1, Math.round(x)));
+    const py = Math.max(0, Math.min(this.canvasHeight - 1, Math.round(y)));
+    this.sam3Points = [...this.sam3Points, { x: px, y: py, positive }];
+    this.sam3Error = null;
+    if (autoRun) {
+      this.scheduleSam3Run();
+    }
+  }
+
+  toggleSam3Invert() {
+    this.sam3Inverted = !this.sam3Inverted;
+  }
+
+  clearSam3Points() {
+    if (this._sam3DebounceTimer) {
+      clearTimeout(this._sam3DebounceTimer);
+      this._sam3DebounceTimer = null;
+    }
+    this._sam3RequestSeq += 1;
+    this.sam3Points = [];
+    this.sam3MaskBase64 = null;
+    this.sam3MaskWidth = 0;
+    this.sam3MaskHeight = 0;
+    this.sam3Inverted = false;
+    this.sam3Running = false;
+    this.sam3Error = null;
+  }
+
+  clearSam3() {
+    this.clearSam3Points();
+    this.sam3TextPrompt = "";
+  }
+
+  scheduleSam3Run(delayMs = 180) {
+    if (this._sam3DebounceTimer) {
+      clearTimeout(this._sam3DebounceTimer);
+    }
+    this._sam3DebounceTimer = setTimeout(() => {
+      this._sam3DebounceTimer = null;
+      void this.runSam3();
+    }, delayMs);
+  }
+
+  async runSam3() {
+    if (this._sam3DebounceTimer) {
+      clearTimeout(this._sam3DebounceTimer);
+      this._sam3DebounceTimer = null;
+    }
+    const positivePoints = this.sam3Points
+      .filter((p) => p.positive)
+      .map((p) => ({ x: p.x, y: p.y }));
+    const negativePoints = this.sam3Points
+      .filter((p) => !p.positive)
+      .map((p) => ({ x: p.x, y: p.y }));
+    const trimmedPrompt = this.sam3TextPrompt.trim();
+
+    if (positivePoints.length === 0 && negativePoints.length === 0 && !trimmedPrompt) {
+      this.sam3MaskBase64 = null;
+      this.sam3Error = null;
+      return;
+    }
+
+    const sourceCanvas = this._sam3CompositeProvider?.() ?? null;
+    if (!sourceCanvas) {
+      this.sam3Error = locale.t("canvas.editor_not_ready");
+      return;
+    }
+
+    const reqSeq = ++this._sam3RequestSeq;
+    this.sam3Running = true;
+    this.sam3Error = null;
+
+    try {
+      const dataUrl = sourceCanvas.toDataURL("image/png");
+      const commaIdx = dataUrl.indexOf(",");
+      const imageBase64 = commaIdx >= 0 ? dataUrl.slice(commaIdx + 1) : dataUrl;
+      const result = await sam3SegmentImage({
+        imageBase64,
+        positivePoints,
+        negativePoints,
+        textPrompt: trimmedPrompt || null,
+        threshold: this.sam3Threshold,
+      });
+      if (reqSeq !== this._sam3RequestSeq) return;
+      this.sam3MaskBase64 = result.mask_base64;
+      this.sam3MaskWidth = result.width;
+      this.sam3MaskHeight = result.height;
+    } catch (err) {
+      if (reqSeq !== this._sam3RequestSeq) return;
+      const msg = err instanceof Error ? err.message : String(err);
+      this.sam3Error = msg.replace(/^Error:\s*/, "");
+    } finally {
+      if (reqSeq === this._sam3RequestSeq) {
+        this.sam3Running = false;
+      }
+    }
+  }
+
+  async applySam3ToMask() {
+    if (!this.sam3MaskBase64 || !this._sam3MaskApplier) return;
+    const alphaCanvas = await decodeSam3MaskToAlphaCanvas(
+      this.sam3MaskBase64,
+      this.canvasWidth,
+      this.canvasHeight,
+      this.sam3Inverted,
+    );
+    await this._sam3MaskApplier(alphaCanvas);
+    this.clearSam3Points();
   }
 
   // Derived
@@ -920,6 +1061,7 @@ class CanvasStore {
 
   // Canvas init — creates default layers
   initCanvas(width: number, height: number) {
+    this.clearSam3();
     this.canvasWidth = width;
     this.canvasHeight = height;
     this.layers = [];

@@ -688,6 +688,20 @@ impl GpuManager {
         workflow: serde_json::Value,
         client_id: &str,
     ) -> Result<(u32, crate::comfyui::types::PromptResponse), AppError> {
+        let (wid, resp, _) = self
+            .submit_prompt_to_worker_tracked(worker_id, workflow, client_id)
+            .await?;
+        Ok((wid, resp))
+    }
+
+    /// Submit to a specific worker and report whether this call acquired the
+    /// exclusive worker reservation (`true`) or queued behind an active run (`false`).
+    pub(crate) async fn submit_prompt_to_worker_tracked(
+        &self,
+        worker_id: u32,
+        workflow: serde_json::Value,
+        client_id: &str,
+    ) -> Result<(u32, crate::comfyui::types::PromptResponse, bool), AppError> {
         let worker = self
             .worker(worker_id)
             .ok_or_else(|| AppError::Other("The selected GPU worker is unavailable.".into()))?;
@@ -695,9 +709,10 @@ impl GpuManager {
         loop {
             let status = *worker.status.read().await;
             if status == WorkerStatus::Running {
-                return self
+                let (wid, resp) = self
                     .do_submit_to_server_queue(&worker, workflow, client_id)
-                    .await;
+                    .await?;
+                return Ok((wid, resp, false));
             }
             if status != WorkerStatus::Idle {
                 return Err(AppError::Other(
@@ -705,7 +720,8 @@ impl GpuManager {
                 ));
             }
             if worker.try_reserve() {
-                return self.do_submit(&worker, workflow, client_id).await;
+                let (wid, resp) = self.do_submit(&worker, workflow, client_id).await?;
+                return Ok((wid, resp, true));
             }
             if tokio::time::Instant::now() >= deadline {
                 return Err(AppError::Other(

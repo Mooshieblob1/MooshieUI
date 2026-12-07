@@ -29,7 +29,10 @@
     naiPostProcessModalAvailable,
   } from "../../stores/naiImageEnhance.svelte.js";
   import { lazyThumbnail } from "../../utils/lazyThumbnail.js";
-  import { uploadOutputImageForGenerationInput } from "../../utils/galleryActions.js";
+  import {
+    uploadOutputImageForGenerationInput,
+    useOutputImageAsControl,
+  } from "../../utils/galleryActions.js";
   import {
     normalizeGenerationInputBytes,
     prepareOutputImageForEditMode,
@@ -334,6 +337,12 @@
 
   async function inpaintImage(image: OutputImage) {
     await loadImageForMode(image, "inpainting");
+  }
+
+  async function useAsControlImage(image: OutputImage) {
+    if (await useOutputImageAsControl(image)) {
+      onSwitchToGenerate?.();
+    }
   }
 
   async function upscaleImage(image: OutputImage) {
@@ -1789,6 +1798,9 @@
                     {#if !isVideoImage(image)}
                       <button class="px-2 py-1 text-[11px] rounded bg-[#FFCC00] hover:bg-[#FFDD4D] text-black font-semibold" onclick={() => img2imgImage(image)}>{locale.t("gallery.i2i")}</button>
                       <button class="px-2 py-1 text-[11px] rounded bg-[#FFCC00] hover:bg-[#FFDD4D] text-black font-semibold" onclick={() => inpaintImage(image)}>{locale.t("gallery.inpaint")}</button>
+                      {#if !generation.isNovelAi && !generation.isComfyPartner}
+                        <button class="px-2 py-1 text-[11px] rounded bg-neutral-800 hover:bg-neutral-700 text-indigo-300 font-medium" onclick={() => void useAsControlImage(image)}>{locale.t("gallery.use_as_control")}</button>
+                      {/if}
                       <button class="px-2 py-1 text-[11px] rounded bg-[#FFCC00] hover:bg-[#FFDD4D] text-black font-semibold" onclick={() => imageEditor.open(image, image.url ?? null)}>{locale.t("gallery.edit")}</button>
                       {#if !image.is_upscaled}
                         <button class="px-2 py-1 text-[11px] rounded bg-[#FFCC00] hover:bg-[#FFDD4D] text-black font-semibold" onclick={() => upscaleImage(image)}>{locale.t("gallery.upscale")}</button>
@@ -1906,6 +1918,9 @@
                         {#if !isVideoImage(image)}
                           <button class="w-7 h-7 flex items-center justify-center rounded bg-[#FFCC00]/95 hover:bg-[#FFCC00] text-black text-[11px] font-bold shadow" title={locale.t("gallery.img2img")} onclick={(e) => { e.stopPropagation(); img2imgImage(image); }}>I2I</button>
                           <button class="w-7 h-7 flex items-center justify-center rounded bg-[#FFCC00]/95 hover:bg-[#FFCC00] text-black shadow" title={locale.t("gallery.inpaint")} onclick={(e) => { e.stopPropagation(); inpaintImage(image); }}>✎</button>
+                          {#if !generation.isNovelAi && !generation.isComfyPartner}
+                            <button class="w-7 h-7 flex items-center justify-center rounded bg-neutral-900/90 hover:bg-neutral-800 text-indigo-300 text-[10px] font-bold shadow border border-indigo-500/40" title={locale.t("gallery.use_as_control")} aria-label={locale.t("gallery.use_as_control")} onclick={(e) => { e.stopPropagation(); void useAsControlImage(image); }}>CN</button>
+                          {/if}
                           <button class="w-7 h-7 flex items-center justify-center rounded bg-[#FFCC00]/95 hover:bg-[#FFCC00] text-black shadow" title={locale.t("gallery.edit")} aria-label={locale.t("gallery.edit")} onclick={(e) => { e.stopPropagation(); imageEditor.open(image, image.url ?? null); }}><svg xmlns="http://www.w3.org/2000/svg" class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.25" stroke-linecap="round" stroke-linejoin="round"><path d="M6 2v14a2 2 0 0 0 2 2h14"/><path d="M18 22V8a2 2 0 0 0-2-2H2"/></svg></button>
                           {#if !image.is_upscaled}
                             <button class="w-7 h-7 flex items-center justify-center rounded bg-[#FFCC00]/95 hover:bg-[#FFCC00] text-black shadow" title={locale.t("gallery.upscale")} onclick={(e) => { e.stopPropagation(); upscaleImage(image); }}>+</button>
@@ -2084,6 +2099,19 @@
       >
         {locale.t("gallery.open_viewer")}
       </button>
+      {#if !isVideoImage(ctxImg) && !generation.isNovelAi && !generation.isComfyPartner}
+        <button
+          type="button"
+          role="menuitem"
+          class="w-full text-left px-3 py-1.5 text-indigo-300 hover:bg-neutral-800 transition-colors"
+          onclick={() => {
+            tileContextMenu = null;
+            void useAsControlImage(ctxImg);
+          }}
+        >
+          {locale.t("gallery.use_as_control")}
+        </button>
+      {/if}
       {#if !isVideoImage(ctxImg) && ctxImg.gallery_filename}
         <button
           type="button"

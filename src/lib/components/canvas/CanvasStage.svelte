@@ -7,6 +7,7 @@
   import { progress } from "../../stores/progress.svelte.js";
   import { shortcuts } from "../../stores/shortcuts.svelte.js";
   import { isTypingTarget } from "../../utils/shortcuts.js";
+  import { decodeSam3MaskToAlphaCanvas, tintAlphaMaskCanvas } from "../../utils/sam3.js";
   import ColorTooltip from "../ui/ColorTooltip.svelte";
 
   // Hide the editable inpaint mask while a finished result is being previewed, so
@@ -38,6 +39,11 @@
   let persistedMaskLayer: Konva.Layer | null = null;
   let persistedMaskNode: Konva.Image | null = null;
   let lastMaskSource: string | null = null;
+  // SAM3 preview mask layer
+  let sam3OverlayLayer: Konva.Layer | null = null;
+  let sam3MaskNode: Konva.Image | null = null;
+  let sam3MaskSeq = 0;
+  let sam3PointsGroup: Konva.Group | null = null;
   // UI overlay layer (brush cursor, bounding box)
   let uiLayer: Konva.Layer | null = null;
 
@@ -99,6 +105,7 @@
     thumbRafs.clear();
     // Drop the restore callback so a stale closure can't fire after unmount.
     canvasHistory.setOnRestored(null);
+    canvas.setSam3Handlers(null, null);
     if (stage) {
       stage.destroy();
       stage = null;
@@ -174,9 +181,18 @@
     // Create Konva layers for each canvas layer
     syncKonvaLayers();
 
+    // SAM3 Magic Select overlay layer
+    sam3OverlayLayer = new Konva.Layer({ listening: false });
+    stage.add(sam3OverlayLayer);
+
     // UI overlay layer
     uiLayer = new Konva.Layer({ listening: false });
     stage.add(uiLayer);
+
+    sam3PointsGroup = new Konva.Group({ listening: false });
+    uiLayer.add(sam3PointsGroup);
+
+    canvas.setSam3Handlers(getSam3SourceCanvas, applySam3MaskCanvas);
 
     // Brush cursor
     brushCursor = new Konva.Circle({
@@ -234,6 +250,7 @@
       if (kLayer) kLayer.moveToTop();
     }
 
+    sam3OverlayLayer?.moveToTop();
     uiLayer?.moveToTop();
   }
 
@@ -509,8 +526,8 @@
       borderRect.strokeWidth(1 / zoom);
     }
 
-    // Apply to all content layers (bg + reference + persisted mask + canvas layers), but NOT the UI layer.
-    const layers = [bgLayer, refLayer, persistedMaskLayer, ...konvaLayers.values()];
+    // Apply to all content layers (bg + reference + persisted mask + canvas layers + sam3 overlay), but NOT the UI layer.
+    const layers = [bgLayer, refLayer, persistedMaskLayer, ...konvaLayers.values(), sam3OverlayLayer];
     for (const layer of layers) {
       if (!layer) continue;
       layer.scaleX(zoom);
@@ -519,6 +536,7 @@
       layer.y(panY);
     }
 
+    renderSam3Points();
     stage.batchDraw();
   }
 
@@ -684,6 +702,16 @@
       isPanning = true;
       lastPointerPos = stage!.getPointerPosition();
       e.evt.preventDefault();
+      return;
+    }
+
+    // SAM3 Magic Select: Left-click = positive (+), Right-click or Alt+click = negative (-)
+    if (canvas.activeTool === "sam3" && (evt.button === 0 || evt.button === 2)) {
+      e.evt.preventDefault();
+      const pos = getCanvasPos(e);
+      if (!pos) return;
+      const positive = evt.button === 0 && !evt.altKey;
+      canvas.addSam3Point(pos.x, pos.y, positive);
       return;
     }
 
@@ -1176,7 +1204,13 @@
     }
 
     // Hold Alt for a quick eyedropper; release restores the previous tool.
-    if (e.altKey && !isAltEyedropper && !e.repeat && canvas.activeTool !== "eyedropper") {
+    if (
+      e.altKey &&
+      !isAltEyedropper &&
+      !e.repeat &&
+      canvas.activeTool !== "eyedropper" &&
+      canvas.activeTool !== "sam3"
+    ) {
       isAltEyedropper = true;
       canvas.setTool("eyedropper");
       e.preventDefault();
@@ -1301,6 +1335,159 @@
     updatePersistedMaskOverlay(canvas.persistedMaskPreviewUrl);
   });
 
+  async function updateSam3MaskOverlay() {
+    if (!sam3OverlayLayer) return;
+    const seq = ++sam3MaskSeq;
+    const b64 = canvas.sam3MaskBase64;
+    if (!b64) {
+      if (sam3MaskNode) {
+        sam3MaskNode.destroy();
+        sam3MaskNode = null;
+      }
+      sam3OverlayLayer.batchDraw();
+      return;
+    }
+
+    try {
+      const alphaCanvas = await decodeSam3MaskToAlphaCanvas(
+        b64,
+        canvas.canvasWidth,
+        canvas.canvasHeight,
+        canvas.sam3Inverted,
+      );
+      if (seq !== sam3MaskSeq || !sam3OverlayLayer) return;
+      const tinted = tintAlphaMaskCanvas(alphaCanvas, "#38bdf8", 0.48);
+      if (!sam3MaskNode) {
+        sam3MaskNode = new Konva.Image({
+          image: tinted,
+          x: 0,
+          y: 0,
+          width: canvas.canvasWidth,
+          height: canvas.canvasHeight,
+          listening: false,
+        });
+        sam3OverlayLayer.add(sam3MaskNode);
+      } else {
+        sam3MaskNode.image(tinted);
+        sam3MaskNode.width(canvas.canvasWidth);
+        sam3MaskNode.height(canvas.canvasHeight);
+      }
+      sam3OverlayLayer.batchDraw();
+    } catch {
+      // Ignore transient decode failures when mask updates rapidly
+    }
+  }
+
+  function renderSam3Points() {
+    if (!sam3PointsGroup || !uiLayer) return;
+    sam3PointsGroup.destroyChildren();
+    const { zoom, panX, panY } = canvas.viewport;
+    for (const pt of canvas.sam3Points) {
+      const sx = pt.x * zoom + panX;
+      const sy = pt.y * zoom + panY;
+      sam3PointsGroup.add(
+        new Konva.Circle({
+          x: sx,
+          y: sy,
+          radius: 7,
+          fill: pt.positive ? "#10b981" : "#ef4444",
+          stroke: "#ffffff",
+          strokeWidth: 1.5,
+          listening: false,
+        }),
+      );
+      sam3PointsGroup.add(
+        new Konva.Line({
+          points: [sx - 3.5, sy, sx + 3.5, sy],
+          stroke: "#ffffff",
+          strokeWidth: 1.5,
+          lineCap: "round",
+          listening: false,
+        }),
+      );
+      if (pt.positive) {
+        sam3PointsGroup.add(
+          new Konva.Line({
+            points: [sx, sy - 3.5, sx, sy + 3.5],
+            stroke: "#ffffff",
+            strokeWidth: 1.5,
+            lineCap: "round",
+            listening: false,
+          }),
+        );
+      }
+    }
+    uiLayer.batchDraw();
+  }
+
+  $effect(() => {
+    void canvas.sam3MaskBase64;
+    void canvas.sam3Inverted;
+    void canvas.canvasWidth;
+    void canvas.canvasHeight;
+    void updateSam3MaskOverlay();
+  });
+
+  $effect(() => {
+    void canvas.sam3Points;
+    renderSam3Points();
+  });
+
+  function getSam3SourceCanvas(): HTMLCanvasElement | null {
+    if (!stage) return null;
+    const offscreen = document.createElement("canvas");
+    offscreen.width = canvas.canvasWidth;
+    offscreen.height = canvas.canvasHeight;
+    const ctx = offscreen.getContext("2d");
+    if (!ctx) return null;
+
+    if (refImageNode) {
+      const img = refImageNode.image();
+      if (img) {
+        ctx.drawImage(
+          img,
+          refImageNode.x(),
+          refImageNode.y(),
+          refImageNode.width(),
+          refImageNode.height(),
+        );
+      }
+    }
+
+    const raster = getRasterComposite();
+    if (raster) {
+      ctx.drawImage(raster, 0, 0);
+    }
+
+    return offscreen;
+  }
+
+  async function applySam3MaskCanvas(alphaCanvas: HTMLCanvasElement) {
+    const target = getMaskTargetLayer();
+    if (!target) return;
+    const { layer, kLayer } = target;
+    canvas.markMaskEdited();
+    canvasHistory.snapshot(layer.id);
+
+    const tinted = tintAlphaMaskCanvas(
+      alphaCanvas,
+      canvas.maskOverlayColor,
+      isInpaintMaskMode() ? Math.min(canvas.brushSettings.opacity, 0.45) : 0.45,
+    );
+    const kImage = new Konva.Image({
+      image: tinted,
+      x: 0,
+      y: 0,
+      width: canvas.canvasWidth,
+      height: canvas.canvasHeight,
+      listening: false,
+    });
+    kLayer.add(kImage);
+    kLayer.batchDraw();
+    scheduleThumbRefresh(layer.id);
+    await autoCommitMaskIfNeeded();
+  }
+
   // Public API for export
   export function getRasterComposite(): HTMLCanvasElement | null {
     if (!stage) return null;
@@ -1398,7 +1585,7 @@
     const tool = canvas.activeTool;
     if (isPanning || tool === "view") return "cursor-grab";
     if (tool === "move") return "cursor-move";
-    if (tool === "eyedropper" || tool === "lasso") return "cursor-crosshair";
+    if (tool === "eyedropper" || tool === "lasso" || tool === "sam3") return "cursor-crosshair";
     if (tool === "brush" || tool === "eraser") return "cursor-none";
     return "cursor-default";
   }

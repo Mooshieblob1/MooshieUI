@@ -12,6 +12,7 @@ pub mod moody_moss;
 pub mod music;
 pub mod outpainting;
 pub mod rife;
+pub mod sam3;
 pub mod segment_detail;
 pub mod splat;
 pub mod style_ref;
