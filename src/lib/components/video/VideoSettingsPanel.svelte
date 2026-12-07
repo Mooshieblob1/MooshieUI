@@ -20,6 +20,7 @@
     getModels,
     getComputeCapability,
     getConfig,
+    hasHfToken,
     installH3Teacache,
     installH3Turbo,
     getH3UpscalerStatus,
@@ -66,9 +67,35 @@
     h3TierForDiffusionModel,
   } from "../../utils/h3Models.js";
   import type { H3ModelCategory, H3ModelFile, H3TierId } from "../../utils/h3Models.js";
+  import {
+    LTX_DEFAULT_PRESET,
+    LTX_MODEL_PAGE_URL,
+    LTX_STACK_PRESETS,
+    isLtxModelFilename,
+    ltxPresetForDiffusion,
+    ltxStackFiles,
+    type LtxModelCategory,
+    type LtxModelFile,
+    type LtxPresetId,
+  } from "../../utils/ltxModels.js";
+  import {
+    findWanVideoLowNoisePartner,
+    isWanVideoDiffusionFilename,
+    wanDiffusionChoices,
+    wanLightX2vLoras,
+    wanVideoStackEntries,
+    type WanVideoModelFile,
+  } from "../../utils/wanVideoModels.js";
   import { RIFE_MULTIPLIERS, RIFE_SCALE_FACTORS, interpolatedFps } from "../../utils/rife.js";
   import { scrollCapture } from "../../utils/scrollCapture.js";
-  import type { OutputImage, VideoAcceleration, VideoAspectRatio, VideoVariant } from "../../types/index.js";
+  import type {
+    OutputImage,
+    VideoAcceleration,
+    VideoAspectRatio,
+    VideoEngine,
+    VideoVariant,
+    VideoWanMode,
+  } from "../../types/index.js";
   import EditableValue from "../ui/EditableValue.svelte";
   import InfoTip from "../ui/InfoTip.svelte";
   import GalleryPickerModal from "../gallery/GalleryPickerModal.svelte";
@@ -142,6 +169,9 @@
   let selectedTier = $state<H3TierId>(H3_DEFAULT_TIER);
   /** One-shot latch so the auto-resolve only overrides the user's pick once. */
   let tierResolved = $state(false);
+  let selectedLtxPreset = $state<LtxPresetId>(LTX_DEFAULT_PRESET);
+  let ltxPresetResolved = $state(false);
+  let hfTokenConfigured = $state<boolean | null>(null);
   let downloadingStack = $state(false);
   /** Filename of the single file a per-row button is currently fetching. */
   let downloadingFile = $state<string | null>(null);
@@ -181,8 +211,20 @@
   const dimensions = $derived(generation.videoDimensions);
   let randomSeed = $derived(generation.seed === "-1");
 
-  const isComfyCloud = $derived(generation.videoUseComfyCloud);
+  const isH3 = $derived(generation.videoEngine === "minimax_h3");
+  const isLtx = $derived(generation.videoEngine === "ltx25");
+  const isWan = $derived(generation.videoEngine === "wan22");
+  const isComfyCloud = $derived(isH3 && generation.videoUseComfyCloud);
+  const wanIsDual = $derived(isWan && generation.videoWanDualExpert && generation.videoWanMode !== "ti2v_5b");
   const comfySpec = $derived(comfyVideoModelSpec(generation.videoComfyModel));
+  const showsFrameSlots = $derived(
+    isLtx || (isH3 && generation.videoVariant === "fl2va") || (isWan && generation.videoWanMode !== "t2v"),
+  );
+  const showsLastFrameSlot = $derived(
+    (isH3 && generation.videoVariant === "fl2va" && !(isComfyCloud && !comfySpec.supportsLastFrame)) ||
+      isLtx ||
+      (isWan && generation.videoWanMode === "i2v"),
+  );
   const comfyCostUsd = $derived(
     isComfyCloud
       ? estimateComfyH3CostUsd(
@@ -211,31 +253,8 @@
   );
 
   const slots = $derived<FrameSlot[]>(
-    generation.videoVariant === "fl2va"
-      ? [
-          {
-            key: "first",
-            label: locale.t("generation.video.first_frame"),
-            filename: generation.videoFirstFrame,
-            assign: (value) => (generation.videoFirstFrame = value),
-            assignAspect: (value) => (generation.videoFirstFrameAspect = value),
-          },
-          // Hidden rather than overwritten while the first frame doubles as the
-          // last one, so a separately uploaded last frame comes back on untick.
-          ...(generation.videoFirstFrameAsLast || (isComfyCloud && !comfySpec.supportsLastFrame)
-            ? []
-            : [
-                {
-                  key: "last",
-                  label: locale.t("generation.video.last_frame"),
-                  filename: generation.videoLastFrame,
-                  assign: (value: string | null) => (generation.videoLastFrame = value),
-                  assignAspect: (value: string | null) =>
-                    (generation.videoLastFrameAspect = value),
-                },
-              ]),
-        ]
-      : Array.from({ length: visibleRefSlots }, (_, index) => ({
+    isH3 && generation.videoVariant === "ref2va"
+      ? Array.from({ length: visibleRefSlots }, (_, index) => ({
           key: `ref${index}`,
           label: locale.t("generation.video.ref_slot", { index: index + 1 }),
           filename: generation.videoRefImages[index] ?? null,
@@ -244,14 +263,40 @@
               i === index ? value : current,
             );
           },
-        })),
+        }))
+      : showsFrameSlots
+        ? [
+            {
+              key: "first",
+              label: locale.t("generation.video.first_frame"),
+              filename: generation.videoFirstFrame,
+              assign: (value) => (generation.videoFirstFrame = value),
+              assignAspect: (value) => (generation.videoFirstFrameAspect = value),
+            },
+            // Hidden rather than overwritten while the first frame doubles as the
+            // last one, so a separately uploaded last frame comes back on untick.
+            ...(generation.videoFirstFrameAsLast || !showsLastFrameSlot
+              ? []
+              : [
+                  {
+                    key: "last",
+                    label: locale.t("generation.video.last_frame"),
+                    filename: generation.videoLastFrame,
+                    assign: (value: string | null) => (generation.videoLastFrame = value),
+                    assignAspect: (value: string | null) =>
+                      (generation.videoLastFrameAspect = value),
+                  },
+                ]),
+          ]
+        : [],
   );
 
-  /** The store list ComfyUI scans for a given H3 category. */
-  function listFor(category: H3ModelCategory): string[] {
+  /** The store list ComfyUI scans for a given local video category. */
+  function listFor(category: H3ModelCategory | LtxModelCategory): string[] {
     if (category === "diffusion_models") return models.diffusionModels;
     if (category === "text_encoders") return models.textEncoders;
     if (category === "loras") return models.loras;
+    if (category === "latent_upscale_models") return models.latentUpscaleModels;
     return models.vaes;
   }
 
@@ -261,7 +306,7 @@
    * the workflow needs that exact string, so match on the basename and return
    * whatever the scan reported.
    */
-  function installedName(file: H3ModelFile): string | null {
+  function installedName(file: { filename: string; category: H3ModelCategory | LtxModelCategory }): string | null {
     const wanted = file.filename.toLowerCase();
     return (
       listFor(file.category).find((entry) => {
@@ -279,6 +324,41 @@
   const tierDownloadBytes = $derived(
     missingTierFiles.reduce((total, file) => total + file.sizeBytes, 0),
   );
+
+  const ltxPresetSpec = $derived(LTX_STACK_PRESETS.find((p) => p.id === selectedLtxPreset) ?? null);
+  const ltxFiles = $derived(
+    ltxStackFiles(selectedLtxPreset, generation.videoTwoStageUpscale),
+  );
+  const missingLtxFiles = $derived(
+    ltxFiles.filter((entry) => installedName(entry.file) === null).map((entry) => entry.file),
+  );
+  const ltxDownloadBytes = $derived(
+    missingLtxFiles.reduce((total, file) => total + file.sizeBytes, 0),
+  );
+
+  const wanEntries = $derived(
+    wanVideoStackEntries(generation.videoWanMode, generation.videoWanDualExpert),
+  );
+  const missingWanFiles = $derived(
+    wanEntries.filter((entry) => installedName(entry.file) === null).map((entry) => entry.file),
+  );
+  const wanDownloadBytes = $derived(
+    missingWanFiles.reduce((total, file) => total + file.sizeBytes, 0),
+  );
+  const wanTurboLoraFiles = $derived(wanLightX2vLoras(generation.videoWanMode));
+  const missingWanTurboLoras = $derived(
+    wanTurboLoraFiles.filter((file) => installedName(file) === null),
+  );
+  const wanHighChoices = $derived(
+    wanDiffusionChoices(models.diffusionModels, generation.videoWanMode, "high"),
+  );
+  const wanLowChoices = $derived(
+    wanDiffusionChoices(models.diffusionModels, generation.videoWanMode, "low"),
+  );
+  const ltxDiffusionChoices = $derived.by(() => {
+    const matched = models.diffusionModels.filter((m) => isLtxModelFilename(m));
+    return matched.length > 0 ? matched : models.diffusionModels;
+  });
   /** NVFP4 runs anywhere but is only worth picking on Blackwell. */
   const tierUnderpowered = $derived(
     selectedTier === "nvfp4" &&
@@ -454,9 +534,13 @@
       detectedVramGb = null;
     }
     try {
-      const config = await getConfig();
+      const [config, hasToken] = await Promise.all([
+        getConfig(),
+        hasHfToken().catch(() => false),
+      ]);
       vramMode = config.vram_mode;
       canInstallLocally = config.server_mode === "autolaunch";
+      hfTokenConfigured = Boolean(config.hf_token_configured || hasToken);
     } catch {
       vramMode = null;
     }
@@ -538,18 +622,112 @@
     if (changed) generation.saveSettings();
   }
 
-  /**
-   * Resolve the tier once per session, then keep the store's model fields in
-   * step with what is on disk. Settles after one extra pass because the writes
-   * `applyStack()` makes match what it just read.
-   */
-  $effect(() => {
-    // Tracked so a `models.refresh()` (post-download, post-restart) re-runs this.
-    void models.diffusionModels;
-    void models.textEncoders;
-    void models.vaes;
-    if (models.loading || !hardwareProbed) return;
+  function applyLtxStack() {
+    if (selectedLtxPreset === "custom") return;
+    const preset = LTX_STACK_PRESETS.find((p) => p.id === selectedLtxPreset);
+    if (!preset) return;
+    const next = {
+      videoDiffusionModel: installedName(preset.diffusion),
+      videoClipModel: installedName(preset.textEncoder),
+      videoVaeModel: installedName(preset.videoVae),
+      videoAudioVaeModel: installedName(preset.audioVae),
+      videoLatentUpscaler:
+        installedName(preset.latentUpscaler) ?? models.latentUpscaleModels[0] ?? null,
+    };
+    let changed = false;
+    for (const [key, value] of Object.entries(next) as [keyof typeof next, string | null][]) {
+      if (generation[key] !== value) {
+        generation[key] = value;
+        changed = true;
+      }
+    }
+    if (changed) generation.saveSettings();
+  }
 
+  function resolveLtxPreset(): LtxPresetId {
+    const fromStore = ltxPresetForDiffusion(generation.videoDiffusionModel);
+    if (fromStore) return fromStore;
+    if (generation.videoDiffusionModel && isLtxModelFilename(generation.videoDiffusionModel)) {
+      return "custom";
+    }
+    for (const preset of LTX_STACK_PRESETS) {
+      if (installedName(preset.diffusion) !== null) return preset.id;
+    }
+    return LTX_DEFAULT_PRESET;
+  }
+
+  function applyWanStack() {
+    const entries = wanVideoStackEntries(generation.videoWanMode, generation.videoWanDualExpert);
+    const diffEntry = entries.find((e) => e.slot === "diffusion");
+    const lowEntry = entries.find((e) => e.slot === "low_noise");
+    const clipEntry = entries.find((e) => e.slot === "text_encoder");
+    const vaeEntry = entries.find((e) => e.slot === "vae");
+
+    let diff = diffEntry ? installedName(diffEntry.file) : null;
+    if (!diff) {
+      const fallback = wanDiffusionChoices(models.diffusionModels, generation.videoWanMode, "high").find(
+        (m) => isWanVideoDiffusionFilename(m),
+      );
+      diff = fallback ?? null;
+    }
+
+    let low: string | null = null;
+    if (generation.videoWanDualExpert && generation.videoWanMode !== "ti2v_5b") {
+      low =
+        (lowEntry ? installedName(lowEntry.file) : null) ??
+        findWanVideoLowNoisePartner(diff, models.diffusionModels);
+    }
+
+    let clip = clipEntry ? installedName(clipEntry.file) : null;
+    if (!clip) {
+      clip =
+        models.textEncoders.find((c) => {
+          const lower = c.toLowerCase();
+          return lower.includes("umt5") || lower.includes("wan");
+        }) ?? null;
+    }
+
+    let vae = vaeEntry ? installedName(vaeEntry.file) : null;
+    if (!vae) {
+      const want5b = generation.videoWanMode === "ti2v_5b";
+      vae =
+        models.vaes.find((v) => {
+          const lower = v.toLowerCase();
+          return want5b
+            ? lower.includes("wan2.2") || lower.includes("wan2_2")
+            : lower.includes("wan_2.1") || lower.includes("wan2.1") || lower.includes("wan2_1");
+        }) ?? null;
+    }
+
+    const next = {
+      videoDiffusionModel: diff,
+      videoLowNoiseModel: low,
+      videoClipModel: clip,
+      videoVaeModel: vae,
+    };
+    let changed = false;
+    for (const [key, value] of Object.entries(next) as [keyof typeof next, string | null][]) {
+      if (generation[key] !== value) {
+        generation[key] = value;
+        changed = true;
+      }
+    }
+    if (changed) generation.saveSettings();
+  }
+
+  function applyActiveEngineStack() {
+    if (generation.videoEngine === "ltx25") {
+      if (!ltxPresetResolved) {
+        selectedLtxPreset = resolveLtxPreset();
+        ltxPresetResolved = true;
+      }
+      applyLtxStack();
+      return;
+    }
+    if (generation.videoEngine === "wan22") {
+      applyWanStack();
+      return;
+    }
     if (!tierResolved) {
       selectedTier = resolveTier();
       tierResolved = true;
@@ -559,6 +737,51 @@
     if (selectedTier !== "custom") {
       applyStack();
     }
+  }
+
+  function selectEngine(nextEngine: VideoEngine) {
+    if (generation.videoEngine === nextEngine) return;
+    generation.videoEngine = nextEngine;
+    if (nextEngine !== "minimax_h3") {
+      generation.videoUseComfyCloud = false;
+    }
+    if (nextEngine === "ltx25") {
+      if (generation.cfg > 1.5) generation.cfg = 1.0;
+      if (!generation.videoSampler) generation.videoSampler = "euler_ancestral";
+      ltxPresetResolved = false;
+    } else if (nextEngine === "wan22") {
+      if (generation.steps < 4 || generation.steps > 50) generation.steps = 20;
+      if (generation.cfg <= 1.2) generation.cfg = 3.5;
+      generation.videoSampler = "euler";
+      generation.videoScheduler = "simple";
+    }
+    stackError = null;
+    applyActiveEngineStack();
+    generation.saveSettings();
+  }
+
+  function selectWanMode(nextMode: VideoWanMode) {
+    if (generation.videoWanMode === nextMode) return;
+    generation.videoWanMode = nextMode;
+    if (nextMode === "t2v" && generation.videoAspectRatio === "auto") {
+      generation.videoAspectRatio = "16:9";
+    }
+    applyWanStack();
+    generation.saveSettings();
+  }
+
+  /**
+   * Resolve the active engine stack once per session, then keep the store's
+   * model fields in step with what is on disk.
+   */
+  $effect(() => {
+    // Tracked so a `models.refresh()` (post-download, post-restart) re-runs this.
+    void models.diffusionModels;
+    void models.textEncoders;
+    void models.vaes;
+    void models.latentUpscaleModels;
+    if (models.loading || !hardwareProbed) return;
+    applyActiveEngineStack();
   });
 
   /**
@@ -597,7 +820,9 @@
    * `ModelSelector.selectRecommended()` does. Sizes come from the registry so
    * the bars are meaningful before the first `download:progress` lands.
    */
-  async function runDownloads(files: H3ModelFile[]) {
+  async function runDownloads(
+    files: Array<{ filename: string; url: string; category: string; sizeBytes: number; sha256?: string }>,
+  ) {
     const seeded: Record<string, DlEntry> = {};
     for (const file of files) {
       seeded[file.filename] = {
@@ -635,14 +860,73 @@
     }
   }
 
+  async function downloadLtxStack() {
+    if (downloadingStack || missingLtxFiles.length === 0) return;
+    downloadingStack = true;
+    stackError = null;
+    try {
+      await runDownloads(missingLtxFiles);
+      applyLtxStack();
+    } catch (e) {
+      stackError = String(e);
+    } finally {
+      downloadingStack = false;
+    }
+  }
+
+  async function downloadWanStack() {
+    if (downloadingStack || missingWanFiles.length === 0) return;
+    downloadingStack = true;
+    stackError = null;
+    try {
+      await runDownloads(missingWanFiles);
+      applyWanStack();
+    } catch (e) {
+      stackError = String(e);
+    } finally {
+      downloadingStack = false;
+    }
+  }
+
+  async function downloadWanTurboLoras() {
+    if (downloadingStack || downloadingFile || missingWanTurboLoras.length === 0) return;
+    downloadingStack = true;
+    stackError = null;
+    try {
+      await runDownloads(missingWanTurboLoras);
+      const [highLora, lowLora] = wanTurboLoraFiles;
+      if (highLora) {
+        const installedHigh = installedName(highLora);
+        if (installedHigh && !generation.videoLoras.some((l) => l.name === installedHigh)) {
+          generation.addVideoLora(installedHigh);
+        }
+      }
+      if (lowLora && generation.videoWanDualExpert) {
+        const installedLow = installedName(lowLora);
+        if (installedLow && !generation.videoLowNoiseLoras.some((l) => l.name === installedLow)) {
+          generation.addVideoLowNoiseLora(installedLow);
+        }
+      }
+      generation.steps = 4;
+      generation.cfg = 1.0;
+      generation.saveSettings();
+    } catch (e) {
+      stackError = String(e);
+    } finally {
+      downloadingStack = false;
+    }
+  }
+
   /** Fetch one row's file. Same plumbing as the bulk button, one entry deep. */
-  async function downloadOne(file: H3ModelFile) {
+  async function downloadOne(
+    file: H3ModelFile | LtxModelFile | WanVideoModelFile,
+  ) {
     if (downloadingStack || downloadingFile) return;
     downloadingFile = file.filename;
     stackError = null;
     try {
       await runDownloads([file]);
-      applyStack();
+      applyActiveEngineStack();
     } catch (e) {
       stackError = String(e);
     } finally {
@@ -1056,6 +1340,33 @@
 </script>
 
 <div class="space-y-3" bind:this={dropZone}>
+  <!-- Local Video Engine -->
+  <div>
+    <span class="block text-xs text-neutral-400 mb-1.5">
+      {locale.t("generation.video.engine")}
+      <InfoTip text={locale.t("generation.video.engine_tip")} />
+    </span>
+    <div class="grid grid-cols-3 gap-1.5">
+      {#each [
+        { id: "minimax_h3", labelKey: "generation.video.engine_h3" },
+        { id: "ltx25", labelKey: "generation.video.engine_ltx25" },
+        { id: "wan22", labelKey: "generation.video.engine_wan22" },
+      ] as const as eng (eng.id)}
+        <button
+          type="button"
+          class="rounded-lg border px-2 py-2 text-center text-xs font-medium transition-colors {generation.videoEngine ===
+          eng.id
+            ? 'border-indigo-500 bg-indigo-500/15 text-indigo-100'
+            : 'border-neutral-700 bg-neutral-800/40 text-neutral-300 hover:border-neutral-600'}"
+          onclick={() => selectEngine(eng.id)}
+        >
+          {locale.t(eng.labelKey)}
+        </button>
+      {/each}
+    </div>
+  </div>
+
+  {#if isH3}
   <!-- Variant -->
   <div>
     <span class="block text-xs text-neutral-400 mb-1.5">
@@ -1080,6 +1391,51 @@
       {/each}
     </div>
   </div>
+  {:else if isWan}
+  <!-- Wan 2.2 Mode & Dual-Expert toggle -->
+  <div class="space-y-2">
+    <span class="block text-xs text-neutral-400">
+      {locale.t("generation.video.variant")}
+      <InfoTip text={locale.t("generation.video.wan_mode_tip")} />
+    </span>
+    <div class="grid grid-cols-3 gap-1.5">
+      {#each [
+        { id: "t2v", labelKey: "generation.video.wan_mode_t2v" },
+        { id: "i2v", labelKey: "generation.video.wan_mode_i2v" },
+        { id: "ti2v_5b", labelKey: "generation.video.wan_mode_ti2v_5b" },
+      ] as const as wm (wm.id)}
+        <button
+          type="button"
+          class="rounded-lg border px-2 py-2 text-center text-xs font-medium transition-colors {generation.videoWanMode ===
+          wm.id
+            ? 'border-indigo-500 bg-indigo-500/15 text-indigo-100'
+            : 'border-neutral-700 bg-neutral-800/40 text-neutral-300 hover:border-neutral-600'}"
+          onclick={() => selectWanMode(wm.id)}
+        >
+          {locale.t(wm.labelKey)}
+        </button>
+      {/each}
+    </div>
+    {#if generation.videoWanMode !== "ti2v_5b"}
+      <label class="flex items-center gap-2 text-xs text-neutral-300 cursor-pointer select-none">
+        <input
+          type="checkbox"
+          checked={generation.videoWanDualExpert}
+          onchange={(e) => {
+            generation.videoWanDualExpert = (e.currentTarget as HTMLInputElement).checked;
+            applyWanStack();
+            generation.saveSettings();
+          }}
+          class="h-4 w-4 accent-indigo-500 rounded"
+        />
+        <span>
+          {locale.t("generation.video.wan_dual_expert")}
+          <InfoTip text={locale.t("generation.video.wan_dual_expert_tip")} />
+        </span>
+      </label>
+    {/if}
+  </div>
+  {/if}
 
   {#if isComfyCloud}
     <div class="rounded-lg border border-indigo-500/30 bg-indigo-500/5 p-3 space-y-2.5">
@@ -1230,7 +1586,7 @@
       <p class="text-[11px] text-neutral-500 mt-1">
         {locale.t("generation.video.frame_count", {
           frames: generation.videoFrameLength,
-          fps: H3_FPS,
+          fps: generation.videoFps,
         })}
       </p>
     {/if}
@@ -1251,7 +1607,7 @@
       }}
       class="w-full bg-neutral-800 border border-neutral-700 rounded-lg px-3 py-2 text-sm text-neutral-100 focus:outline-none focus:border-indigo-500 transition-colors"
     >
-      {#if generation.videoVariant === "fl2va"}
+      {#if showsFrameSlots}
         <option value="auto">{locale.t("generation.video.aspect_ratio_auto")}</option>
       {/if}
       {#each (isComfyCloud ? comfySpec.aspectRatios : H3_ASPECT_RATIOS) as ratio (ratio)}
@@ -1362,7 +1718,7 @@
   <!-- This estimates the model and frame budget without CPU offloading, not a
        minimum card size or measured free memory. Custom stacks can run below
        this estimate. Both tiers are advisory and never block generation. -->
-  {#if !isComfyCloud && (vramVerdict === "tight" || vramVerdict === "over")}
+  {#if !isComfyCloud && isH3 && (vramVerdict === "tight" || vramVerdict === "over")}
     <div class="flex items-start gap-2 rounded-lg border px-3 py-2 text-xs {vramBannerClass}">
       <svg
         xmlns="http://www.w3.org/2000/svg"
@@ -1413,7 +1769,7 @@
 
   <!-- VRAM Mode "high" note - amber rather than red: the slowdown is measured,
        but it is a setting the user can undo in one click, not a failure -->
-  {#if !isComfyCloud && highVramWarning}
+  {#if !isComfyCloud && isH3 && highVramWarning}
     <div
       class="flex items-start gap-2 rounded-lg border border-amber-600/50 bg-amber-900/20 px-3 py-2 text-xs text-amber-200"
     >
@@ -1440,24 +1796,27 @@
     </div>
   {/if}
 
+  {#if slots.length > 0}
   <!-- Frame / reference slots -->
   <div class="space-y-2">
     <span class="block text-xs text-neutral-400">
-      {generation.videoVariant === "fl2va"
-        ? locale.t("generation.video.frames")
-        : locale.t("generation.video.ref_images")}
+      {isH3 && generation.videoVariant === "ref2va"
+        ? locale.t("generation.video.ref_images")
+        : locale.t("generation.video.frames")}
       <InfoTip
-        text={generation.videoVariant === "fl2va"
-          ? locale.t("generation.video.frames_tip")
-          : locale.t("generation.video.ref_images_tip")}
+        text={isH3 && generation.videoVariant === "ref2va"
+          ? locale.t("generation.video.ref_images_tip")
+          : locale.t("generation.video.frames_tip")}
       />
     </span>
 
-    {#if generation.videoVariant === "ref2va" && generation.videoRefImageFilenames.length === 0}
+    {#if isH3 && generation.videoVariant === "ref2va" && generation.videoRefImageFilenames.length === 0}
       <p class="text-[11px] text-amber-300">{locale.t("generation.video.ref_required")}</p>
+    {:else if isWan && generation.videoWanMode === "i2v" && !(generation.videoFirstFrame && generation.videoFirstFrame.trim())}
+      <p class="text-[11px] text-amber-300">{locale.t("generation.video.wan_i2v_first_required")}</p>
     {/if}
 
-    {#if generation.videoVariant === "ref2va" && refSlotsFree > 0}
+    {#if isH3 && generation.videoVariant === "ref2va" && refSlotsFree > 0}
       <button
         type="button"
         class="w-full px-3 py-1.5 rounded-lg border border-neutral-700 text-[11px] text-neutral-300 hover:border-indigo-500 hover:text-indigo-300 transition-colors"
@@ -1559,7 +1918,7 @@
       <p class="text-[11px] text-red-400">{uploadError}</p>
     {/if}
 
-    {#if generation.videoVariant === "fl2va"}
+    {#if showsLastFrameSlot}
       <div class="flex items-center gap-2">
         <input
           type="checkbox"
@@ -1583,6 +1942,7 @@
       {/if}
     {/if}
   </div>
+  {/if}
 
   {#if !isComfyCloud}
   <!-- Frame interpolation (RIFE) -->
@@ -1604,7 +1964,7 @@
     {#if generation.videoRifeEnabled}
       <p class="text-[11px] text-neutral-500">
         {locale.t("generation.video.rife_on_hint", {
-          fps: String(interpolatedFps(24, generation.videoRifeMultiplier)),
+          fps: String(interpolatedFps(generation.videoFps, generation.videoRifeMultiplier)),
         })}
       </p>
 
@@ -1716,7 +2076,7 @@
       {/if}
     {:else}
       <p class="text-[11px] text-neutral-500">
-        {locale.t("generation.video.rife_off_hint", { fps: H3_FPS })}
+        {locale.t("generation.video.rife_off_hint", { fps: generation.videoFps })}
       </p>
     {/if}
 
@@ -1761,6 +2121,549 @@
     {/if}
   </div>
 
+  {#if isLtx}
+    <!-- LTX-2.5 2-stage latent upscaling & sampling -->
+    <div class="space-y-2 pt-1 border-t border-neutral-800">
+      <label class="flex items-center gap-2 text-xs text-neutral-300 pt-1 cursor-pointer select-none">
+        <input
+          type="checkbox"
+          checked={generation.videoTwoStageUpscale}
+          onchange={(e) => {
+            generation.videoTwoStageUpscale = (e.currentTarget as HTMLInputElement).checked;
+            generation.saveSettings();
+          }}
+          class="h-4 w-4 accent-indigo-500 rounded"
+        />
+        <span>
+          {locale.t("generation.video.ltx_two_stage")}
+          <InfoTip text={locale.t("generation.video.ltx_two_stage_tip")} />
+        </span>
+      </label>
+
+      {#if generation.videoTwoStageUpscale}
+        <div>
+          <label for="ltx-latent-upscaler" class="block text-[11px] text-neutral-400 mb-1">
+            {locale.t("generation.video.ltx_upscaler_model")}
+          </label>
+          <select
+            id="ltx-latent-upscaler"
+            value={generation.videoLatentUpscaler ?? ""}
+            onchange={(e) => {
+              generation.videoLatentUpscaler = (e.currentTarget as HTMLSelectElement).value || null;
+              generation.saveSettings();
+            }}
+            class="w-full bg-neutral-800 border border-neutral-700 rounded px-2 py-1.5 text-xs text-neutral-100 focus:outline-none focus:border-indigo-500 transition-colors"
+          >
+            <option value="">{locale.t("common.none")}</option>
+            {#each models.latentUpscaleModels as m (m)}
+              <option value={m}>{m}</option>
+            {/each}
+          </select>
+        </div>
+      {/if}
+
+      <div class="grid grid-cols-2 gap-2">
+        <div>
+          <label for="ltx-cfg" class="flex items-center justify-between text-[11px] text-neutral-400 mb-1">
+            <span>{locale.t("generation.sampler.cfg")}<InfoTip text={locale.t("generation.video.ltx_cfg_tip")} /></span>
+            <EditableValue
+              value={generation.cfg}
+              min={1}
+              max={15}
+              step={0.1}
+              decimals={1}
+              onchange={(v) => {
+                generation.cfg = v;
+                generation.saveSettings();
+              }}
+            />
+          </label>
+          <input
+            id="ltx-cfg"
+            type="range"
+            min="1"
+            max="10"
+            step="0.5"
+            bind:value={generation.cfg}
+            onchange={() => generation.saveSettings()}
+            class="w-full accent-indigo-500"
+          />
+        </div>
+        <div>
+          <label for="ltx-sampler" class="block text-[11px] text-neutral-400 mb-1">
+            {locale.t("generation.video.custom_sampler")}
+          </label>
+          <select
+            id="ltx-sampler"
+            value={generation.videoSampler ?? "euler_ancestral"}
+            onchange={(e) => {
+              generation.videoSampler = (e.currentTarget as HTMLSelectElement).value || "euler_ancestral";
+              generation.saveSettings();
+            }}
+            class="w-full bg-neutral-800 border border-neutral-700 rounded px-2 py-1.5 text-xs text-neutral-100 focus:outline-none focus:border-indigo-500 transition-colors"
+          >
+            {#each [...new Set(["euler_ancestral", "euler", "res_multistep", ...models.samplers])] as s (s)}
+              <option value={s}>{s}</option>
+            {/each}
+          </select>
+        </div>
+      </div>
+
+      <VideoLoraStack target="primary" />
+    </div>
+
+    <!-- LTX-2.5 Models -->
+    <div class="space-y-2 pt-1 border-t border-neutral-800">
+      <span class="block text-xs text-neutral-400 pt-2">
+        {locale.t("generation.video.models")}
+        <InfoTip text={locale.t("generation.video.ltx_models_tip")} />
+      </span>
+
+      <select
+        id="ltx-model-stack"
+        value={selectedLtxPreset}
+        onchange={(e) => {
+          selectedLtxPreset = (e.currentTarget as HTMLSelectElement).value as LtxPresetId;
+          ltxPresetResolved = true;
+          stackError = null;
+          applyLtxStack();
+          generation.saveSettings();
+        }}
+        class="w-full bg-neutral-800 border border-neutral-700 rounded-lg px-3 py-2 text-sm text-neutral-100 focus:outline-none focus:border-indigo-500 transition-colors"
+      >
+        {#each LTX_STACK_PRESETS as preset (preset.id)}
+          <option value={preset.id}>{locale.t(preset.labelKey)}</option>
+        {/each}
+        <option value="custom">{locale.t(H3_CUSTOM_TIER_LABEL_KEY)}</option>
+      </select>
+
+      {#if ltxPresetSpec?.requiresHfAuth}
+        <p class="text-[11px] text-amber-300">
+          {hfTokenConfigured
+            ? locale.t("generation.video.ltx_gated_license_hint")
+            : locale.t("generation.video.ltx_gated_token_hint")}
+          <a
+            href={LTX_MODEL_PAGE_URL}
+            target="_blank"
+            rel="noopener noreferrer"
+            class="underline text-indigo-300 hover:text-indigo-200 ml-1"
+          >
+            Lightricks/LTX-2.5
+          </a>
+        </p>
+      {/if}
+
+      {#if selectedLtxPreset === "custom"}
+        <div class="space-y-2">
+          <div>
+            <label for="ltx-diffusion-model" class="block text-[11px] text-neutral-400 mb-1">
+              {locale.t("generation.video.custom_diffusion_model")}
+            </label>
+            <select
+              id="ltx-diffusion-model"
+              value={generation.videoDiffusionModel ?? ""}
+              onchange={(e) => {
+                generation.videoDiffusionModel = (e.currentTarget as HTMLSelectElement).value || null;
+                generation.saveSettings();
+              }}
+              class="w-full bg-neutral-800 border border-neutral-700 rounded px-2 py-1.5 text-xs text-neutral-100 focus:outline-none focus:border-indigo-500 transition-colors"
+            >
+              <option value="">{locale.t("common.none")}</option>
+              {#each ltxDiffusionChoices as m (m)}
+                <option value={m}>{m}</option>
+              {/each}
+            </select>
+          </div>
+          <div>
+            <label for="ltx-clip-model" class="block text-[11px] text-neutral-400 mb-1">
+              {locale.t("generation.video.custom_clip_model")}
+            </label>
+            <select
+              id="ltx-clip-model"
+              value={generation.videoClipModel ?? ""}
+              onchange={(e) => {
+                generation.videoClipModel = (e.currentTarget as HTMLSelectElement).value || null;
+                generation.saveSettings();
+              }}
+              class="w-full bg-neutral-800 border border-neutral-700 rounded px-2 py-1.5 text-xs text-neutral-100 focus:outline-none focus:border-indigo-500 transition-colors"
+            >
+              <option value="">{locale.t("common.none")}</option>
+              {#each models.textEncoders as m (m)}
+                <option value={m}>{m}</option>
+              {/each}
+            </select>
+          </div>
+          <div>
+            <label for="ltx-vae-model" class="block text-[11px] text-neutral-400 mb-1">
+              {locale.t("generation.video.custom_vae_model")}
+            </label>
+            <select
+              id="ltx-vae-model"
+              value={generation.videoVaeModel ?? ""}
+              onchange={(e) => {
+                generation.videoVaeModel = (e.currentTarget as HTMLSelectElement).value || null;
+                generation.saveSettings();
+              }}
+              class="w-full bg-neutral-800 border border-neutral-700 rounded px-2 py-1.5 text-xs text-neutral-100 focus:outline-none focus:border-indigo-500 transition-colors"
+            >
+              <option value="">{locale.t("common.none")}</option>
+              {#each models.vaes as m (m)}
+                <option value={m}>{m}</option>
+              {/each}
+            </select>
+          </div>
+          <div>
+            <label for="ltx-audio-vae-model" class="block text-[11px] text-neutral-400 mb-1">
+              {locale.t("generation.video.custom_audio_vae_model")}
+            </label>
+            <select
+              id="ltx-audio-vae-model"
+              value={generation.videoAudioVaeModel ?? ""}
+              onchange={(e) => {
+                generation.videoAudioVaeModel = (e.currentTarget as HTMLSelectElement).value || null;
+                generation.saveSettings();
+              }}
+              class="w-full bg-neutral-800 border border-neutral-700 rounded px-2 py-1.5 text-xs text-neutral-100 focus:outline-none focus:border-indigo-500 transition-colors"
+            >
+              <option value="">{locale.t("common.none")}</option>
+              {#each models.vaes as m (m)}
+                <option value={m}>{m}</option>
+              {/each}
+            </select>
+          </div>
+        </div>
+      {:else}
+        <div class="space-y-1">
+          {#each ltxFiles as entry (entry.file.filename)}
+            {@const installed = installedName(entry.file) !== null}
+            <div class="flex items-center gap-2 text-[11px]">
+              <div class="min-w-0 flex-1">
+                <p class="text-neutral-300 truncate">{locale.t(entry.roleKey)}</p>
+                <p class="text-neutral-500 truncate" title={entry.file.filename}>{entry.file.filename}</p>
+              </div>
+              <span class="shrink-0 font-mono text-neutral-500">{locale.formatBytes(entry.file.sizeBytes)}</span>
+              {#if installed}
+                <svg class="w-3.5 h-3.5 shrink-0 text-emerald-400" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-label={locale.t("generation.video.stack_file_installed")} role="img">
+                  <path stroke-linecap="round" stroke-linejoin="round" stroke-width="3" d="M5 13l4 4L19 7" />
+                </svg>
+              {:else}
+                <button
+                  type="button"
+                  onclick={() => downloadOne(entry.file)}
+                  disabled={downloadingStack || downloadingFile !== null}
+                  class="shrink-0 px-2 py-1 rounded border border-neutral-700 text-neutral-300 hover:border-indigo-500 hover:text-indigo-300 disabled:opacity-50 transition-colors"
+                >
+                  {locale.t("generation.video.stack_download_one")}
+                </button>
+              {/if}
+            </div>
+          {/each}
+        </div>
+
+        {#if missingLtxFiles.length === 0}
+          <p class="text-[11px] text-neutral-500">{locale.t("generation.video.stack_ready")}</p>
+        {:else}
+          <p class="text-[11px] text-amber-300">
+            {locale.t("generation.video.stack_missing", {
+              count: missingLtxFiles.length,
+              total: ltxFiles.length,
+              size: locale.formatBytes(ltxDownloadBytes),
+            })}
+          </p>
+          <button
+            type="button"
+            onclick={downloadLtxStack}
+            disabled={downloadingStack || downloadingFile !== null}
+            class="w-full px-3 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-sm text-white transition-colors"
+          >
+            {downloadingStack
+              ? locale.t("generation.video.stack_downloading")
+              : locale.t("generation.video.stack_download", {
+                  count: missingLtxFiles.length,
+                  size: locale.formatBytes(ltxDownloadBytes),
+                })}
+          </button>
+        {/if}
+
+        {#if (downloadingStack || downloadingFile !== null) && dlOrder.length > 0}
+          {@render downloadRows()}
+        {/if}
+        {#if stackError}
+          <p class="text-[11px] text-red-400">{locale.t("generation.video.stack_download_failed", { error: stackError })}</p>
+        {/if}
+      {/if}
+    </div>
+  {:else if isWan}
+    <!-- Wan 2.2 sampling & LoRA stacks -->
+    <div class="space-y-2 pt-1 border-t border-neutral-800">
+      <div class="grid grid-cols-2 gap-2 pt-1">
+        <div>
+          <label for="wan-steps" class="flex items-center justify-between text-[11px] text-neutral-400 mb-1">
+            <span>{locale.t("generation.sampler.steps")}</span>
+            <EditableValue
+              value={generation.steps}
+              min={2}
+              max={60}
+              step={1}
+              onchange={(v) => {
+                generation.steps = Math.round(v);
+                generation.saveSettings();
+              }}
+            />
+          </label>
+          <input
+            id="wan-steps"
+            type="range"
+            min="2"
+            max="50"
+            step="1"
+            bind:value={generation.steps}
+            onchange={() => generation.saveSettings()}
+            class="w-full accent-indigo-500"
+          />
+        </div>
+        <div>
+          <label for="wan-cfg" class="flex items-center justify-between text-[11px] text-neutral-400 mb-1">
+            <span>{locale.t("generation.sampler.cfg")}</span>
+            <EditableValue
+              value={generation.cfg}
+              min={1}
+              max={15}
+              step={0.1}
+              decimals={1}
+              onchange={(v) => {
+                generation.cfg = v;
+                generation.saveSettings();
+              }}
+            />
+          </label>
+          <input
+            id="wan-cfg"
+            type="range"
+            min="1"
+            max="10"
+            step="0.5"
+            bind:value={generation.cfg}
+            onchange={() => generation.saveSettings()}
+            class="w-full accent-indigo-500"
+          />
+        </div>
+      </div>
+
+      <div class="grid grid-cols-2 gap-2">
+        <div>
+          <label for="wan-sampler" class="block text-[11px] text-neutral-400 mb-1">
+            {locale.t("generation.video.custom_sampler")}
+          </label>
+          <select
+            id="wan-sampler"
+            value={generation.videoSampler ?? "euler"}
+            onchange={(e) => {
+              generation.videoSampler = (e.currentTarget as HTMLSelectElement).value || "euler";
+              generation.saveSettings();
+            }}
+            class="w-full bg-neutral-800 border border-neutral-700 rounded px-2 py-1.5 text-xs text-neutral-100 focus:outline-none focus:border-indigo-500 transition-colors"
+          >
+            {#each [...new Set(["euler", "uni_pc", "dpmpp_2m", ...models.samplers])] as s (s)}
+              <option value={s}>{s}</option>
+            {/each}
+          </select>
+        </div>
+        <div>
+          <label for="wan-scheduler" class="block text-[11px] text-neutral-400 mb-1">
+            {locale.t("generation.video.custom_scheduler")}
+          </label>
+          <select
+            id="wan-scheduler"
+            value={generation.videoScheduler ?? "simple"}
+            onchange={(e) => {
+              generation.videoScheduler = (e.currentTarget as HTMLSelectElement).value || "simple";
+              generation.saveSettings();
+            }}
+            class="w-full bg-neutral-800 border border-neutral-700 rounded px-2 py-1.5 text-xs text-neutral-100 focus:outline-none focus:border-indigo-500 transition-colors"
+          >
+            {#each [...new Set(["simple", "normal", "beta", ...models.schedulers])] as s (s)}
+              <option value={s}>{s}</option>
+            {/each}
+          </select>
+        </div>
+      </div>
+
+      <VideoLoraStack target="primary" />
+      {#if wanIsDual}
+        <VideoLoraStack target="low_noise" />
+      {/if}
+    </div>
+
+    <!-- Wan 2.2 Models -->
+    <div class="space-y-2 pt-1 border-t border-neutral-800">
+      <span class="block text-xs text-neutral-400 pt-2">
+        {locale.t("generation.video.models")}
+        <InfoTip text={locale.t("generation.video.wan_models_tip")} />
+      </span>
+
+      <div class="space-y-2">
+        <div>
+          <label for="wan-diffusion-model" class="block text-[11px] text-neutral-400 mb-1">
+            {wanIsDual ? locale.t("generation.video.wan_role_high_noise") : locale.t("generation.video.custom_diffusion_model")}
+          </label>
+          <select
+            id="wan-diffusion-model"
+            value={generation.videoDiffusionModel ?? ""}
+            onchange={(e) => {
+              const next = (e.currentTarget as HTMLSelectElement).value || null;
+              generation.videoDiffusionModel = next;
+              if (wanIsDual && next) {
+                const partner = findWanVideoLowNoisePartner(next, models.diffusionModels);
+                if (partner) generation.videoLowNoiseModel = partner;
+              }
+              generation.saveSettings();
+            }}
+            class="w-full bg-neutral-800 border border-neutral-700 rounded px-2 py-1.5 text-xs text-neutral-100 focus:outline-none focus:border-indigo-500 transition-colors"
+          >
+            <option value="">{locale.t("common.none")}</option>
+            {#each wanHighChoices as m (m)}
+              <option value={m}>{m}</option>
+            {/each}
+          </select>
+        </div>
+
+        {#if wanIsDual}
+          <div>
+            <label for="wan-low-noise-model" class="block text-[11px] text-neutral-400 mb-1">
+              {locale.t("generation.video.wan_role_low_noise")}
+            </label>
+            <select
+              id="wan-low-noise-model"
+              value={generation.videoLowNoiseModel ?? ""}
+              onchange={(e) => {
+                generation.videoLowNoiseModel = (e.currentTarget as HTMLSelectElement).value || null;
+                generation.saveSettings();
+              }}
+              class="w-full bg-neutral-800 border border-neutral-700 rounded px-2 py-1.5 text-xs text-neutral-100 focus:outline-none focus:border-indigo-500 transition-colors"
+            >
+              <option value="">{locale.t("common.none")}</option>
+              {#each wanLowChoices as m (m)}
+                <option value={m}>{m}</option>
+              {/each}
+            </select>
+          </div>
+        {/if}
+
+        <div>
+          <label for="wan-clip-model" class="block text-[11px] text-neutral-400 mb-1">
+            {locale.t("generation.video.custom_clip_model")}
+          </label>
+          <select
+            id="wan-clip-model"
+            value={generation.videoClipModel ?? ""}
+            onchange={(e) => {
+              generation.videoClipModel = (e.currentTarget as HTMLSelectElement).value || null;
+              generation.saveSettings();
+            }}
+            class="w-full bg-neutral-800 border border-neutral-700 rounded px-2 py-1.5 text-xs text-neutral-100 focus:outline-none focus:border-indigo-500 transition-colors"
+          >
+            <option value="">{locale.t("common.none")}</option>
+            {#each models.textEncoders as m (m)}
+              <option value={m}>{m}</option>
+            {/each}
+          </select>
+        </div>
+
+        <div>
+          <label for="wan-vae-model" class="block text-[11px] text-neutral-400 mb-1">
+            {locale.t("generation.video.custom_vae_model")}
+          </label>
+          <select
+            id="wan-vae-model"
+            value={generation.videoVaeModel ?? ""}
+            onchange={(e) => {
+              generation.videoVaeModel = (e.currentTarget as HTMLSelectElement).value || null;
+              generation.saveSettings();
+            }}
+            class="w-full bg-neutral-800 border border-neutral-700 rounded px-2 py-1.5 text-xs text-neutral-100 focus:outline-none focus:border-indigo-500 transition-colors"
+          >
+            <option value="">{locale.t("common.none")}</option>
+            {#each models.vaes as m (m)}
+              <option value={m}>{m}</option>
+            {/each}
+          </select>
+        </div>
+      </div>
+
+      <div class="space-y-1 pt-1">
+        {#each wanEntries as entry (entry.file.filename)}
+          {@const installed = installedName(entry.file) !== null}
+          <div class="flex items-center gap-2 text-[11px]">
+            <div class="min-w-0 flex-1">
+              <p class="text-neutral-300 truncate">{locale.t(entry.roleKey)}</p>
+              <p class="text-neutral-500 truncate" title={entry.file.filename}>{entry.file.filename}</p>
+            </div>
+            <span class="shrink-0 font-mono text-neutral-500">{locale.formatBytes(entry.file.sizeBytes)}</span>
+            {#if installed}
+              <svg class="w-3.5 h-3.5 shrink-0 text-emerald-400" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-label={locale.t("generation.video.stack_file_installed")} role="img">
+                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="3" d="M5 13l4 4L19 7" />
+              </svg>
+            {:else}
+              <button
+                type="button"
+                onclick={() => downloadOne(entry.file)}
+                disabled={downloadingStack || downloadingFile !== null}
+                class="shrink-0 px-2 py-1 rounded border border-neutral-700 text-neutral-300 hover:border-indigo-500 hover:text-indigo-300 disabled:opacity-50 transition-colors"
+              >
+                {locale.t("generation.video.stack_download_one")}
+              </button>
+            {/if}
+          </div>
+        {/each}
+      </div>
+
+      {#if missingWanFiles.length === 0}
+        <p class="text-[11px] text-neutral-500">{locale.t("generation.video.stack_ready")}</p>
+      {:else}
+        <p class="text-[11px] text-amber-300">
+          {locale.t("generation.video.stack_missing", {
+            count: missingWanFiles.length,
+            total: wanEntries.length,
+            size: locale.formatBytes(wanDownloadBytes),
+          })}
+        </p>
+        <button
+          type="button"
+          onclick={downloadWanStack}
+          disabled={downloadingStack || downloadingFile !== null}
+          class="w-full px-3 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-sm text-white transition-colors"
+        >
+          {downloadingStack
+            ? locale.t("generation.video.stack_downloading")
+            : locale.t("generation.video.stack_download", {
+                count: missingWanFiles.length,
+                size: locale.formatBytes(wanDownloadBytes),
+              })}
+        </button>
+      {/if}
+
+      {#if wanTurboLoraFiles.length > 0 && missingWanTurboLoras.length > 0}
+        <button
+          type="button"
+          onclick={downloadWanTurboLoras}
+          disabled={downloadingStack || downloadingFile !== null}
+          class="w-full px-3 py-1.5 rounded-lg border border-neutral-700 bg-neutral-800 hover:border-indigo-500 text-xs text-neutral-200 disabled:opacity-50 transition-colors"
+        >
+          {locale.t("generation.video.wan_download_lightx2v", {
+            size: locale.formatBytes(missingWanTurboLoras.reduce((sum, f) => sum + f.sizeBytes, 0)),
+          })}
+        </button>
+      {/if}
+
+      {#if (downloadingStack || downloadingFile !== null) && dlOrder.length > 0}
+        {@render downloadRows()}
+      {/if}
+      {#if stackError}
+        <p class="text-[11px] text-red-400">{locale.t("generation.video.stack_download_failed", { error: stackError })}</p>
+      {/if}
+    </div>
+  {:else}
   <!-- The user's own H3 LoRAs, chained before the acceleration adapter. -->
   <VideoLoraStack />
 
@@ -2297,6 +3200,7 @@
       {/if}
     {/if}
   </div>
+  {/if}
   {/if}
 </div>
 

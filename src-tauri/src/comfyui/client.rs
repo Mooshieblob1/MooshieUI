@@ -19,6 +19,7 @@ fn is_optional_model_category(category: &str) -> bool {
             | "ultralytics"
             | "model_patches"
             | "optical_flow"
+            | "latent_upscale_models"
     )
 }
 
@@ -1493,6 +1494,8 @@ impl AppState {
                 "vae\\",
                 "upscale_models/",
                 "upscale_models\\",
+                "latent_upscale_models/",
+                "latent_upscale_models\\",
                 "ESRGAN/",
                 "ESRGAN\\",
                 "RealESRGAN/",
@@ -1535,6 +1538,8 @@ impl AppState {
                 "vae\\",
                 "upscale_models/",
                 "upscale_models\\",
+                "latent_upscale_models/",
+                "latent_upscale_models\\",
                 "ultralytics/",
                 "ultralytics\\",
                 "yolov8/",

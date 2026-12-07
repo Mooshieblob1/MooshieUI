@@ -613,6 +613,7 @@ fn is_structured_model_dir(path: &std::path::Path) -> bool {
         "vae",
         "VAE",
         "upscale_models",
+        "latent_upscale_models",
         "ESRGAN",
         "embeddings",
         "controlnet",
@@ -647,6 +648,8 @@ fn classify_flat_model_dir(path: &std::path::Path) -> &'static str {
         "checkpoints"
     } else if name.contains("vae") {
         "vae"
+    } else if name.contains("latent_upscale") || name.contains("latentupscale") {
+        "latent_upscale_models"
     } else if name.contains("upscale") || name.contains("esrgan") {
         "upscale_models"
     } else if name.contains("controlnet") || name.contains("control_net") {
@@ -800,6 +803,12 @@ fn build_extra_model_paths_yaml(model_dirs_str: &str) -> Option<(String, usize)>
                     "    models/optical_flow\n",
                     "    Models/optical_flow\n",
                     "    dlbackend/comfyui/models/optical_flow\n",
+                    "  latent_upscale_models: |\n",
+                    "    latent_upscale_models\n",
+                    "    LatentUpscaleModels\n",
+                    "    models/latent_upscale_models\n",
+                    "    Models/latent_upscale_models\n",
+                    "    dlbackend/comfyui/models/latent_upscale_models\n",
                 ),
                 idx = i + 1,
                 dir = quoted_dir
@@ -2950,6 +2959,13 @@ mod extra_model_paths_tests {
         assert!(yaml.contains("mooshieui_1:\n  base_path: \"/no/such/My LoRAs\"\n  loras: \".\"\n"));
         assert!(yaml.contains("mooshieui_2:\n  base_path: \"/no/such/vae\\\"x\"\n  vae: \".\"\n"));
         assert!(!yaml.contains("custom_nodes"));
+
+        let (latent_yaml, latent_count) =
+            build_extra_model_paths_yaml("/no/such/latent_upscale_models").unwrap();
+        assert_eq!(latent_count, 1);
+        assert!(latent_yaml.contains(
+            "mooshieui_1:\n  base_path: \"/no/such/latent_upscale_models\"\n  latent_upscale_models: \".\"\n"
+        ));
     }
 
     #[test]

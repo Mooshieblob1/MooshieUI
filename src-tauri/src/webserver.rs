@@ -3728,6 +3728,18 @@ async fn dispatch_command(
                     active_loras,
                 )
                 .map_err(|e| e.to_string())?;
+                if params.mode == "video"
+                    && crate::templates::video::engine(&params) == "wan22"
+                    && crate::templates::video_wan::is_dual_expert(&params)
+                {
+                    crate::commands::api::validate_generation_loras_for_worker(
+                        &config,
+                        &state.gpu_manager,
+                        preferred_worker,
+                        &params.video_low_noise_loras,
+                    )
+                    .map_err(|e| e.to_string())?;
+                }
             }
             // The MCP server acts as the owner, so only the owner's runs
             // become setups it can reuse.

@@ -81,6 +81,17 @@ pub async fn generate(
             preferred_worker,
             active_loras,
         )?;
+        if params.mode == "video"
+            && crate::templates::video::engine(&params) == "wan22"
+            && crate::templates::video_wan::is_dual_expert(&params)
+        {
+            crate::commands::api::validate_generation_loras_for_worker(
+                &config,
+                &state.gpu_manager,
+                preferred_worker,
+                &params.video_low_noise_loras,
+            )?;
+        }
         crate::commands::api::generation_models_are_local_for_worker(
             &config,
             &state.gpu_manager,

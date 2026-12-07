@@ -407,6 +407,27 @@ pub struct GenerationParams {
     /// (Veo 3.1, LTX 2.5, FLUX 3 Video).
     #[serde(default = "default_true")]
     pub video_comfy_audio: bool,
+    /// Local video workflow engine (`"minimax_h3"` | `"ltx25"` | `"wan22"`).
+    #[serde(default = "default_video_engine")]
+    pub video_engine: String,
+    /// Low-noise expert diffusion/UNET model filename for Wan 2.2 14B dual-expert mode.
+    #[serde(default)]
+    pub video_low_noise_model: Option<String>,
+    /// LoRA stack applied to the low-noise expert in Wan 2.2 dual-expert mode.
+    #[serde(default)]
+    pub video_low_noise_loras: Vec<LoraParam>,
+    /// Spatial latent upscaler filename in `models/latent_upscale_models` for LTX-2.5 2-stage refine.
+    #[serde(default)]
+    pub video_latent_upscaler: Option<String>,
+    /// Enable Stage 2 spatial latent upscaling & refinement for LTX-2.5.
+    #[serde(default = "default_true")]
+    pub video_two_stage_upscale: bool,
+    /// Enable dual-expert (high-noise + low-noise) sampling for Wan 2.2 14B.
+    #[serde(default = "default_true")]
+    pub video_wan_dual_expert: bool,
+    /// Wan 2.2 workflow mode (`"t2v"` | `"i2v"` | `"ti2v_5b"`).
+    #[serde(default = "default_video_wan_mode")]
+    pub video_wan_mode: String,
     /// Quality tier for Comfy Partner image models (e.g. `low`/`medium`/`high`, `1K`/`2K`/`4K`, `turbo`).
     #[serde(default)]
     pub comfy_partner_quality: String,
@@ -948,6 +969,14 @@ fn default_rife_ensemble() -> bool {
 
 fn default_video_interp_engine() -> String {
     "rife".to_string()
+}
+
+fn default_video_engine() -> String {
+    "minimax_h3".to_string()
+}
+
+fn default_video_wan_mode() -> String {
+    "t2v".to_string()
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -100,6 +100,9 @@ import {
   clampH3Megapixels,
   computeH3Dimensions,
   computeH3FrameLength,
+  computeVideoDimensions,
+  computeVideoFrameLength,
+  nativeVideoFps,
 } from "../utils/videoParams.js";
 import {
   COMFY_VIDEO_MODELS,
@@ -140,10 +143,12 @@ import type {
   RegionalPromptStrategy,
   ResumeStage,
   VideoAspectRatio,
+  VideoEngine,
   VideoVariant,
   VideoAcceleration,
   VideoTurboPreset,
   VideoVdnPrecision,
+  VideoWanMode,
   ComfyH3Model,
 } from "../types/index.js";
 import { models } from "./models.svelte.js";
@@ -1172,6 +1177,13 @@ class GenerationStore {
   videoClipModel = $state<string | null>(null);
   videoVaeModel = $state<string | null>(null);
   videoAudioVaeModel = $state<string | null>(null);
+  videoEngine = $state<VideoEngine>("minimax_h3");
+  videoLowNoiseModel = $state<string | null>(null);
+  videoLowNoiseLoras = $state<LoraEntry[]>([]);
+  videoLatentUpscaler = $state<string | null>(null);
+  videoTwoStageUpscale = $state(true);
+  videoWanDualExpert = $state(true);
+  videoWanMode = $state<VideoWanMode>("t2v");
   /** Whether MiniMax H3 video runs via Comfy Cloud (Comfy Credits partner nodes). */
   videoUseComfyCloud = $state(false);
   videoComfyModel = $state<ComfyH3Model>(DEFAULT_COMFY_VIDEO_MODEL);
@@ -1233,15 +1245,22 @@ class GenerationStore {
     this.comfyPartnerAspectRatio = norm.aspectRatio;
   }
 
-  /** Frame count the backend will use for the current duration. */
+  /** Native frame rate for the selected local video engine (`16` for Wan 2.2, `24` for H3/LTX-2.5). */
+  get videoFps(): number {
+    return nativeVideoFps(this.videoEngine);
+  }
+
+  /** Frame count the backend will use for the current engine & duration. */
   get videoFrameLength(): number {
-    return computeH3FrameLength(this.videoDurationSeconds);
+    return computeVideoFrameLength(this.videoEngine, this.videoDurationSeconds);
   }
 
   /** `"W:H"` of the frame the clip should be framed after, or null when there is
-   *  nothing to match. Only fl2va sends frames, so ref2va never matches. */
+   *  nothing to match. Only fl2va sends frames for H3; LTX-2.5 and Wan 2.2 I2V/TI2V
+   *  match when a keyframe is uploaded. */
   get videoFrameAspect(): string | null {
-    if (this.videoVariant !== "fl2va") return null;
+    if (this.videoEngine === "minimax_h3" && this.videoVariant !== "fl2va") return null;
+    if (this.videoEngine === "wan22" && this.videoWanMode === "t2v") return null;
     return this.videoFirstFrameAspect ?? this.videoLastFrameAspect;
   }
 
@@ -1252,12 +1271,17 @@ class GenerationStore {
     return this.videoFrameAspect ?? "16:9";
   }
 
-  /** Width/height the backend will derive from the current ratio and megapixels. */
+  /** Width/height the backend will derive from the current engine, ratio and megapixels. */
   get videoDimensions(): { width: number; height: number } {
-    return computeH3Dimensions(this.resolvedVideoAspectRatio, this.videoMegapixels);
+    return computeVideoDimensions(
+      this.videoEngine,
+      this.resolvedVideoAspectRatio,
+      this.videoMegapixels,
+      this.videoWanMode,
+    );
   }
 
-  /** Filename actually submitted as the fl2va last frame, honouring the
+  /** Filename actually submitted as the fl2va/ltx/wan last frame, honouring the
    *  "use the first frame as the last frame" toggle. */
   get videoEffectiveLastFrame(): string | null {
     return this.videoFirstFrameAsLast ? this.videoFirstFrame : this.videoLastFrame;
@@ -1268,8 +1292,20 @@ class GenerationStore {
     return this.videoRefImages.filter((v): v is string => !!v && !!v.trim());
   }
 
-  /** Whether the four MiniMax H3 model files are all selected. */
+  /** Whether the required model files for the active local video engine are selected. */
   get videoModelsReady(): boolean {
+    if (this.videoEngine === "wan22") {
+      const baseReady = [
+        this.videoDiffusionModel,
+        this.videoClipModel,
+        this.videoVaeModel,
+      ].every((v) => !!v && !!v.trim());
+      if (!baseReady) return false;
+      if (this.videoWanDualExpert && this.videoWanMode !== "ti2v_5b") {
+        return !!(this.videoLowNoiseModel && this.videoLowNoiseModel.trim());
+      }
+      return true;
+    }
     return [
       this.videoDiffusionModel,
       this.videoClipModel,
@@ -1295,9 +1331,19 @@ class GenerationStore {
 
   /** Whether the video mode has everything it needs to submit a generation. */
   get videoReady(): boolean {
-    if (this.videoUseComfyCloud) {
+    if (this.videoEngine === "minimax_h3" && this.videoUseComfyCloud) {
       if (!this.positivePrompt.trim()) return false;
       if (this.videoVariant === "ref2va" && this.videoRefImageFilenames.length === 0) {
+        return false;
+      }
+      return true;
+    }
+    if (this.videoEngine === "ltx25") {
+      return this.videoModelsReady;
+    }
+    if (this.videoEngine === "wan22") {
+      if (!this.videoModelsReady) return false;
+      if (this.videoWanMode === "i2v" && !(this.videoFirstFrame && this.videoFirstFrame.trim())) {
         return false;
       }
       return true;
@@ -3580,6 +3626,28 @@ class GenerationStore {
     if (saved.videoVaeModel !== undefined) this.videoVaeModel = saved.videoVaeModel;
     if (saved.videoAudioVaeModel !== undefined)
       this.videoAudioVaeModel = saved.videoAudioVaeModel;
+    if (saved.videoEngine === "minimax_h3" || saved.videoEngine === "ltx25" || saved.videoEngine === "wan22") {
+      this.videoEngine = saved.videoEngine;
+    }
+    if (saved.videoLowNoiseModel !== undefined)
+      this.videoLowNoiseModel = saved.videoLowNoiseModel;
+    if (Array.isArray(saved.videoLowNoiseLoras)) {
+      this.videoLowNoiseLoras = saved.videoLowNoiseLoras
+        .filter((l: any) => l && typeof l.name === "string")
+        .map((l: any) => {
+          const strength = Number.isFinite(l.strength_model) ? l.strength_model : 1.0;
+          return { name: l.name, strength_model: strength, strength_clip: strength, enabled: l.enabled ?? true };
+        });
+    }
+    if (saved.videoLatentUpscaler !== undefined)
+      this.videoLatentUpscaler = saved.videoLatentUpscaler;
+    if (saved.videoTwoStageUpscale !== undefined)
+      this.videoTwoStageUpscale = Boolean(saved.videoTwoStageUpscale);
+    if (saved.videoWanDualExpert !== undefined)
+      this.videoWanDualExpert = Boolean(saved.videoWanDualExpert);
+    if (saved.videoWanMode === "t2v" || saved.videoWanMode === "i2v" || saved.videoWanMode === "ti2v_5b") {
+      this.videoWanMode = saved.videoWanMode;
+    }
     if (saved.videoUseComfyCloud !== undefined)
       this.videoUseComfyCloud = Boolean(saved.videoUseComfyCloud);
     const savedComfyModel = COMFY_VIDEO_MODELS.find((m) => m.id === saved.videoComfyModel);
@@ -3973,6 +4041,13 @@ class GenerationStore {
         videoClipModel: this.videoClipModel,
         videoVaeModel: this.videoVaeModel,
         videoAudioVaeModel: this.videoAudioVaeModel,
+        videoEngine: this.videoEngine,
+        videoLowNoiseModel: this.videoLowNoiseModel,
+        videoLowNoiseLoras: this.videoLowNoiseLoras,
+        videoLatentUpscaler: this.videoLatentUpscaler,
+        videoTwoStageUpscale: this.videoTwoStageUpscale,
+        videoWanDualExpert: this.videoWanDualExpert,
+        videoWanMode: this.videoWanMode,
         videoUseComfyCloud: this.videoUseComfyCloud,
         videoComfyModel: this.videoComfyModel,
         videoComfyResolution: this.videoComfyResolution,
@@ -4187,6 +4262,13 @@ class GenerationStore {
       videoClipModel: this.videoClipModel,
       videoVaeModel: this.videoVaeModel,
       videoAudioVaeModel: this.videoAudioVaeModel,
+      videoEngine: this.videoEngine,
+      videoLowNoiseModel: this.videoLowNoiseModel,
+      videoLowNoiseLoras: this.videoLowNoiseLoras,
+      videoLatentUpscaler: this.videoLatentUpscaler,
+      videoTwoStageUpscale: this.videoTwoStageUpscale,
+      videoWanDualExpert: this.videoWanDualExpert,
+      videoWanMode: this.videoWanMode,
       videoUseComfyCloud: this.videoUseComfyCloud,
       videoComfyModel: this.videoComfyModel,
       videoComfyResolution: this.videoComfyResolution,
@@ -5258,9 +5340,22 @@ class GenerationStore {
       video_aspect_ratio: this.resolvedVideoAspectRatio,
       // fl2va's frame slots are optional (no frames = text-to-video), so a
       // stale ref2va-only state must not leak first/last frames and vice versa.
-      video_first_frame: this.videoVariant === "fl2va" ? this.videoFirstFrame : null,
-      video_last_frame: this.videoVariant === "fl2va" ? this.videoEffectiveLastFrame : null,
-      video_ref_images: this.videoVariant === "ref2va" ? this.videoRefImageFilenames : [],
+      video_first_frame:
+        this.videoEngine === "minimax_h3" && this.videoVariant !== "fl2va"
+          ? null
+          : this.videoEngine === "wan22" && this.videoWanMode === "t2v"
+            ? null
+            : this.videoFirstFrame,
+      video_last_frame:
+        this.videoEngine === "minimax_h3" && this.videoVariant !== "fl2va"
+          ? null
+          : this.videoEngine === "wan22" && this.videoWanMode !== "i2v"
+            ? null
+            : this.videoEffectiveLastFrame,
+      video_ref_images:
+        this.videoEngine === "minimax_h3" && this.videoVariant === "ref2va"
+          ? this.videoRefImageFilenames
+          : [],
       video_rife_enabled: this.videoRifeEnabled,
       video_rife_multiplier: this.videoRifeMultiplier,
       video_rife_scale_factor: this.videoRifeScaleFactor,
@@ -5286,11 +5381,20 @@ class GenerationStore {
       video_clip_model: this.videoClipModel,
       video_vae_model: this.videoVaeModel,
       video_audio_vae_model: this.videoAudioVaeModel,
+      video_engine: this.videoEngine,
+      video_low_noise_model: this.videoLowNoiseModel,
+      video_low_noise_loras: this.videoLowNoiseLoras
+        .filter((l) => l.enabled && l.name)
+        .map(({ name, strength_model }) => ({ name, strength_model, strength_clip: strength_model })),
+      video_latent_upscaler: this.videoLatentUpscaler,
+      video_two_stage_upscale: this.videoTwoStageUpscale,
+      video_wan_dual_expert: this.videoWanDualExpert,
+      video_wan_mode: this.videoWanMode,
       video_timeline_data: timeline?.data ?? null,
       // Node widgets rather than `timeline_data` keys, so they travel beside it.
       video_timeline_custom_motion: timeline?.useCustomMotion ?? false,
       video_timeline_custom_audio: timeline?.useCustomAudio ?? false,
-      video_comfy_cloud_enabled: this.videoUseComfyCloud,
+      video_comfy_cloud_enabled: this.videoEngine === "minimax_h3" && this.videoUseComfyCloud,
       video_comfy_model: this.videoComfyModel,
       video_comfy_resolution: this.videoComfyResolution,
       video_comfy_audio: this.videoComfyAudio,
@@ -5330,29 +5434,23 @@ class GenerationStore {
     return params;
   }
 
-  /** Add an H3 video LoRA row, switched on, or switch on the row it already has. */
-  addVideoLora(name = "") {
+  private appendVideoLora(list: LoraEntry[], name = ""): LoraEntry[] {
     if (name) {
-      const idx = this.videoLoras.findIndex((l) => l.name === name);
+      const idx = list.findIndex((l) => l.name === name);
       if (idx >= 0) {
-        this.videoLoras = this.videoLoras.map((l, i) => (i === idx ? { ...l, enabled: true } : l));
-        return;
+        return list.map((l, i) => (i === idx ? { ...l, enabled: true } : l));
       }
     }
-    this.videoLoras = [
-      ...this.videoLoras,
-      { name, strength_model: 1.0, strength_clip: 1.0, enabled: true },
-    ];
+    return [...list, { name, strength_model: 1.0, strength_clip: 1.0, enabled: true }];
   }
 
-  removeVideoLora(index: number) {
-    this.videoLoras = this.videoLoras.filter((_, i) => i !== index);
-  }
-
-  /** Patch one H3 video LoRA row; strength is written to both fields. */
-  updateVideoLora(index: number, patch: { name?: string; strength?: number; enabled?: boolean }) {
-    if (!this.videoLoras[index]) return;
-    this.videoLoras = this.videoLoras.map((l, i) => {
+  private patchVideoLoraList(
+    list: LoraEntry[],
+    index: number,
+    patch: { name?: string; strength?: number; enabled?: boolean },
+  ): LoraEntry[] {
+    if (!list[index]) return list;
+    return list.map((l, i) => {
       if (i !== index) return l;
       const strength = patch.strength ?? l.strength_model;
       return {
@@ -5363,6 +5461,37 @@ class GenerationStore {
         strength_clip: strength,
       };
     });
+  }
+
+  /** Add a video LoRA row, switched on, or switch on the row it already has. */
+  addVideoLora(name = "") {
+    this.videoLoras = this.appendVideoLora(this.videoLoras, name);
+  }
+
+  removeVideoLora(index: number) {
+    this.videoLoras = this.videoLoras.filter((_, i) => i !== index);
+  }
+
+  /** Patch one video LoRA row; strength is written to both fields. */
+  updateVideoLora(index: number, patch: { name?: string; strength?: number; enabled?: boolean }) {
+    this.videoLoras = this.patchVideoLoraList(this.videoLoras, index, patch);
+  }
+
+  /** Add a Wan 2.2 low-noise expert LoRA row, switched on, or re-enable an existing row. */
+  addVideoLowNoiseLora(name = "") {
+    this.videoLowNoiseLoras = this.appendVideoLora(this.videoLowNoiseLoras, name);
+  }
+
+  removeVideoLowNoiseLora(index: number) {
+    this.videoLowNoiseLoras = this.videoLowNoiseLoras.filter((_, i) => i !== index);
+  }
+
+  /** Patch one Wan 2.2 low-noise expert LoRA row; strength is written to both fields. */
+  updateVideoLowNoiseLora(
+    index: number,
+    patch: { name?: string; strength?: number; enabled?: boolean },
+  ) {
+    this.videoLowNoiseLoras = this.patchVideoLoraList(this.videoLowNoiseLoras, index, patch);
   }
 
   addLora() {

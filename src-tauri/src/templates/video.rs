@@ -28,6 +28,95 @@ pub const H3_TURBO_MIN_STEPS: u32 = 4;
 pub const H3_TURBO_MAX_STEPS: u32 = 8;
 pub const H3_VDN_STEPS: u32 = 8;
 
+/// Resolve the active local video engine (`"minimax_h3"` | `"ltx25"` | `"wan22"`).
+pub fn engine(params: &GenerationParams) -> &str {
+    match params.video_engine.trim() {
+        "ltx25" => "ltx25",
+        "wan22" => "wan22",
+        _ => "minimax_h3",
+    }
+}
+
+/// Filter named LoRAs with non-zero finite strength.
+pub(crate) fn active_loras(loras: &[LoraParam]) -> Vec<&LoraParam> {
+    loras
+        .iter()
+        .filter(|l| !l.name.trim().is_empty())
+        .filter(|l| l.strength_model.is_finite() && l.strength_model != 0.0)
+        .collect()
+}
+
+/// Emit `UNETLoader` or `UnetLoaderGGUF` depending on `.gguf` suffix.
+pub(crate) fn load_unet_node(unet_name: &str) -> Value {
+    if unet_name.to_ascii_lowercase().ends_with(".gguf") {
+        json!({
+            "class_type": "UnetLoaderGGUF",
+            "inputs": { "unet_name": unet_name }
+        })
+    } else {
+        json!({
+            "class_type": "UNETLoader",
+            "inputs": {
+                "unet_name": unet_name,
+                "weight_dtype": "default"
+            }
+        })
+    }
+}
+
+/// Emit `CLIPLoader` or `CLIPLoaderGGUF` depending on `.gguf` suffix.
+pub(crate) fn load_clip_node(clip_name: &str, clip_type: &str) -> Value {
+    if clip_name.to_ascii_lowercase().ends_with(".gguf") {
+        json!({
+            "class_type": "CLIPLoaderGGUF",
+            "inputs": {
+                "clip_name": clip_name,
+                "type": clip_type
+            }
+        })
+    } else {
+        json!({
+            "class_type": "CLIPLoader",
+            "inputs": {
+                "clip_name": clip_name,
+                "type": clip_type
+            }
+        })
+    }
+}
+
+/// Chain `LoraLoaderModelOnly` nodes onto `initial_model_id` and return the final model node id.
+pub(crate) fn append_lora_chain(
+    workflow: &mut serde_json::Map<String, Value>,
+    next_id: &mut u32,
+    initial_model_id: String,
+    loras: &[&LoraParam],
+) -> String {
+    let mut current_id = initial_model_id;
+    for lora in loras {
+        let id = next_id.to_string();
+        workflow.insert(
+            id.clone(),
+            json!({
+                "class_type": "LoraLoaderModelOnly",
+                "inputs": user_lora_inputs(&current_id, lora)
+            }),
+        );
+        *next_id += 1;
+        current_id = id;
+    }
+    current_id
+}
+
+/// Format active LoRAs as `name:strength, ...` for SwarmUI metadata.
+pub(crate) fn format_loras_metadata(loras: &[&LoraParam]) -> String {
+    loras
+        .iter()
+        .map(|l| format!("{}:{}", l.name.trim(), l.strength_model))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
 pub fn acceleration(params: &GenerationParams) -> &str {
     if params.video_acceleration.is_empty() {
         if params.video_turbo_enabled {
@@ -240,16 +329,27 @@ fn parse_aspect_ratio(aspect_ratio: &str) -> (f64, f64) {
 }
 
 /// Width/height from a target megapixel budget and aspect ratio, snapped to
+/// multiples of `step`. Unknown ratios fall back to 16:9.
+pub(crate) fn compute_video_dimensions(
+    aspect_ratio: &str,
+    megapixels: f64,
+    step: u32,
+) -> (u32, u32) {
+    let (rw, rh) = parse_aspect_ratio(aspect_ratio);
+    let step = step.max(8);
+    let pixels = megapixels.max(0.05) * 1_000_000.0;
+    let height = (pixels * rh / rw).sqrt();
+    let width = height * rw / rh;
+    let snap = |v: f64| ((v / f64::from(step)).round() as u32).max(2) * step;
+    (snap(width), snap(height))
+}
+
+/// Width/height from a target megapixel budget and aspect ratio, snapped to
 /// multiples of 32 (the H3 width/height widget step). Replaces the official
 /// workflow's ResolutionSelector custom node. Unknown ratios fall back to
 /// 16:9.
 pub fn compute_h3_dimensions(aspect_ratio: &str, megapixels: f64) -> (u32, u32) {
-    let (rw, rh) = parse_aspect_ratio(aspect_ratio);
-    let pixels = megapixels.max(0.05) * 1_000_000.0;
-    let height = (pixels * rh / rw).sqrt();
-    let width = height * rw / rh;
-    let snap = |v: f64| ((v / 32.0).round() as u32).max(2) * 32;
-    (snap(width), snap(height))
+    compute_video_dimensions(aspect_ratio, megapixels, 32)
 }
 
 /// Flat parameter map for the metadata embedded in a generated video.
@@ -263,6 +363,12 @@ pub(crate) fn video_metadata_params(
     params: &GenerationParams,
     seed: i64,
 ) -> std::collections::HashMap<String, String> {
+    match engine(params) {
+        "ltx25" => return super::video_ltx::metadata_params(params, seed),
+        "wan22" => return super::video_wan::metadata_params(params, seed),
+        _ => {}
+    }
+
     let (width, height) =
         compute_h3_dimensions(&params.video_aspect_ratio, params.video_megapixels);
     let steps = sampling_steps(params);
@@ -354,6 +460,12 @@ pub(crate) fn video_metadata_json(params: &GenerationParams, seed: i64) -> Strin
 /// prompt validation outright, so an old node has to mean a bare video rather
 /// than a failed generation.
 pub fn build(params: &GenerationParams, seed: i64, include_metadata: bool) -> Value {
+    match engine(params) {
+        "ltx25" => return super::video_ltx::build(params, seed, include_metadata),
+        "wan22" => return super::video_wan::build(params, seed, include_metadata),
+        _ => {}
+    }
+
     let (width, height) =
         compute_h3_dimensions(&params.video_aspect_ratio, params.video_megapixels);
     let length = compute_h3_frame_length(params.video_duration_seconds);
@@ -366,23 +478,7 @@ pub fn build(params: &GenerationParams, seed: i64, include_metadata: bool) -> Va
     // at ComfyUI setup (nodes.rs), so the node is always present.
     let unet_name = params.video_diffusion_model.as_deref().unwrap_or("");
     let unet_id = next_id.to_string();
-    workflow.insert(
-        unet_id.clone(),
-        if unet_name.to_ascii_lowercase().ends_with(".gguf") {
-            json!({
-                "class_type": "UnetLoaderGGUF",
-                "inputs": { "unet_name": unet_name }
-            })
-        } else {
-            json!({
-                "class_type": "UNETLoader",
-                "inputs": {
-                    "unet_name": unet_name,
-                    "weight_dtype": "default"
-                }
-            })
-        },
-    );
+    workflow.insert(unet_id.clone(), load_unet_node(unet_name));
     next_id += 1;
 
     // The user's own H3 LoRAs (style, character, camera motion, ...): model-only
@@ -390,16 +486,7 @@ pub fn build(params: &GenerationParams, seed: i64, include_metadata: bool) -> Va
     // already-styled model. Weight patches add up, so the order among them does
     // not matter; Turbo/VDN hooks and the sigma shift stay last, next to the
     // sampler, as in the published workflows.
-    let mut dit_id = unet_id;
-    for lora in user_loras(params) {
-        let id = next_id.to_string();
-        workflow.insert(
-            id.clone(),
-            json!({"class_type": "LoraLoaderModelOnly", "inputs": user_lora_inputs(&dit_id, lora)}),
-        );
-        next_id += 1;
-        dit_id = id;
-    }
+    let dit_id = append_lora_chain(&mut workflow, &mut next_id, unet_id, &user_loras(params));
 
     // MiniMax-H3 Turbo LoRA (optional): a distilled adapter that collapses
     // sampling to 4-8 steps. It sits between the DiT and both MODEL consumers
@@ -474,26 +561,7 @@ pub fn build(params: &GenerationParams, seed: i64, include_metadata: bool) -> Va
     // auto-installed). Non-GGUF encoders continue to use the standard CLIPLoader.
     let clip_name = params.video_clip_model.as_deref().unwrap_or("");
     let clip_id = next_id.to_string();
-    workflow.insert(
-        clip_id.clone(),
-        if clip_name.to_ascii_lowercase().ends_with(".gguf") {
-            json!({
-                "class_type": "CLIPLoaderGGUF",
-                "inputs": {
-                    "clip_name": clip_name,
-                    "type": "minimax"
-                }
-            })
-        } else {
-            json!({
-                "class_type": "CLIPLoader",
-                "inputs": {
-                    "clip_name": clip_name,
-                    "type": "minimax"
-                }
-            })
-        },
-    );
+    workflow.insert(clip_id.clone(), load_clip_node(clip_name, "minimax"));
     next_id += 1;
 
     let vae_id = next_id.to_string();

@@ -3,9 +3,12 @@
   import { models } from "../../stores/models.svelte.js";
   import { locale } from "../../stores/locale.svelte.js";
   import { h3UserLoraChoices } from "../../utils/h3Models.js";
+  import { findWanLowNoiseLoraPartner, nonH3VideoLoraChoices } from "../../utils/wanVideoModels.js";
   import { scrollCapture } from "../../utils/scrollCapture.js";
   import EditableValue from "../ui/EditableValue.svelte";
   import InfoTip from "../ui/InfoTip.svelte";
+
+  let { target = "primary" }: { target?: "primary" | "low_noise" } = $props();
 
   // Same ranges as the image LoRA sliders: typed values may go past the
   // slider, which stretches to fit them.
@@ -15,25 +18,58 @@
   const SLIDER_MAX = 2;
   const SLIDER_STEP = 0.05;
 
-  /** Detected H3 LoRAs, without the adapters the sampling mode loads itself. */
+  const isLowNoise = $derived(target === "low_noise");
+  const loraList = $derived(isLowNoise ? generation.videoLowNoiseLoras : generation.videoLoras);
+
+  /** Detected video LoRAs, scoped to the active local video engine. */
   const choices = $derived(
-    h3UserLoraChoices(models.h3VideoLoras, generation.videoTurboEnabled ? generation.videoTurboLora : null),
+    generation.videoEngine === "minimax_h3"
+      ? h3UserLoraChoices(models.h3VideoLoras, generation.videoTurboEnabled ? generation.videoTurboLora : null)
+      : nonH3VideoLoraChoices(models.loras, models.h3VideoLoras),
   );
-  const activeCount = $derived(generation.videoLoras.filter((l) => l.enabled && l.name).length);
+  const activeCount = $derived(loraList.filter((l) => l.enabled && l.name).length);
 
   function displayName(name: string): string {
     return (name.split(/[\\/]/).pop() ?? name).replace(/\.safetensors$/i, "");
   }
 
   function add() {
-    // Start on the first H3 LoRA not already in the stack, so one click is enough.
-    const used = new Set(generation.videoLoras.map((l) => l.name));
-    generation.addVideoLora(choices.find((name) => !used.has(name)) ?? "");
+    // Start on the first matching LoRA not already in the stack, so one click is enough.
+    const used = new Set(loraList.map((l) => l.name));
+    const picked = choices.find((name) => !used.has(name)) ?? "";
+    if (isLowNoise) {
+      generation.addVideoLowNoiseLora(picked);
+    } else {
+      generation.addVideoLora(picked);
+      maybeAutoPairLowNoise(picked);
+    }
     generation.saveSettings();
   }
 
+  function maybeAutoPairLowNoise(highName: string) {
+    if (
+      isLowNoise ||
+      !highName ||
+      generation.videoEngine !== "wan22" ||
+      !generation.videoWanDualExpert ||
+      generation.videoWanMode === "ti2v_5b" ||
+      generation.videoLowNoiseLoras.length > 0
+    ) {
+      return;
+    }
+    const partner = findWanLowNoiseLoraPartner(highName, choices);
+    if (partner) {
+      generation.addVideoLowNoiseLora(partner);
+    }
+  }
+
   function update(index: number, patch: { name?: string; strength?: number; enabled?: boolean }) {
-    generation.updateVideoLora(index, patch);
+    if (isLowNoise) {
+      generation.updateVideoLowNoiseLora(index, patch);
+    } else {
+      generation.updateVideoLora(index, patch);
+      if (patch.name) maybeAutoPairLowNoise(patch.name);
+    }
     generation.saveSettings();
   }
 
@@ -43,7 +79,11 @@
   }
 
   function remove(index: number) {
-    generation.removeVideoLora(index);
+    if (isLowNoise) {
+      generation.removeVideoLowNoiseLora(index);
+    } else {
+      generation.removeVideoLora(index);
+    }
     generation.saveSettings();
   }
 </script>
@@ -52,7 +92,13 @@
   <div class="flex items-center justify-between">
     <div class="flex items-center gap-2">
       <span class="text-xs text-neutral-400">
-        {locale.t("generation.video.loras")}<InfoTip text={locale.t("generation.video.loras_tip")} />
+        {isLowNoise
+          ? locale.t("generation.video.wan_loras_low")
+          : generation.videoEngine === "wan22" &&
+              generation.videoWanDualExpert &&
+              generation.videoWanMode !== "ti2v_5b"
+            ? locale.t("generation.video.wan_loras_high")
+            : locale.t("generation.video.loras")}<InfoTip text={locale.t("generation.video.loras_tip")} />
       </span>
       {#if activeCount > 0}
         <span class="text-[10px] px-1.5 py-0.5 rounded-full bg-indigo-600/20 text-indigo-400 tabular-nums">{activeCount}</span>
@@ -67,11 +113,11 @@
     </button>
   </div>
 
-  {#if choices.length === 0 && generation.videoLoras.length === 0}
+  {#if choices.length === 0 && loraList.length === 0}
     <p class="text-[11px] text-neutral-500">{locale.t("generation.video.loras_none")}</p>
   {/if}
 
-  {#each generation.videoLoras as lora, i (i)}
+  {#each loraList as lora, i (i)}
     {@const listed = lora.name === "" || choices.includes(lora.name)}
     {@const missing = lora.name !== "" && models.loras.length > 0 && !models.loras.includes(lora.name)}
     <div

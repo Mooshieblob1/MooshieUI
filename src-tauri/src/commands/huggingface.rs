@@ -42,6 +42,7 @@ const LOCAL_MODEL_SCAN_CATEGORIES: &[&str] = &[
     "loras",
     "controlnet",
     "upscale_models",
+    "latent_upscale_models",
     "model_patches",
     "unet",
     "clip",

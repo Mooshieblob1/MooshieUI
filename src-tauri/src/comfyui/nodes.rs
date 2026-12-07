@@ -1662,6 +1662,107 @@ pub async fn verify_required_h3_native_nodes(
 /// just two different sources for the class. Both the Tauri `generate`
 /// command and the LAN web server `generate` route call this so neither can
 /// drift out of sync with what `templates::video::build` actually emits.
+fn required_video_core_nodes(params: &GenerationParams) -> Vec<&'static str> {
+    match crate::templates::video::engine(params) {
+        "ltx25" => {
+            let mut req = vec![
+                "LTXVConditioning",
+                "EmptyLTXVLatentVideo",
+                "LTXVEmptyLatentAudio",
+                "LTXVConcatAVLatent",
+                "LTXVSeparateAVLatent",
+                "LTXVDualCFGGuider",
+                "ManualSigmas",
+                "VAEDecodeTiled",
+                "LTXVAudioVAEDecode",
+                "CreateVideo",
+                "MooshieSaveVideo",
+            ];
+            let has_first = params
+                .video_first_frame
+                .as_deref()
+                .is_some_and(|s| !s.trim().is_empty());
+            let has_last = params
+                .video_last_frame
+                .as_deref()
+                .is_some_and(|s| !s.trim().is_empty());
+            if has_last {
+                req.push("LTXVPreprocess");
+                req.push("LTXVAddGuide");
+                req.push("LTXVCropGuides");
+            } else if has_first {
+                req.push("LTXVPreprocess");
+                req.push("LTXVImgToVideoInplace");
+            }
+            if params.video_two_stage_upscale
+                && params
+                    .video_latent_upscaler
+                    .as_deref()
+                    .is_some_and(|s| !s.trim().is_empty())
+            {
+                req.push("LatentUpscaleModelLoader");
+                req.push("LTXVLatentUpsampler");
+            }
+            if params
+                .video_diffusion_model
+                .as_deref()
+                .is_some_and(|n| n.to_ascii_lowercase().ends_with(".gguf"))
+            {
+                req.push("UnetLoaderGGUF");
+            }
+            if params
+                .video_clip_model
+                .as_deref()
+                .is_some_and(|n| n.to_ascii_lowercase().ends_with(".gguf"))
+            {
+                req.push("CLIPLoaderGGUF");
+            }
+            req
+        }
+        "wan22" => {
+            let mut req = vec!["ModelSamplingSD3", "CreateVideo", "MooshieSaveVideo"];
+            match crate::templates::video_wan::wan_mode(params) {
+                "ti2v_5b" => req.push("Wan22ImageToVideoLatent"),
+                "i2v" => {
+                    if params
+                        .video_last_frame
+                        .as_deref()
+                        .is_some_and(|s| !s.trim().is_empty())
+                    {
+                        req.push("WanFirstLastFrameToVideo");
+                    } else {
+                        req.push("WanImageToVideo");
+                    }
+                }
+                _ => req.push("EmptyHunyuanLatentVideo"),
+            }
+            if crate::templates::video_wan::is_dual_expert(params) {
+                req.push("KSamplerAdvanced");
+            }
+            let uses_gguf_unet = params
+                .video_diffusion_model
+                .as_deref()
+                .is_some_and(|n| n.to_ascii_lowercase().ends_with(".gguf"))
+                || params
+                    .video_low_noise_model
+                    .as_deref()
+                    .is_some_and(|n| n.to_ascii_lowercase().ends_with(".gguf"));
+            if uses_gguf_unet {
+                req.push("UnetLoaderGGUF");
+            }
+            if params
+                .video_clip_model
+                .as_deref()
+                .is_some_and(|n| n.to_ascii_lowercase().ends_with(".gguf"))
+            {
+                req.push("CLIPLoaderGGUF");
+            }
+            req
+        }
+        _ => vec![],
+    }
+}
+
 pub async fn verify_required_h3_nodes_for_generation(
     http_client: &reqwest::Client,
     base_url: &str,
@@ -1669,6 +1770,35 @@ pub async fn verify_required_h3_nodes_for_generation(
     params: &GenerationParams,
 ) -> Result<(), String> {
     if params.mode != "video" {
+        return Ok(());
+    }
+
+    let engine = crate::templates::video::engine(params);
+    if engine != "minimax_h3" {
+        let info: serde_json::Value = super::gpu_manager::apply_bearer_auth(
+            http_client.get(format!("{base_url}/object_info")),
+            auth_token,
+        )
+        .send()
+        .await
+        .map_err(|e| e.to_string())?
+        .error_for_status()
+        .map_err(|e| e.to_string())?
+        .json()
+        .await
+        .map_err(|e| e.to_string())?;
+
+        let missing: Vec<&str> = required_video_core_nodes(params)
+            .into_iter()
+            .filter(|class| info.get(*class).is_none())
+            .collect();
+        if !missing.is_empty() {
+            return Err(format!(
+                "Missing ComfyUI node(s) for {} video generation: {}. Open Settings and run \"Update ComfyUI\" (ComfyUI v0.46.2+ required), or restart ComfyUI if custom nodes were recently updated.",
+                if engine == "ltx25" { "LTX-2.5" } else { "Wan 2.2" },
+                missing.join(", ")
+            ));
+        }
         return Ok(());
     }
 

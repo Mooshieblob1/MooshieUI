@@ -28,6 +28,8 @@ class ModelsStore {
   modelPatches = $state<string[]>([]);
   /** Optical flow models (`models/optical_flow/`), e.g. RAFT for VideoDeflicker. */
   opticalFlowModels = $state<string[]>([]);
+  /** Spatial latent upscalers (`models/latent_upscale_models/`), e.g. LTX-2.5 x2 upscaler. */
+  latentUpscaleModels = $state<string[]>([]);
   loading = $state(false);
   remote = $state(false);
   serverUrl = $state("");
@@ -63,6 +65,7 @@ class ModelsStore {
     this.ultralyticsModels = [];
     this.modelPatches = [];
     this.opticalFlowModels = [];
+    this.latentUpscaleModels = [];
     this.samplers = [];
     this.schedulers = [];
   }
@@ -188,7 +191,7 @@ class ModelsStore {
       // files are invisible under `diffusion_models`/`text_encoders`. The
       // ComfyUI-GGUF pack exposes them as `unet_gguf`/`clip_gguf` (same folders,
       // same relative names); those categories 404 when the pack is missing.
-      const [checkpoints, vaes, loras, samplerInfo, embeddings, upscaleModels, diffusionModels, unetModels, ggufDiffusionModels, textEncoders, clipEncoders, ggufEncoders, controlnetModels, ultralyticsModels, modelPatches, opticalFlowModels] =
+      const [checkpoints, vaes, loras, samplerInfo, embeddings, upscaleModels, diffusionModels, unetModels, ggufDiffusionModels, textEncoders, clipEncoders, ggufEncoders, controlnetModels, ultralyticsModels, modelPatches, opticalFlowModels, latentUpscaleModels] =
         await Promise.all([
           getModels("checkpoints", targetWorkerId),
           getModels("vae", targetWorkerId),
@@ -206,6 +209,7 @@ class ModelsStore {
           getModels("ultralytics", targetWorkerId).catch(() => [] as string[]),
           getModels("model_patches", targetWorkerId).catch(() => [] as string[]),
           getModels("optical_flow", targetWorkerId).catch(() => [] as string[]),
+          getModels("latent_upscale_models", targetWorkerId).catch(() => [] as string[]),
         ]);
 
       console.log("ModelsStore: got checkpoints:", checkpoints);
@@ -221,6 +225,7 @@ class ModelsStore {
         controlnet: controlnetModels ?? [], ultralytics: ultralyticsModels ?? [],
         model_patches: modelPatches ?? [],
         optical_flow: opticalFlowModels ?? [],
+        latent_upscale_models: latentUpscaleModels ?? [],
       };
       const localOnly = this.remote
         ? {}
@@ -245,6 +250,7 @@ class ModelsStore {
       this.ultralyticsModels = inventory.ultralytics;
       this.modelPatches = inventory.model_patches;
       this.opticalFlowModels = inventory.optical_flow;
+      this.latentUpscaleModels = inventory.latent_upscale_models;
       this.samplers = samplerInfo.samplers;
       this.schedulers = samplerInfo.schedulers;
       this.reachable = true;
