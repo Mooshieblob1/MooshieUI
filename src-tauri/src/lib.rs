@@ -1012,6 +1012,7 @@ pub fn run() {
             commands::mesh3d::get_mesh_status,
             commands::mesh3d::load_mesh_glb,
             commands::mesh3d::save_mesh_file,
+            commands::sam3::sam3_segment_image,
             commands::music::save_music_file,
             commands::api::save_video_to_gallery_manual,
             commands::api::civitai_bulk_scan,

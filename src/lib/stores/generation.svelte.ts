@@ -964,9 +964,23 @@ class GenerationStore {
   controlnetModel = $state<string | null>(null);
   controlnetPreprocessor = $state<string | null>(null);
   controlnetImage = $state<string | null>(null);
+  controlnetImagePreviewUrl = $state<string | null>(null);
   controlnetStrength = $state(1.0);
   controlnetStartPercent = $state(0.0);
   controlnetEndPercent = $state(1.0);
+
+  setControlNetImage(name: string | null, previewUrl: string | null = null) {
+    if (
+      this.controlnetImagePreviewUrl &&
+      this.controlnetImagePreviewUrl !== previewUrl &&
+      this.controlnetImagePreviewUrl.startsWith("blob:")
+    ) {
+      URL.revokeObjectURL(this.controlnetImagePreviewUrl);
+    }
+    this.controlnetImage = name;
+    this.controlnetImagePreviewUrl = previewUrl;
+  }
+
   styleTransferEnabled = $state(false);
   styleReferenceImage = $state<string | null>(null);
   /** Image Edit mode reference images; slot 0 primary, slots 1-2 Qwen Edit Plus extras. */
@@ -5168,8 +5182,7 @@ class GenerationStore {
             enabled: true,
             preset: this.controlnetMode === "preset" ? this.controlnetPreset : null,
             controlnet_model: this.controlnetModel,
-            preprocessor:
-              this.controlnetMode === "preset" ? this.controlnetPreprocessor : null,
+            preprocessor: this.controlnetPreprocessor,
             image: this.controlnetImage,
             strength: this.controlnetStrength,
             start_percent: this.controlnetStartPercent,

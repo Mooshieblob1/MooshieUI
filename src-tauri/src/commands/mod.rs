@@ -22,6 +22,7 @@ pub mod music_review;
 pub mod novelai;
 #[cfg(feature = "desktop")]
 pub mod prompt_assistant;
+pub mod sam3;
 #[cfg(feature = "desktop")]
 pub mod semantic;
 #[cfg(feature = "desktop")]

@@ -353,6 +353,16 @@ jobs:
           npx esbuild scripts/tests/modelCategorySearch.test.ts --bundle --platform=node --format=esm --outfile="$RUNNER_TEMP/modelCategorySearch.test.mjs" --log-level=warning
           node --test "$RUNNER_TEMP/modelCategorySearch.test.mjs"
 
+      - name: ControlNet intent resolver tests
+        run: |
+          npx esbuild scripts/tests/controlnetIntents.test.ts --bundle --platform=node --format=esm --outfile="$RUNNER_TEMP/controlnetIntents.test.mjs" --log-level=warning
+          node --test "$RUNNER_TEMP/controlnetIntents.test.mjs"
+
+      - name: SAM3 mask utility tests
+        run: |
+          npx esbuild scripts/tests/sam3.test.ts --bundle --platform=node --format=esm --outfile="$RUNNER_TEMP/sam3.test.mjs" --log-level=warning
+          node --test "$RUNNER_TEMP/sam3.test.mjs"
+
       - name: Music model registry and readiness tests
         run: |
           npx esbuild scripts/tests/musicModels.test.ts --bundle --platform=node --format=esm --outfile="$RUNNER_TEMP/musicModels.test.mjs" --log-level=warning
