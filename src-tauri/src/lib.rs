@@ -1036,27 +1036,33 @@ pub fn run() {
         }
         if let RunEvent::ExitRequested { .. } = event {
             let state = app_handle.state::<Arc<AppState>>();
-            tauri::async_runtime::block_on(async {
-                media_tools::shutdown(&state).await;
-                mcp::shutdown().await;
-                prompt_assistant::companion::shutdown().await;
-                commands::music_link::shutdown(&state).await;
-                commands::music_audio_style::shutdown(&state).await;
-                lan_upnp::shutdown().await;
-            });
+            let _ = tauri::async_runtime::block_on(tokio::time::timeout(
+                std::time::Duration::from_secs(5),
+                async {
+                    tokio::join!(
+                        media_tools::shutdown(&state),
+                        mcp::shutdown(),
+                        prompt_assistant::companion::shutdown(),
+                        commands::music_link::shutdown(&state),
+                        commands::music_audio_style::shutdown(&state),
+                        lan_upnp::shutdown(),
+                        // Always stop the prompt-assistant llama-server on exit — it is never
+                        // meant to outlive the app, regardless of keep_alive.
+                        state.prompt_assistant.server.unload(),
+                    );
+                },
+            ));
             state.output_owners.flush();
-            let keep_alive = {
-                let config = state.config.blocking_read();
-                config.keep_alive
-            };
+            let keep_alive = state
+                .config
+                .try_read()
+                .map(|config| config.keep_alive)
+                .unwrap_or(false);
             if !keep_alive {
                 crate::comfyui::process::stop_comfyui_process_blocking(&state);
             } else {
                 log::info!("Keeping ComfyUI running (keep_alive=true)");
             }
-            // Always stop the prompt-assistant llama-server on exit — it is never
-            // meant to outlive the app, regardless of keep_alive.
-            tauri::async_runtime::block_on(state.prompt_assistant.server.unload());
         }
     });
 }

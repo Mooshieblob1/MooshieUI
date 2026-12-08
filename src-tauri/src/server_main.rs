@@ -146,13 +146,13 @@ async fn main() {
         } else {
             // Single-worker mode (backward compat)
             log::info!("Auto-starting ComfyUI...");
-            match process::start_comfyui_process(&state).await {
-                Ok(result) => {
+            match process::start_comfyui_process_with_generation(&state).await {
+                Ok((result, launch_gen)) => {
                     log::info!("ComfyUI start result: {:?}", result);
 
                     // Wait for ComfyUI to become ready
-                    match process::wait_for_ready(&state, 120).await {
-                        Ok(()) => {
+                    match process::wait_for_ready_for_generation(&state, 120, launch_gen).await {
+                        Ok(process::WaitReadyOutcome::Ready) => {
                             log::info!("ComfyUI server is ready");
                             let event_tx = state.event_tx.clone();
                             if let Err(e) =
@@ -162,6 +162,7 @@ async fn main() {
                             }
                             state.broadcast("comfyui:server_ready", serde_json::json!(null));
                         }
+                        Ok(process::WaitReadyOutcome::Superseded) => {}
                         Err(e) => {
                             log::error!("ComfyUI failed to become ready: {}", e);
                             let port = state.config.read().await.server_port;

@@ -2,8 +2,8 @@
   import { untrack } from "svelte";
   import { portal } from "../../utils/portal.js";
   import type { AppConfig, GpuWorkerConfig, InterrogatorModelStatus, LlmProviderState, QueueInfo, RemoteWorkerProbeResult } from "../../types/index.js";
-  import { getConfig, updateConfig, stopComfyui, startComfyui, fetchReleaseNotes, importImageDirectory, exportLogs, exportLogsContent, getGalleryPath, setGalleryPath, setStorageLimit, lanRequest, installAttentionBackend, checkAttentionBackend, clearAllQueues, getQueue, getGpuStats, testRemoteWorker, setColabIdleTimeout, stopColabWorker, updateComfyui, getComfyuiSnapshots, rollbackComfyui, listInterrogatorModels, deleteInterrogatorModel, addCustomInterrogatorModel, removeCustomInterrogatorModel, eagleStatus, setHfToken } from "../../utils/api.js";
-  import type { ReleaseNote, ImportResult, AttentionBackendStatus, BackendSupport, ComfyUiVersionInfo, ComfyUiSnapshotSummary } from "../../utils/api.js";
+  import { getConfig, updateConfig, stopComfyui, startComfyui, fetchReleaseNotes, importImageDirectory, exportLogs, exportLogsContent, getGalleryPath, setGalleryPath, setStorageLimit, lanRequest, installAttentionBackend, checkAttentionBackend, clearAllQueues, getQueue, getGpuStats, testRemoteWorker, setColabIdleTimeout, stopColabWorker, getComfyuiSnapshots, rollbackComfyui, listInterrogatorModels, deleteInterrogatorModel, addCustomInterrogatorModel, removeCustomInterrogatorModel, eagleStatus, setHfToken } from "../../utils/api.js";
+  import type { ReleaseNote, ImportResult, AttentionBackendStatus, BackendSupport, ComfyUiSnapshotSummary } from "../../utils/api.js";
   import { connection } from "../../stores/connection.svelte.js";
   import { models } from "../../stores/models.svelte.js";
   import { autocomplete } from "../../stores/autocomplete.svelte.js";
@@ -172,10 +172,18 @@
   let attentionStatusError = $state<string | null>(null);
   let attentionStatusVenvPath = $state<string | null>(null);
   // ComfyUI version / in-app updater state (desktop only)
-  let comfyuiVersion = $state<ComfyUiVersionInfo | null>(null);
-  let comfyuiUpdating = $state(false);
-  let comfyuiUpdateError = $state<string | null>(null);
-  let comfyuiUpdateProgress = $state<string | null>(null);
+  const comfyuiVersion = $derived(comfyuiUpdate.info);
+  let comfyuiRollingBack = $state(false);
+  let comfyuiRollbackError = $state<string | null>(null);
+  let comfyuiRollbackProgress = $state<string | null>(null);
+  const comfyuiUpdateBusy = $derived(comfyuiRollingBack || comfyuiUpdate.updating);
+  const activeComfyuiProgress = $derived(
+    comfyuiRollingBack ? comfyuiRollbackProgress : comfyuiUpdate.progress,
+  );
+  const activeComfyuiDetail = $derived(comfyuiRollingBack ? null : comfyuiUpdate.detail);
+  const activeComfyuiError = $derived(
+    comfyuiRollingBack ? comfyuiRollbackError : (comfyuiRollbackError || comfyuiUpdate.error),
+  );
   let comfyuiSnapshots = $state<ComfyUiSnapshotSummary[]>([]);
   let confirmRollbackId = $state<string | null>(null);
   let workersDetecting = $state(false);
@@ -1836,7 +1844,6 @@
     // `refresh()` swallows its own errors and leaves `info` null, which hides
     // the card the same way the old local try/catch did.
     await comfyuiUpdate.refresh();
-    comfyuiVersion = comfyuiUpdate.info;
     if (!isBrowserMode) {
       try {
         comfyuiSnapshots = await getComfyuiSnapshots();
@@ -1852,54 +1859,39 @@
   }
 
   async function handleComfyuiRollback(snapshotId: string) {
-    if (comfyuiUpdating) return;
+    if (comfyuiUpdateBusy) return;
     confirmRollbackId = null;
-    comfyuiUpdating = true;
-    comfyuiUpdateError = null;
-    comfyuiUpdateProgress = locale.t("settings.performance.comfyui_rollback_starting");
+    comfyuiRollingBack = true;
+    comfyuiRollbackError = null;
+    comfyuiRollbackProgress = locale.t("settings.performance.comfyui_rollback_starting");
     const unlisten = await ipcListen("setup:progress", (event: any) => {
       const data = event.payload as { message?: string };
-      if (data?.message) comfyuiUpdateProgress = data.message;
+      if (data?.message) comfyuiRollbackProgress = data.message;
     });
     try {
       await rollbackComfyui(snapshotId);
       await startComfyui();
       await refreshComfyuiVersion();
     } catch (e: any) {
-      comfyuiUpdateError =
+      comfyuiRollbackError =
         typeof e === "string" ? e : e.message || locale.t("settings.performance.comfyui_rollback_failed");
     } finally {
-      comfyuiUpdating = false;
-      comfyuiUpdateProgress = null;
+      comfyuiRollingBack = false;
+      comfyuiRollbackProgress = null;
       unlisten();
     }
   }
 
   /**
-   * Update ComfyUI to the version this MooshieUI build was tested against, then
-   * restart it. The backend leaves ComfyUI stopped, so we bring it back via
-   * startComfyui() (reusing the full websocket wiring).
+   * Update ComfyUI via the shared `comfyuiUpdate` store so Settings, the
+   * sidebar badge, and startup auto-update share one lock and progress stream.
    */
   async function handleComfyuiUpdate() {
-    if (comfyuiUpdating) return;
-    comfyuiUpdating = true;
-    comfyuiUpdateError = null;
-    comfyuiUpdateProgress = locale.t("settings.performance.comfyui_update_starting");
-    const unlisten = await ipcListen("setup:progress", (event: any) => {
-      const data = event.payload as { message?: string };
-      if (data?.message) comfyuiUpdateProgress = data.message;
-    });
-    try {
-      await updateComfyui();
-      await startComfyui();
+    if (comfyuiUpdateBusy) return;
+    comfyuiRollbackError = null;
+    const ok = await comfyuiUpdate.update();
+    if (ok) {
       await refreshComfyuiVersion();
-    } catch (e: any) {
-      comfyuiUpdateError =
-        typeof e === "string" ? e : e.message || locale.t("settings.performance.comfyui_update_failed");
-    } finally {
-      comfyuiUpdating = false;
-      comfyuiUpdateProgress = null;
-      unlisten();
     }
   }
 
@@ -3755,23 +3747,34 @@
                 </div>
               </div>
 
-              {#if comfyuiUpdating}
+              {#if comfyuiUpdateBusy}
                 <p class="text-[10px] text-indigo-400 flex items-center gap-1">
                   <span class="inline-block w-3 h-3 border border-indigo-400 border-t-transparent rounded-full animate-spin"></span>
-                  {comfyuiUpdateProgress || locale.t('settings.performance.comfyui_updating')}
+                  {activeComfyuiProgress || locale.t('settings.performance.comfyui_updating')}
                 </p>
-              {:else if comfyuiUpdateError}
-                <p class="text-[10px] text-red-400">{comfyuiUpdateError}</p>
+                {#if activeComfyuiDetail}
+                  <p class="truncate font-mono text-[9px] text-neutral-400" title={activeComfyuiDetail}>
+                    {activeComfyuiDetail}
+                  </p>
+                {/if}
+              {:else if activeComfyuiError}
+                <p class="text-[10px] text-red-400">{activeComfyuiError}</p>
               {/if}
 
               {#if comfyuiVersion.update_available}
-                <p class="text-[10px] text-amber-400/80">{locale.t('settings.performance.comfyui_update_available')}</p>
+                <p class="text-[10px] text-amber-400/80">
+                  {comfyuiVersion.update_incomplete
+                    ? locale.t('settings.performance.comfyui_update_incomplete')
+                    : locale.t('settings.performance.comfyui_update_available')}
+                </p>
                 <button
                   onclick={handleComfyuiUpdate}
-                  disabled={comfyuiUpdating}
+                  disabled={comfyuiUpdateBusy}
                   class="px-3 py-1.5 bg-indigo-600 hover:bg-indigo-500 text-white rounded-lg text-sm transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
                 >
-                  {locale.t('settings.performance.comfyui_update_button')}
+                  {comfyuiVersion.update_incomplete
+                    ? locale.t('comfyui_update.finish_action')
+                    : locale.t('settings.performance.comfyui_update_button')}
                 </button>
               {:else}
                 <p class="text-[10px] text-neutral-500">{locale.t('settings.performance.comfyui_up_to_date')}</p>
@@ -3800,14 +3803,14 @@
                           <div class="flex items-center gap-1.5 shrink-0">
                             <button
                               onclick={() => handleComfyuiRollback(snap.id)}
-                              disabled={comfyuiUpdating}
+                              disabled={comfyuiUpdateBusy}
                               class="px-2 py-1 bg-amber-600 hover:bg-amber-500 text-white rounded text-[11px] transition-colors cursor-pointer disabled:opacity-50"
                             >
                               {locale.t('settings.performance.comfyui_rollback_confirm')}
                             </button>
                             <button
                               onclick={() => { confirmRollbackId = null; }}
-                              disabled={comfyuiUpdating}
+                              disabled={comfyuiUpdateBusy}
                               class="px-2 py-1 bg-neutral-800 hover:bg-neutral-700 text-neutral-300 rounded text-[11px] transition-colors cursor-pointer disabled:opacity-50"
                             >
                               {locale.t('settings.performance.comfyui_rollback_cancel')}
@@ -3816,7 +3819,7 @@
                         {:else}
                           <button
                             onclick={() => { confirmRollbackId = snap.id; }}
-                            disabled={comfyuiUpdating}
+                            disabled={comfyuiUpdateBusy}
                             class="px-2 py-1 bg-neutral-800 hover:bg-neutral-700 text-neutral-200 rounded text-[11px] transition-colors cursor-pointer disabled:opacity-50 shrink-0"
                           >
                             {locale.t('settings.performance.comfyui_rollback_button')}

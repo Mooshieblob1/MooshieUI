@@ -117,15 +117,16 @@ fn spawn_oom_restart(
     event_tx: tokio::sync::broadcast::Sender<crate::state::BroadcastEvent>,
 ) {
     tokio::spawn(async move {
-        use crate::comfyui::process::{self, StartResult};
+        use crate::comfyui::process::{self, StartResult, WaitReadyOutcome};
 
         if let Err(e) = process::stop_comfyui_process(&restart_state).await {
             log::warn!("OOM auto-restart stop failed: {}", e);
         }
         tokio::time::sleep(std::time::Duration::from_millis(500)).await;
 
-        match process::start_comfyui_process(&restart_state).await {
-            Ok(StartResult::Spawned) | Ok(StartResult::AlreadyRunning) => {
+        match process::start_comfyui_process_with_generation(&restart_state).await {
+            Ok((StartResult::Spawned, launch_gen))
+            | Ok((StartResult::AlreadyRunning, launch_gen)) => {
                 let configured_worker_mode = {
                     let cfg = restart_state.config.read().await;
                     process::uses_configured_gpu_workers(&cfg)
@@ -164,8 +165,10 @@ fn spawn_oom_restart(
                     }
                     restart_state.broadcast("comfyui:server_ready", serde_json::json!(null));
                 } else {
-                    match process::wait_for_ready(&restart_state, 120).await {
-                        Ok(()) => {
+                    match process::wait_for_ready_for_generation(&restart_state, 120, launch_gen)
+                        .await
+                    {
+                        Ok(WaitReadyOutcome::Ready) => {
                             #[cfg(feature = "desktop")]
                             let res = if let Some(ref handle) = app {
                                 connect_websocket(
@@ -191,6 +194,7 @@ fn spawn_oom_restart(
                             restart_state
                                 .broadcast("comfyui:server_ready", serde_json::json!(null));
                         }
+                        Ok(WaitReadyOutcome::Superseded) => {}
                         Err(e) => {
                             let err_str = e.to_string();
                             log::error!(
@@ -208,7 +212,7 @@ fn spawn_oom_restart(
                     }
                 }
             }
-            Ok(StartResult::Skipped) => {}
+            Ok((StartResult::Skipped, _)) => {}
             Err(e) => {
                 let err_str = e.to_string();
                 log::error!("OOM auto-restart failed to start ComfyUI: {}", err_str);

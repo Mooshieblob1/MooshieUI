@@ -187,6 +187,7 @@
   } from "./lib/utils/imageInfoFields.js";
   import {
     parseComfyServerError,
+    summarizeStartupError,
     type ComfyServerErrorPayload,
   } from "./lib/utils/comfyStartup.js";
 
@@ -1243,8 +1244,9 @@
     const parsed = parseComfyServerError(raw, fallbackMessage);
     externalComfyPayload = parsed;
     externalComfyOpen = true;
+    const summary = summarizeStartupError(parsed.error ?? fallbackMessage);
     startupStatus = locale.t("app.status.failed_to_start", {
-      message: parsed.error ?? fallbackMessage,
+      message: summary || locale.t("app.status.unknown_error"),
     });
     startupStatusKind = "error";
   }
@@ -3166,6 +3168,24 @@
   let appDestroyed = false;
   let deepLinksInitialized = false;
   let unlistenDeepLink: (() => void) | null = null;
+  let startupUnlockTimer: ReturnType<typeof setTimeout> | null = null;
+
+  function clearStartupUnlockFailsafe() {
+    if (startupUnlockTimer) {
+      clearTimeout(startupUnlockTimer);
+      startupUnlockTimer = null;
+    }
+  }
+
+  function armStartupUnlockFailsafe() {
+    clearStartupUnlockFailsafe();
+    startupUnlockTimer = setTimeout(() => {
+      startupUnlockTimer = null;
+      if (!comfyuiUpdate.updating) {
+        startup.locked = false;
+      }
+    }, 120_000);
+  }
 
   async function initApp() {
     // Block interaction until ComfyUI is reachable. Settings load asynchronously,
@@ -3176,7 +3196,7 @@
     startupStatusKind = "starting";
     // Never let the lock stick if no unlock path is reached (unreachable server,
     // dropped event); the banner still reports the real startup state.
-    setTimeout(() => { startup.locked = false; }, 120_000);
+    armStartupUnlockFailsafe();
 
     // Apply UI preferences (theme, font scale) immediately
     try {
@@ -3307,6 +3327,10 @@
         }
       }),
       ipcListen("comfyui:server_error", (event: any) => {
+        if (comfyuiUpdate.updating) {
+          console.warn("Ignoring server error while ComfyUI update is running:", event.payload);
+          return;
+        }
         console.error("Server error:", event.payload);
         showComfyStartupIssue(
           event.payload,
@@ -4048,6 +4072,7 @@
         // whatever version is on disk, and the sidebar bubble reports it.
         console.error("ComfyUI auto-update failed:", e);
       }
+      armStartupUnlockFailsafe();
     }
 
     // Start ComfyUI server — returns immediately, background task handles readiness
@@ -4158,6 +4183,7 @@
     cleanupRangeProgress?.();
     cleanupRangeProgress = null;
     appDestroyed = true;
+    clearStartupUnlockFailsafe();
     if (unlistenDeepLink) {
       unlistenDeepLink();
       unlistenDeepLink = null;
@@ -4728,10 +4754,20 @@
   {#if startupStatus && !connection.connected && !startup.locked}
     <div class="{phone ? 'mx-2 mt-2' : 'mb-1'} flex shrink-0 items-center gap-2 rounded-[var(--app-panel-radius)] border border-amber-800/60 bg-amber-950/85 px-4 py-2.5 text-sm text-amber-100 shadow-lg shadow-black/20 backdrop-blur-sm">
       {#if startupStatusKind === "manual" || startupStatusKind === "error"}
-        <svg xmlns="http://www.w3.org/2000/svg" class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>
-        {startupStatus}
+        <svg xmlns="http://www.w3.org/2000/svg" class="w-4 h-4 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>
+        <span class="min-w-0 flex-1 truncate" title={startupStatus}>{startupStatus}</span>
+        {#if startupStatusKind === "error"}
+          <button
+            class="shrink-0 px-2.5 py-1 bg-amber-900/70 hover:bg-amber-800/80 border border-amber-700/60 text-amber-100 rounded text-xs transition-colors cursor-pointer"
+            onclick={() => {
+              externalComfyOpen = true;
+            }}
+          >
+            {locale.t("app.external_comfy.show_details")}
+          </button>
+        {/if}
         <button
-          class="ml-2 px-3 py-1 bg-indigo-600 hover:bg-indigo-500 text-white rounded text-xs transition-colors cursor-pointer"
+          class="shrink-0 px-3 py-1 bg-indigo-600 hover:bg-indigo-500 text-white rounded text-xs transition-colors cursor-pointer"
           onclick={async () => {
             try {
               startupStatus = locale.t("app.status.starting_comfyui");
@@ -4756,23 +4792,27 @@
                 }
               }
             } catch (e) {
-              startupStatus = locale.t("app.status.failed_to_start", { message: String(e) });
-              startupStatusKind = "error";
+              showComfyStartupIssue(e, String(e));
             }
           }}
         >
           {locale.t("app.start_comfyui")}
         </button>
       {:else}
-        <div class="w-4 h-4 border-2 border-amber-400 border-t-transparent rounded-full animate-spin"></div>
-        {startupStatus}
+        <div class="w-4 h-4 shrink-0 border-2 border-amber-400 border-t-transparent rounded-full animate-spin"></div>
+        <span class="min-w-0 flex-1 truncate" title={startupStatus}>{startupStatus}</span>
       {/if}
     </div>
   {/if}
   {#if startup.locked}
     <div class="{phone ? 'mx-2 mt-2' : 'mb-1'} flex shrink-0 items-center gap-3 rounded-[var(--app-panel-radius)] border border-neutral-700 bg-neutral-900 px-4 py-3 text-sm text-neutral-300" role="status">
       <div class="h-4 w-4 shrink-0 animate-spin rounded-full border-2 border-indigo-400 border-t-transparent"></div>
-      <span>{startupStatus || locale.t("app.startup.initializing")}</span>
+      <div class="min-w-0 flex-1">
+        <span class="block truncate">{startupStatus || locale.t("app.startup.initializing")}</span>
+        {#if comfyuiUpdate.updating && comfyuiUpdate.detail}
+          <span class="mt-0.5 block truncate font-mono text-xs text-neutral-400" title={comfyuiUpdate.detail}>{comfyuiUpdate.detail}</span>
+        {/if}
+      </div>
     </div>
   {/if}
 {/snippet}

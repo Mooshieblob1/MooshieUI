@@ -984,6 +984,13 @@ fn migrate_anima_lllite_weights(comfyui_path: &str) {
     }
 }
 
+/// Outcome of waiting for a ComfyUI instance to respond on `/system_stats`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WaitReadyOutcome {
+    Ready,
+    Superseded,
+}
+
 /// Possible outcomes of starting the ComfyUI process.
 #[derive(Debug, Clone, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -1100,7 +1107,10 @@ fn stop_owned_process_blocking(
     config: &AppConfig,
     worker_id: Option<u32>,
 ) {
-    let mut handle = process.blocking_lock();
+    let Ok(mut handle) = process.try_lock() else {
+        log::info!("ComfyUI stop already in progress during exit");
+        return;
+    };
     let owned = handle
         .as_ref()
         .and_then(|child| child.id())
@@ -1266,6 +1276,17 @@ async fn ensure_git_for_startup(state: &AppState, config: &AppConfig) {
 
 /// Returns immediately — does NOT wait for the server to become ready.
 pub async fn start_comfyui_process(state: &AppState) -> Result<StartResult, AppError> {
+    start_comfyui_process_with_generation(state)
+        .await
+        .map(|(result, _)| result)
+}
+
+/// Start ComfyUI and also return the `comfyui_generation` counter captured while
+/// still holding `comfyui_lifecycle`, so readiness polling cannot miss an
+/// immediate stop or restart.
+pub async fn start_comfyui_process_with_generation(
+    state: &AppState,
+) -> Result<(StartResult, u64), AppError> {
     let _lifecycle = state.comfyui_lifecycle.lock().await;
     let mut config = state.config.read().await.clone();
 
@@ -1288,7 +1309,10 @@ pub async fn start_comfyui_process(state: &AppState) -> Result<StartResult, AppE
             .await
             .map_err(AppError::ProcessSpawnFailed)?;
         mark_legacy_worker_idle(state).await;
-        return Ok(StartResult::Skipped);
+        let gen = state
+            .comfyui_generation
+            .load(std::sync::atomic::Ordering::SeqCst);
+        return Ok((StartResult::Skipped, gen));
     }
 
     let has_local_worker = !uses_configured_gpu_workers(&config)
@@ -1382,7 +1406,11 @@ pub async fn start_comfyui_process(state: &AppState) -> Result<StartResult, AppE
         }
         // Multi-worker mode: start_comfyui command still waits for the primary
         // server_url worker readiness and then WS connects as usual.
-        return Ok(StartResult::Spawned);
+        let gen = state
+            .comfyui_generation
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+            + 1;
+        return Ok((StartResult::Spawned, gen));
     }
 
     // Reuse a keep-alive instance only when its saved OS identity still matches.
@@ -1401,14 +1429,20 @@ pub async fn start_comfyui_process(state: &AppState) -> Result<StartResult, AppE
         config = state.config.read().await.clone();
         let health_url = format!("{}/system_stats", config.server_url);
         if !comfyui_health_ok(&state.http_client, &health_url).await {
-            return Ok(StartResult::Spawned); // Our process is still starting.
+            let gen = state
+                .comfyui_generation
+                .load(std::sync::atomic::Ordering::SeqCst);
+            return Ok((StartResult::Spawned, gen)); // Our process is still starting.
         }
         if super::nodes::verify_required_mooshie_nodes(&state.http_client, &config.server_url)
             .await
             .is_ok()
         {
             mark_legacy_worker_idle(state).await;
-            return Ok(StartResult::AlreadyRunning);
+            let gen = state
+                .comfyui_generation
+                .load(std::sync::atomic::Ordering::SeqCst);
+            return Ok((StartResult::AlreadyRunning, gen));
         }
         stop_owned_process(&state.comfyui_process, &config, None).await?;
     }
@@ -1683,27 +1717,70 @@ pub async fn start_comfyui_process(state: &AppState) -> Result<StartResult, AppE
 
     remember_spawn(&config, None, config.server_port, &mut child).await?;
     *state.comfyui_process.lock().await = Some(child);
+    let gen = state
+        .comfyui_generation
+        .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+        + 1;
 
-    Ok(StartResult::Spawned)
+    Ok((StartResult::Spawned, gen))
 }
 
 /// Poll until the ComfyUI HTTP server responds on `/system_stats`.
-/// Returns `Ok(())` once ready, or an error after the timeout.
-/// Also checks if the child process has exited early (crash), and if so,
-/// reads the stderr log for diagnostic information.
-pub async fn wait_for_ready(state: &AppState, timeout_secs: u64) -> Result<(), AppError> {
+/// Returns `Ok(WaitReadyOutcome::Ready)` once ready, `Ok(WaitReadyOutcome::Superseded)`
+/// if stopped/restarted while waiting, or an error after crash/timeout.
+pub async fn wait_for_ready(
+    state: &AppState,
+    timeout_secs: u64,
+) -> Result<WaitReadyOutcome, AppError> {
+    let expected_gen = state
+        .comfyui_generation
+        .load(std::sync::atomic::Ordering::SeqCst);
+    wait_for_ready_for_generation(state, timeout_secs, expected_gen).await
+}
+
+/// Generation-pinned variant of [`wait_for_ready`] so callers don't report
+/// intentional stops or restarts (like an in-app update) as a ComfyUI crash.
+pub async fn wait_for_ready_for_generation(
+    state: &AppState,
+    timeout_secs: u64,
+    expected_gen: u64,
+) -> Result<WaitReadyOutcome, AppError> {
     let base_url = state.base_url().await;
     let url = format!("{}/system_stats", base_url);
     let iterations = timeout_secs * 2; // 500ms per iteration
+    let is_superseded = || {
+        state
+            .comfyui_generation
+            .load(std::sync::atomic::Ordering::SeqCst)
+            != expected_gen
+    };
 
     for i in 0..iterations {
+        if is_superseded() {
+            log::info!("ComfyUI readiness wait superseded by stop or restart");
+            return Ok(WaitReadyOutcome::Superseded);
+        }
         tokio::time::sleep(Duration::from_millis(500)).await;
+        if is_superseded() {
+            log::info!("ComfyUI readiness wait superseded by stop or restart");
+            return Ok(WaitReadyOutcome::Superseded);
+        }
 
         // Check if the server is responding
         if comfyui_health_ok(&state.http_client, &url).await {
-            super::nodes::verify_required_mooshie_nodes(&state.http_client, &base_url)
-                .await
-                .map_err(AppError::ProcessSpawnFailed)?;
+            if is_superseded() {
+                log::info!("ComfyUI readiness wait superseded by stop or restart");
+                return Ok(WaitReadyOutcome::Superseded);
+            }
+            if let Err(e) =
+                super::nodes::verify_required_mooshie_nodes(&state.http_client, &base_url).await
+            {
+                if is_superseded() {
+                    log::info!("ComfyUI readiness wait superseded during node verification");
+                    return Ok(WaitReadyOutcome::Superseded);
+                }
+                return Err(AppError::ProcessSpawnFailed(e));
+            }
             if let Err(e) =
                 super::nodes::verify_required_controlnet_nodes(&state.http_client, &base_url).await
             {
@@ -1726,17 +1803,29 @@ pub async fn wait_for_ready(state: &AppState, timeout_secs: u64) -> Result<(), A
             {
                 log::warn!("GGUF custom nodes not loaded at startup (optional): {}", e);
             }
+            if is_superseded() {
+                log::info!("ComfyUI readiness wait superseded by stop or restart");
+                return Ok(WaitReadyOutcome::Superseded);
+            }
             mark_legacy_worker_idle(state).await;
-            return Ok(());
+            return Ok(WaitReadyOutcome::Ready);
         }
 
         // Every 2 seconds, check if the child process has already exited (crashed)
         if i % 4 == 3 {
             let mut process = state.comfyui_process.lock().await;
+            if is_superseded() {
+                log::info!("ComfyUI readiness wait superseded by stop or restart");
+                return Ok(WaitReadyOutcome::Superseded);
+            }
             if let Some(ref mut child) = *process {
                 match child.try_wait() {
                     Ok(Some(status)) => {
                         *process = None;
+                        if is_superseded() {
+                            log::info!("ComfyUI readiness wait superseded by stop or restart");
+                            return Ok(WaitReadyOutcome::Superseded);
+                        }
                         let log_excerpt = read_comfyui_log_tail(30);
                         let msg = if let Some(ref log) = log_excerpt {
                             // Detect PyTorch installed without GPU support
@@ -1780,6 +1869,11 @@ pub async fn wait_for_ready(state: &AppState, timeout_secs: u64) -> Result<(), A
         }
     }
 
+    if is_superseded() {
+        log::info!("ComfyUI readiness wait superseded by stop or restart");
+        return Ok(WaitReadyOutcome::Superseded);
+    }
+
     // Timeout — read logs for diagnostics
     let log_excerpt = read_comfyui_log_tail(30);
     let msg = if let Some(log) = log_excerpt {
@@ -1809,6 +1903,9 @@ pub fn read_comfyui_log_tail(lines: usize) -> Option<String> {
 
 pub async fn stop_comfyui_process(state: &AppState) -> Result<(), AppError> {
     let _lifecycle = state.comfyui_lifecycle.lock().await;
+    state
+        .comfyui_generation
+        .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     let config = state.config.read().await.clone();
     if let Some(ws) = state.ws_handle.lock().await.take() {
         ws.abort();
@@ -1824,9 +1921,17 @@ pub async fn stop_comfyui_process(state: &AppState) -> Result<(), AppError> {
 /// Synchronous shutdown path used from Tauri's `RunEvent::ExitRequested`.
 /// In remote mode this disconnects; it never terminates the external server.
 pub fn stop_comfyui_process_blocking(state: &AppState) {
-    let config = state.config.blocking_read().clone();
-    if let Some(ws) = state.ws_handle.blocking_lock().take() {
-        ws.abort();
+    state
+        .comfyui_generation
+        .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    let Ok(config) = state.config.try_read().map(|c| c.clone()) else {
+        log::info!("Config lock busy during shutdown; skipping ComfyUI stop");
+        return;
+    };
+    if let Ok(mut ws) = state.ws_handle.try_lock() {
+        if let Some(h) = ws.take() {
+            h.abort();
+        }
     }
     stop_owned_process_blocking(&state.comfyui_process, &config, None);
     stop_all_workers_blocking(state);
@@ -2520,10 +2625,12 @@ pub async fn stop_all_workers(state: &AppState) -> Result<(), AppError> {
 pub fn stop_all_workers_blocking(state: &AppState) {
     use super::gpu_manager::WorkerStatus;
 
-    let config = state.config.blocking_read().clone();
+    let Ok(config) = state.config.try_read().map(|c| c.clone()) else {
+        log::info!("Config lock busy during shutdown; skipping worker stop");
+        return;
+    };
     for worker in state.gpu_manager.workers_snapshot() {
-        {
-            let mut ws = worker.ws_handle.blocking_lock();
+        if let Ok(mut ws) = worker.ws_handle.try_lock() {
             if let Some(h) = ws.take() {
                 h.abort();
             }
@@ -2534,9 +2641,10 @@ pub fn stop_all_workers_blocking(state: &AppState) {
         }
 
         worker.release();
-        let mut status = worker.status.blocking_write();
-        if *status != WorkerStatus::Disabled {
-            *status = WorkerStatus::Stopped;
+        if let Ok(mut status) = worker.status.try_write() {
+            if *status != WorkerStatus::Disabled {
+                *status = WorkerStatus::Stopped;
+            }
         }
     }
 }
@@ -2577,6 +2685,18 @@ mod tests {
         let state = crate::state::AppState::new(config);
         super::stop_comfyui_process_blocking(&state);
         assert!(std::net::TcpStream::connect(external.local_addr().unwrap()).is_ok());
+    }
+
+    #[tokio::test]
+    async fn wait_for_ready_for_generation_returns_superseded_when_generation_changes() {
+        let state = crate::state::AppState::new(AppConfig::default());
+        state
+            .comfyui_generation
+            .store(2, std::sync::atomic::Ordering::SeqCst);
+        let outcome = super::wait_for_ready_for_generation(&state, 10, 1)
+            .await
+            .expect("superseded wait should return Ok");
+        assert_eq!(outcome, super::WaitReadyOutcome::Superseded);
     }
 
     #[test]
