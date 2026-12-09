@@ -200,7 +200,9 @@ pub async fn shutdown(state: &AppState) {
             .await
             .is_err()
         {
-            log::warn!("Timed out waiting for media-tools task to shut down; aborting");
+            eprintln!(
+                "[media-tools] Timed out waiting for media-tools task to shut down; aborting"
+            );
             task.abort();
         }
     }
