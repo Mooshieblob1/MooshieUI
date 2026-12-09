@@ -932,6 +932,10 @@ pub struct AppState {
     /// Multi-GPU worker manager — distributes prompts across N GPU backends.
     pub gpu_manager: GpuManager,
     pub comfyui_lifecycle: Mutex<()>,
+    /// Incremented on every ComfyUI spawn or intentional stop so in-flight
+    /// readiness-wait tasks exit quietly instead of reporting a crash when the
+    /// process is intentionally stopped (e.g. by an update or rollback).
+    pub comfyui_generation: std::sync::atomic::AtomicU64,
     /// Tracks output temp filenames by placeholder prompt_id for recovery.
     /// Populated by the WebSocket bridge when `comfyui:output_image` fires;
     /// consumed (and cleared) by `recover_prompt_outputs`.
@@ -1057,6 +1061,7 @@ impl AppState {
             music_review_lock: Mutex::new(()),
             gpu_manager,
             comfyui_lifecycle: Mutex::new(()),
+            comfyui_generation: std::sync::atomic::AtomicU64::new(0),
             output_image_cache: std::sync::RwLock::new(HashMap::new()),
             last_preview_by_prompt: std::sync::RwLock::new(HashMap::new()),
             output_owners: crate::output_owners::OutputOwners::new(),

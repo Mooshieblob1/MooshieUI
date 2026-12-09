@@ -1,13 +1,17 @@
 <script lang="ts">
   import { portal } from "../utils/portal.js";
   import { locale } from "../stores/locale.svelte.js";
-  import { stopComfyui, updateComfyui } from "../utils/api.js";
+  import { comfyuiUpdate } from "../stores/comfyuiUpdate.svelte.js";
+  import { exportLogsContent, stopComfyui } from "../utils/api.js";
   import { ipcInvoke, ipcListen, isBrowserMode } from "../utils/ipc.js";
   import {
+    formatStartupTechnicalDetails,
     isCrashPayload,
     isNodeLoadFailurePayload,
     type ComfyServerErrorPayload,
   } from "../utils/comfyStartup.js";
+  import ReportErrorModal from "./errors/ReportErrorModal.svelte";
+  import type { FriendlyError } from "../errors/types.js";
 
   interface Props {
     open: boolean;
@@ -22,9 +26,22 @@
 
   let busy = $state(false);
   let localError = $state("");
+  let copied = $state(false);
+  let showReport = $state(false);
+
+  $effect(() => {
+    if (open) {
+      localError = "";
+      copied = false;
+    }
+  });
 
   const isNodeLoadFailure = $derived(isNodeLoadFailurePayload(payload));
   const isCrash = $derived(isCrashPayload(payload));
+  const updateBusy = $derived(busy || comfyuiUpdate.updating);
+  const technicalDetails = $derived(formatStartupTechnicalDetails(payload));
+
+  const port = $derived(payload.port ?? 18288);
 
   const title = $derived(
     isNodeLoadFailure
@@ -34,7 +51,31 @@
         : locale.t("app.external_comfy.title_already_running"),
   );
 
-  const port = $derived(payload.port ?? 18288);
+  const friendlyReportError = $derived<FriendlyError>({
+    code: isCrash ? "comfyui_crashed" : "comfyui_startup_issue",
+    title,
+    what: isCrash
+      ? locale.t("app.external_comfy.crashed_body")
+      : isNodeLoadFailure
+        ? locale.t("app.external_comfy.missing_nodes_body")
+        : locale.t("app.external_comfy.already_running_body", { port }),
+    why: payload.error ?? "",
+    fixes: [],
+    reportable: true,
+    raw: technicalDetails || payload.error || title,
+  });
+
+  async function copyDiagnostics() {
+    try {
+      const logs = await exportLogsContent().catch(() => "");
+      const text = logs?.trim() ? logs : technicalDetails || payload.error || title;
+      await navigator.clipboard.writeText(text);
+      copied = true;
+      setTimeout(() => (copied = false), 2000);
+    } catch {
+      // Clipboard unavailable; ignore.
+    }
+  }
 
   function waitForComfyReady(timeoutMs = 120_000): Promise<void> {
     return new Promise((resolve, reject) => {
@@ -77,17 +118,20 @@
   }
 
   /**
-   * Re-run the ComfyUI update. This is the recovery path for a crash caused by
-   * a half-applied update (new ComfyUI source against the previous release's
-   * Python dependencies): the update reinstalls the dependencies for whatever
-   * the checkout is currently on, so it repairs as well as upgrades.
+   * Re-run the ComfyUI update through the shared store. This is the recovery
+   * path for a crash caused by a half-applied update (new ComfyUI source against
+   * the previous release's Python dependencies).
    */
   async function repairAndRestart() {
-    if (isBrowserMode) return;
+    if (isBrowserMode || updateBusy) return;
     busy = true;
     localError = "";
     try {
-      await updateComfyui();
+      const res = await comfyuiUpdate.repair();
+      if (!res.ok) {
+        localError = res.error ?? locale.t("settings.performance.comfyui_update_failed");
+        return;
+      }
       const result = await ipcInvoke<string>("start_comfyui");
       if (result === "already_running" || result === "skipped") {
         onrestarted?.();
@@ -136,6 +180,14 @@
   }
 </script>
 
+<svelte:window
+  onkeydown={(e) => {
+    if (open && !busy && !showReport && e.key === "Escape") {
+      onclose();
+    }
+  }}
+/>
+
 {#if open}
   <div
     use:portal
@@ -148,7 +200,7 @@
       type="button"
       class="absolute inset-0 h-full w-full cursor-default"
       aria-label={locale.t("common.cancel")}
-      onclick={onclose}
+      onclick={() => { if (!busy) onclose(); }}
     ></button>
 
     <div
@@ -160,8 +212,9 @@
         </h2>
         <button
           type="button"
-          class="text-neutral-500 hover:text-neutral-200 text-lg leading-none shrink-0"
+          class="text-neutral-500 hover:text-neutral-200 text-lg leading-none shrink-0 disabled:opacity-50"
           onclick={onclose}
+          disabled={busy}
           aria-label={locale.t("common.cancel")}
         >×</button>
       </div>
@@ -213,25 +266,37 @@
         {/if}
       </div>
 
-      {#if payload.log_excerpt}
+      {#if comfyuiUpdate.updating}
+        <div class="mt-3 rounded-lg border border-indigo-500/30 bg-indigo-950/30 p-3">
+          <p class="flex items-center gap-2 text-xs text-indigo-200">
+            <span
+              class="inline-block h-3 w-3 shrink-0 animate-spin rounded-full border border-indigo-400 border-t-transparent"
+            ></span>
+            <span>{comfyuiUpdate.progress ?? locale.t("app.external_comfy.update_in_progress")}</span>
+          </p>
+          {#if comfyuiUpdate.detail}
+            <p class="mt-1 truncate font-mono text-[10px] text-neutral-400" title={comfyuiUpdate.detail}>
+              {comfyuiUpdate.detail}
+            </p>
+          {/if}
+        </div>
+      {/if}
+
+      {#if technicalDetails}
         <details class="mt-4 rounded border border-neutral-800 bg-black/40 p-2">
           <summary class="cursor-pointer text-xs text-neutral-400 select-none">
             {locale.t("app.external_comfy.technical_details")}
           </summary>
           <pre
             class="mt-2 max-h-40 overflow-auto text-[10px] text-neutral-400 whitespace-pre-wrap break-words"
-          >{payload.log_excerpt}</pre>
-        </details>
-      {/if}
-
-      {#if payload.error}
-        <details class="mt-2 rounded border border-neutral-800/80 bg-black/30 p-2">
-          <summary class="cursor-pointer text-xs text-neutral-500 select-none">
-            {locale.t("app.external_comfy.technical_details")}
-          </summary>
-          <pre
-            class="mt-2 max-h-32 overflow-auto text-[10px] text-neutral-500 whitespace-pre-wrap break-words"
-          >{payload.error}</pre>
+          >{technicalDetails}</pre>
+          <button
+            type="button"
+            class="mt-2 rounded border border-neutral-700 bg-neutral-900 px-2.5 py-1 text-[11px] text-neutral-300 transition-colors hover:bg-neutral-800 cursor-pointer"
+            onclick={copyDiagnostics}
+          >
+            {copied ? locale.t("errors.card.copied") : locale.t("errors.card.copy_diagnostics")}
+          </button>
         </details>
       {/if}
 
@@ -239,39 +304,52 @@
         <p class="mt-3 text-sm text-red-400">{localError}</p>
       {/if}
 
-      <div class="mt-5 flex flex-wrap gap-2 justify-end">
+      <div class="mt-5 flex flex-wrap items-center justify-between gap-2">
         <button
           type="button"
-          class="px-4 py-2 rounded-lg border border-neutral-600 text-neutral-300 text-sm hover:bg-neutral-800 transition-colors cursor-pointer"
-          onclick={onclose}
-          disabled={busy}
+          class="px-3 py-2 rounded-lg border border-neutral-700 text-neutral-300 text-sm hover:bg-neutral-800 transition-colors cursor-pointer"
+          onclick={() => (showReport = true)}
         >
-          {locale.t("common.cancel")}
+          {locale.t("errors.card.report")}
         </button>
-        {#if isCrash}
+        <div class="flex flex-wrap gap-2 justify-end">
           <button
             type="button"
-            class="px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-sm transition-colors cursor-pointer disabled:opacity-50"
-            onclick={repairAndRestart}
+            class="px-4 py-2 rounded-lg border border-neutral-600 text-neutral-300 text-sm hover:bg-neutral-800 transition-colors cursor-pointer disabled:opacity-50"
+            onclick={onclose}
             disabled={busy}
           >
-            {busy
-              ? locale.t("app.external_comfy.repair_busy")
-              : locale.t("app.external_comfy.repair_and_restart")}
+            {locale.t("common.cancel")}
           </button>
-        {:else}
-          <button
-            type="button"
-            class="px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-sm transition-colors cursor-pointer disabled:opacity-50"
-            onclick={restartManagedComfyui}
-            disabled={busy}
-          >
-            {busy
-              ? locale.t("app.external_comfy.kill_busy")
-              : locale.t("app.external_comfy.kill_and_restart")}
-          </button>
-        {/if}
+          {#if isCrash}
+            <button
+              type="button"
+              class="px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-sm transition-colors cursor-pointer disabled:opacity-50"
+              onclick={repairAndRestart}
+              disabled={updateBusy}
+            >
+              {updateBusy
+                ? locale.t("app.external_comfy.repair_busy")
+                : locale.t("app.external_comfy.repair_and_restart")}
+            </button>
+          {:else}
+            <button
+              type="button"
+              class="px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-sm transition-colors cursor-pointer disabled:opacity-50"
+              onclick={restartManagedComfyui}
+              disabled={busy}
+            >
+              {busy
+                ? locale.t("app.external_comfy.kill_busy")
+                : locale.t("app.external_comfy.kill_and_restart")}
+            </button>
+          {/if}
+        </div>
       </div>
     </div>
   </div>
+{/if}
+
+{#if showReport}
+  <ReportErrorModal error={friendlyReportError} onclose={() => (showReport = false)} />
 {/if}

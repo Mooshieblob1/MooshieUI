@@ -505,6 +505,11 @@ const en: Record<string, string> = {
   "comfyui_update.updating": "Updating ComfyUI...",
   "comfyui_update.restarting": "Restarting ComfyUI...",
   "comfyui_update.badge_title": "ComfyUI {installed} is older than the tested version {target}. Click to update.",
+  "comfyui_update.incomplete_title": "Incomplete ComfyUI update",
+  "comfyui_update.incomplete_version": "Finish {target} setup",
+  "comfyui_update.incomplete_description": "A previous ComfyUI update changed files on disk before finishing its Python libraries. Finish it now so ComfyUI can start cleanly.",
+  "comfyui_update.finish_action": "Finish update",
+  "comfyui_update.incomplete_badge_title": "ComfyUI update to {target} did not finish. Click to repair.",
   "app.start_comfyui": "Start ComfyUI",
   "app.dev_mode_disabled": "Developer mode disabled",
   "app.dev_mode_unlocked": "Developer mode unlocked",
@@ -531,6 +536,8 @@ const en: Record<string, string> = {
   "app.external_comfy.step_crashed_logs": "If it still fails, open Technical details below and include that text in a bug report.",
   "app.external_comfy.repair_and_restart": "Repair & restart",
   "app.external_comfy.repair_busy": "Repairing…",
+  "app.external_comfy.update_in_progress": "A ComfyUI update is already in progress...",
+  "app.external_comfy.show_details": "Details",
 
   // ── Setup Wizard ────────────────────────────────────────
   "setup.title": "MooshieUI",
@@ -766,6 +773,7 @@ const en: Record<string, string> = {
   "settings.performance.comfyui_target": "Tested with",
   "settings.performance.comfyui_unknown": "Unknown",
   "settings.performance.comfyui_update_available": "A newer ComfyUI version has been tested with this MooshieUI build.",
+  "settings.performance.comfyui_update_incomplete": "A previous ComfyUI update did not finish installing its Python dependencies.",
   "settings.performance.comfyui_up_to_date": "ComfyUI is up to date with this MooshieUI build.",
   "settings.performance.comfyui_update_button": "Update ComfyUI",
   "settings.performance.comfyui_updating": "Updating ComfyUI... This may take several minutes.",

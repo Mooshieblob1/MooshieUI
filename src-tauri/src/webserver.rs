@@ -2954,9 +2954,9 @@ async fn dispatch_command(
             serde_json::to_value(stats).map_err(|e| e.to_string())
         }
         "start_comfyui" => {
-            use crate::comfyui::process::{self, StartResult};
+            use crate::comfyui::process::{self, StartResult, WaitReadyOutcome};
             use crate::comfyui::websocket;
-            let result = process::start_comfyui_process(&state)
+            let (result, launch_gen) = process::start_comfyui_process_with_generation(&state)
                 .await
                 .map_err(|e| e.to_string())?;
             let event_tx = state.event_tx.clone();
@@ -3015,8 +3015,10 @@ async fn dispatch_command(
                             }
                             return;
                         }
-                        match process::wait_for_ready(&state_clone, 120).await {
-                            Ok(()) => {
+                        match process::wait_for_ready_for_generation(&state_clone, 120, launch_gen)
+                            .await
+                        {
+                            Ok(WaitReadyOutcome::Ready) => {
                                 log::info!("ComfyUI server is ready (browser mode)");
                                 // Connect websocket so progress events flow to SSE
                                 if let Err(e) = websocket::connect_websocket_headless(
@@ -3032,6 +3034,7 @@ async fn dispatch_command(
                                     payload: serde_json::json!(null),
                                 });
                             }
+                            Ok(WaitReadyOutcome::Superseded) => {}
                             Err(e) => {
                                 let err_str = e.to_string();
                                 log::error!("ComfyUI failed to become ready: {}", err_str);

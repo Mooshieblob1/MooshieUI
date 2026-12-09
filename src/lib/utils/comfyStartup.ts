@@ -99,3 +99,32 @@ export function parseMissingNodesFromMessage(message: string): string[] {
     .map((s) => s.trim())
     .filter(Boolean);
 }
+
+/** Combine `error` and `log_excerpt` without duplicating an embedded stderr tail. */
+export function formatStartupTechnicalDetails(
+  payload: ComfyServerErrorPayload,
+): string {
+  const error = (payload.error ?? "").trim();
+  const excerpt = (payload.log_excerpt ?? "").trim();
+  if (!error) return excerpt;
+  if (!excerpt) return error;
+  if (error.includes(excerpt)) return error;
+  if (excerpt.includes(error)) return excerpt;
+  return `${error}\n\n--- ComfyUI stderr ---\n${excerpt}`;
+}
+
+/** Keep a single-line status banner summary out of multi-line crash output. */
+export function summarizeStartupError(message: string, maxLen = 160): string {
+  const firstLine =
+    message
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .find((line) => line.length > 0) ?? "";
+  if (!firstLine) return "";
+  const cleaned = firstLine
+    .replace(/\s*(?:\u2014|-|:)\s*last log output:\s*$/i, "")
+    .trim();
+  if (cleaned.length <= maxLen) return cleaned;
+  if (maxLen <= 3) return cleaned.slice(0, maxLen);
+  return `${cleaned.slice(0, maxLen - 3)}...`;
+}

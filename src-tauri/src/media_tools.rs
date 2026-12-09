@@ -195,8 +195,16 @@ pub async fn shutdown(state: &AppState) {
         .lock()
         .ok()
         .and_then(|mut slot| slot.take());
-    if let Some(task) = task {
-        let _ = task.await;
+    if let Some(mut task) = task {
+        if tokio::time::timeout(Duration::from_secs(3), &mut task)
+            .await
+            .is_err()
+        {
+            eprintln!(
+                "[media-tools] Timed out waiting for media-tools task to shut down; aborting"
+            );
+            task.abort();
+        }
     }
 }
 

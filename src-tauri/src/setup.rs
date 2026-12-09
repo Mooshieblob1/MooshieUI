@@ -13,6 +13,42 @@ use crate::error::AppError;
 use crate::state::AppState;
 
 static SETUP_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+/// Foreground operations (user-triggered setup, update, rollback) serialize on
+/// this lock so a second foreground trigger returns an immediate error, while a
+/// single foreground trigger patiently waits if background `refresh_python_tooling`
+/// holds `SETUP_LOCK`.
+static FOREGROUND_SETUP_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+struct ForegroundSetupGuard {
+    _fg: tokio::sync::MutexGuard<'static, ()>,
+    _setup: tokio::sync::MutexGuard<'static, ()>,
+}
+
+async fn acquire_foreground_setup_lock(
+    app: Option<&AppHandle>,
+) -> Result<ForegroundSetupGuard, &'static str> {
+    let fg = FOREGROUND_SETUP_LOCK
+        .try_lock()
+        .map_err(|_| "A ComfyUI setup or update is already running")?;
+    let setup = match SETUP_LOCK.try_lock() {
+        Ok(guard) => guard,
+        Err(_) => {
+            if let Some(app) = app {
+                emit(
+                    app,
+                    "deps",
+                    "Waiting for Python tooling check to finish...",
+                    2,
+                );
+            }
+            SETUP_LOCK.lock().await
+        }
+    };
+    Ok(ForegroundSetupGuard {
+        _fg: fg,
+        _setup: setup,
+    })
+}
 
 #[derive(Clone, serde::Serialize)]
 struct SetupProgress {
@@ -72,6 +108,9 @@ struct SetupLogPayload {
 }
 
 fn emit_log(app: &AppHandle, line: &str) {
+    if !line.trim().is_empty() {
+        log::info!("[setup] {}", line);
+    }
     app.emit(
         "setup:log",
         SetupLogPayload {
@@ -247,6 +286,75 @@ fn hide_window(cmd: &mut tokio::process::Command) -> &mut tokio::process::Comman
     cmd // no-op on macOS
 }
 
+/// Run a short-lived probe command hidden and kill-on-drop with a hard timeout.
+async fn run_probe_output(
+    cmd: &mut tokio::process::Command,
+    timeout_secs: u64,
+) -> Option<std::process::Output> {
+    hide_window(cmd);
+    cmd.kill_on_drop(true);
+    tokio::time::timeout(std::time::Duration::from_secs(timeout_secs), cmd.output())
+        .await
+        .ok()
+        .and_then(|res| res.ok())
+}
+
+const COMMAND_TAIL_MAX_LINES: usize = 10;
+const COMMAND_TAIL_LINE_CHARS: usize = 240;
+const COMMAND_FAILURE_DETAIL_CHARS: usize = 600;
+
+fn record_tail_line(
+    tail: &mut std::collections::VecDeque<String>,
+    raw: &str,
+    is_update: bool,
+    last_was_update: &mut bool,
+) {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return;
+    }
+    let capped: String = trimmed.chars().take(COMMAND_TAIL_LINE_CHARS).collect();
+    if is_update && *last_was_update {
+        if let Some(last) = tail.back_mut() {
+            *last = capped;
+            return;
+        }
+    }
+    if tail.len() >= COMMAND_TAIL_MAX_LINES {
+        tail.pop_front();
+    }
+    tail.push_back(capped);
+    *last_was_update = is_update;
+}
+
+fn format_command_failure(
+    program: &str,
+    status_text: &str,
+    err_lines: &[String],
+    out_lines: &[String],
+) -> String {
+    let chosen = if err_lines.is_empty() {
+        out_lines
+    } else {
+        err_lines
+    };
+    let joined = chosen.join("\n");
+    let trimmed = joined.trim();
+    if trimmed.is_empty() {
+        return format!("{program} exited with status {status_text}");
+    }
+    let char_count = trimmed.chars().count();
+    let detail: String = if char_count > COMMAND_FAILURE_DETAIL_CHARS {
+        trimmed
+            .chars()
+            .skip(char_count - COMMAND_FAILURE_DETAIL_CHARS)
+            .collect()
+    } else {
+        trimmed.to_string()
+    };
+    format!("{program} exited with status {status_text}: {detail}")
+}
+
 /// Called with every line a setup child prints, after it is logged.
 type LineObserver = Arc<dyn Fn(&str) + Send + Sync>;
 
@@ -276,18 +384,20 @@ impl OutputFlags {
 }
 
 /// Stream each line of a child's output to the frontend via `setup:log`, and
-/// report the failures recognised in it.
+/// report the failures recognised in it along with the last few non-empty lines.
 async fn read_stream_logged<R: tokio::io::AsyncRead + Unpin>(
     app: AppHandle,
     stream: R,
     observer: Option<LineObserver>,
-) -> OutputFlags {
+) -> (OutputFlags, Vec<String>) {
     use tokio::io::AsyncReadExt;
     let mut reader = stream;
     let mut buf = [0u8; 1024];
     let mut line_buf = Vec::new();
     let mut last_was_cr = false;
+    let mut last_was_update = false;
     let mut flags = OutputFlags::default();
+    let mut tail = std::collections::VecDeque::new();
     let mut seen = |line: &str| {
         flags.note(line);
         if let Some(observer) = &observer {
@@ -303,6 +413,7 @@ async fn read_stream_logged<R: tokio::io::AsyncRead + Unpin>(
                     let trimmed = s.trim_end_matches(&['\r', '\n'][..]);
                     seen(trimmed);
                     if !trimmed.is_empty() {
+                        record_tail_line(&mut tail, trimmed, last_was_cr, &mut last_was_update);
                         if last_was_cr {
                             emit_log_update(&app, trimmed);
                         } else {
@@ -320,6 +431,7 @@ async fn read_stream_logged<R: tokio::io::AsyncRead + Unpin>(
                             let s = String::from_utf8_lossy(&line_buf);
                             let trimmed = s.trim_end_matches(&['\r', '\n'][..]);
                             seen(trimmed);
+                            record_tail_line(&mut tail, trimmed, last_was_cr, &mut last_was_update);
                             if last_was_cr {
                                 emit_log_update(&app, trimmed);
                             } else {
@@ -333,6 +445,7 @@ async fn read_stream_logged<R: tokio::io::AsyncRead + Unpin>(
                         let trimmed = s.trim_end_matches(&['\r', '\n'][..]);
                         seen(trimmed);
                         if !trimmed.is_empty() {
+                            record_tail_line(&mut tail, trimmed, last_was_cr, &mut last_was_update);
                             if last_was_cr {
                                 emit_log_update(&app, trimmed);
                             } else {
@@ -352,7 +465,7 @@ async fn read_stream_logged<R: tokio::io::AsyncRead + Unpin>(
             }
         }
     }
-    flags
+    (flags, tail.into_iter().collect())
 }
 
 /// How long setup's uv waits for a cache lock, in seconds. uv's own default
@@ -474,14 +587,14 @@ async fn run_command_observed(
     let out_task = tokio::spawn(async move {
         match stdout {
             Some(out) => read_stream_logged(app_out, out, observer_out).await,
-            None => OutputFlags::default(),
+            None => (OutputFlags::default(), Vec::new()),
         }
     });
 
     let err_task = tokio::spawn(async move {
         match stderr {
             Some(err) => read_stream_logged(app_err, err, observer).await,
-            None => OutputFlags::default(),
+            None => (OutputFlags::default(), Vec::new()),
         }
     });
 
@@ -490,10 +603,9 @@ async fn run_command_observed(
         .await
         .map_err(|e| format!("{} wait failed: {}", program, e))?;
 
-    let flags = out_task
-        .await
-        .unwrap_or_default()
-        .merge(err_task.await.unwrap_or_default());
+    let (out_flags, out_tail) = out_task.await.unwrap_or_default();
+    let (err_flags, err_tail) = err_task.await.unwrap_or_default();
+    let flags = out_flags.merge(err_flags);
 
     if !status.success() {
         if flags.lock_timeout {
@@ -504,7 +616,12 @@ async fn run_command_observed(
         if flags.disk_full {
             emit_log(app, DISK_FULL_HINT);
         }
-        return Err(format!("{} exited with status {}", program, status));
+        return Err(format_command_failure(
+            &program,
+            &status.to_string(),
+            &err_tail,
+            &out_tail,
+        ));
     }
     Ok(())
 }
@@ -808,9 +925,8 @@ async fn uv_is_current(uv: &Path) -> bool {
     };
     let mut cmd = tokio::process::Command::new(uv);
     cmd.arg("--version");
-    hide_window(&mut cmd);
-    match cmd.output().await {
-        Ok(out) if out.status.success() => {
+    match run_probe_output(&mut cmd, 15).await {
+        Some(out) if out.status.success() => {
             parse_uv_version(&String::from_utf8_lossy(&out.stdout)).is_some_and(|v| v >= pinned)
         }
         _ => false,
@@ -958,9 +1074,6 @@ fn venv_certifi_version(venv_dir: &Path) -> Option<(u32, u32, u32)> {
 /// skips while setup or a ComfyUI update holds the setup lock; failures are
 /// logged and retried on the next launch.
 pub async fn refresh_python_tooling(app: AppHandle, state: Arc<AppState>) {
-    let Ok(_setup) = SETUP_LOCK.try_lock() else {
-        return;
-    };
     let Ok(base) = data_dir(&app) else {
         return;
     };
@@ -969,11 +1082,26 @@ pub async fn refresh_python_tooling(app: AppHandle, state: Arc<AppState>) {
     if !uv.exists() {
         return;
     }
+    let Ok(_setup) = SETUP_LOCK.try_lock() else {
+        return;
+    };
     if !uv_is_current(&uv).await {
         log::info!("Updating the managed uv to {UV_VERSION}");
-        if let Err(e) = install_pinned_uv(&app, &base, &state.http_client).await {
-            log::warn!("Could not update uv to {UV_VERSION}: {e}");
-            return;
+        match tokio::time::timeout(
+            std::time::Duration::from_secs(180),
+            install_pinned_uv(&app, &base, &state.http_client),
+        )
+        .await
+        {
+            Ok(Ok(())) => {}
+            Ok(Err(e)) => {
+                log::warn!("Could not update uv to {UV_VERSION}: {e}");
+                return;
+            }
+            Err(_) => {
+                log::warn!("Timed out updating uv to {UV_VERSION}");
+                return;
+            }
         }
     }
 
@@ -987,8 +1115,19 @@ pub async fn refresh_python_tooling(app: AppHandle, state: Arc<AppState>) {
         SetupNetworkOpts::from_options(config.network_proxy.clone(), config.pip_index_url.clone())
     };
     log::info!("Updating certifi in the ComfyUI venv ({CERTIFI_REQUIREMENT})");
-    if let Err(e) = uv_pip(&app, &base, &[CERTIFI_REQUIREMENT], &net, true).await {
-        log::warn!("Could not update certifi in the ComfyUI venv: {e}");
+    match tokio::time::timeout(
+        std::time::Duration::from_secs(120),
+        uv_pip(&app, &base, &[CERTIFI_REQUIREMENT], &net, true),
+    )
+    .await
+    {
+        Ok(Ok(())) => {}
+        Ok(Err(e)) => {
+            log::warn!("Could not update certifi in the ComfyUI venv: {e}");
+        }
+        Err(_) => {
+            log::warn!("Timed out updating certifi in the ComfyUI venv");
+        }
     }
 }
 
@@ -1524,7 +1663,7 @@ async fn uv_pip_observed(
 
     run_command_observed(app, cmd, observer)
         .await
-        .map_err(|_| format!("pip install failed for: {}", args.join(" ")))
+        .map_err(|e| format!("pip install failed for {}: {e}", args.join(" ")))
 }
 
 /// Map an amdgpu Graphics Core (GC) IP major version (read from
@@ -2307,8 +2446,7 @@ async fn venv_torch_is_cuda(base: &Path) -> bool {
     let mut cmd = tokio::process::Command::new(venv_python(base));
     cmd.arg("-c")
         .arg("import torch,sys; sys.exit(0 if torch.version.cuda else 1)");
-    hide_window(&mut cmd);
-    matches!(cmd.output().await, Ok(out) if out.status.success())
+    matches!(run_probe_output(&mut cmd, 30).await, Some(out) if out.status.success())
 }
 
 /// The CUDA version the venv's torch was built against, e.g. `(13, 0)`.
@@ -2317,8 +2455,7 @@ async fn venv_torch_cuda_version(base: &Path) -> Option<(u32, u32)> {
     let mut cmd = tokio::process::Command::new(venv_python(base));
     cmd.arg("-c")
         .arg("import torch; print(torch.version.cuda or '')");
-    hide_window(&mut cmd);
-    let out = cmd.output().await.ok()?;
+    let out = run_probe_output(&mut cmd, 30).await?;
     if !out.status.success() {
         return None;
     }
@@ -2364,10 +2501,9 @@ async fn ensure_quant_kernel_backend(app: &AppHandle, base: &Path, net: &SetupNe
 async fn verify_quant_stack(app: &AppHandle, base: &Path) {
     let mut cmd = tokio::process::Command::new(venv_python(base));
     cmd.arg("-c").arg("import comfy_kitchen");
-    hide_window(&mut cmd);
-    match cmd.output().await {
-        Ok(out) if out.status.success() => {}
-        Ok(out) => {
+    match run_probe_output(&mut cmd, 30).await {
+        Some(out) if out.status.success() => {}
+        Some(out) => {
             let stderr = String::from_utf8_lossy(&out.stderr);
             emit_log(
                 app,
@@ -2377,9 +2513,9 @@ async fn verify_quant_stack(app: &AppHandle, base: &Path) {
                 ),
             );
         }
-        Err(e) => emit_log(
+        None => emit_log(
             app,
-            &format!("Warning: could not check the quantization kernels: {}", e),
+            "Warning: could not check the quantization kernels (probe failed or timed out).",
         ),
     }
 
@@ -2390,7 +2526,8 @@ async fn verify_quant_stack(app: &AppHandle, base: &Path) {
     // build it was created with until PyTorch is reinstalled. Only advise re-running
     // setup when setup would actually pick a newer build for this GPU; on hardware
     // CUDA 13 dropped, cu128 is the best available and the advice would be a loop.
-    if let Some((major, minor)) = venv_torch_cuda_version(base).await {
+    let cuda_version = venv_torch_cuda_version(base).await;
+    if let Some((major, minor)) = cuda_version {
         if major < 13 && nvidia_pytorch_index_url().await.ends_with("cu130") {
             emit_log(
                 app,
@@ -2408,11 +2545,10 @@ async fn verify_quant_stack(app: &AppHandle, base: &Path) {
     // Installing triton-windows is not enough on its own: its JIT needs a
     // C compiler at runtime, so a package that pip-installed cleanly can still
     // fail to import. Check the import, not just the install.
-    if cfg!(target_os = "windows") && venv_torch_is_cuda(base).await {
+    if cfg!(target_os = "windows") && cuda_version.is_some() {
         let mut cmd = tokio::process::Command::new(venv_python(base));
         cmd.arg("-c").arg("import triton");
-        hide_window(&mut cmd);
-        if !matches!(cmd.output().await, Ok(out) if out.status.success()) {
+        if !matches!(run_probe_output(&mut cmd, 30).await, Some(out) if out.status.success()) {
             emit_log(
                 app,
                 "Warning: Triton could not be imported. Quantized (convrot) models will still \
@@ -3304,9 +3440,7 @@ pub async fn run_setup(
     network_proxy: Option<String>,
     pip_index_url: Option<String>,
 ) -> Result<(), AppError> {
-    let _setup = SETUP_LOCK
-        .try_lock()
-        .map_err(|_| "A ComfyUI setup or update is already running")?;
+    let _setup = acquire_foreground_setup_lock(Some(&app)).await?;
     #[cfg(target_os = "macos")]
     crate::comfyui::runtime::validate_host()?;
     let net = SetupNetworkOpts::from_options(network_proxy.clone(), pip_index_url.clone());
@@ -3544,9 +3678,7 @@ pub async fn update_comfyui(
     app: AppHandle,
     state: tauri::State<'_, Arc<AppState>>,
 ) -> Result<ComfyUiUpdateResult, AppError> {
-    let _setup = SETUP_LOCK
-        .try_lock()
-        .map_err(|_| "A ComfyUI setup or update is already running")?;
+    let _setup = acquire_foreground_setup_lock(Some(&app)).await?;
     let base = data_dir(&app)?;
     let comfyui_dir = base.join("comfyui");
     if !comfyui_dir.join("main.py").exists() {
@@ -3647,6 +3779,7 @@ pub async fn update_comfyui(
 
     // 3b. Re-ensure the quantization kernel backend: a new ComfyUI release can bump
     // comfy-kitchen, and an attention-backend switch may have happened since setup.
+    emit(&app, "deps", "Checking quantization kernels...", 75);
     ensure_quant_kernel_backend(&app, &base, &net).await;
     verify_quant_stack(&app, &base).await;
 
@@ -3736,9 +3869,7 @@ pub async fn rollback_comfyui(
     state: tauri::State<'_, Arc<AppState>>,
     snapshot_id: String,
 ) -> Result<ComfyUiUpdateResult, AppError> {
-    let _setup = SETUP_LOCK
-        .try_lock()
-        .map_err(|_| "A ComfyUI setup or update is already running")?;
+    let _setup = acquire_foreground_setup_lock(Some(&app)).await?;
     let base = data_dir(&app)?;
     let comfyui_dir = base.join("comfyui");
     if !comfyui_dir.join("main.py").exists() {
@@ -4470,6 +4601,52 @@ mod tests {
         assert!(resolve_setup_complete(&root, &cfg));
         assert!(root.join(".setup_complete").exists());
         fs::remove_dir_all(&root).ok();
+    }
+
+    #[tokio::test]
+    async fn foreground_setup_lock_waits_for_background_tooling_and_rejects_second_foreground() {
+        let bg = super::SETUP_LOCK.lock().await;
+        let waiting = tokio::spawn(async { super::acquire_foreground_setup_lock(None).await });
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        assert!(!waiting.is_finished());
+        drop(bg);
+
+        let guard = waiting
+            .await
+            .expect("join succeeds")
+            .expect("foreground acquires after background finishes");
+        let second = super::acquire_foreground_setup_lock(None).await;
+        assert_eq!(
+            second.err(),
+            Some("A ComfyUI setup or update is already running")
+        );
+        drop(guard);
+    }
+
+    #[test]
+    fn format_command_failure_prefers_stderr_and_caps_detail_tail() {
+        let err = vec!["first warning".to_string(), "error: disk full".to_string()];
+        let out = vec!["stdout noise".to_string()];
+        assert_eq!(
+            super::format_command_failure("uv.exe", "exit code: 1", &err, &out),
+            "uv.exe exited with status exit code: 1: first warning\nerror: disk full"
+        );
+        assert_eq!(
+            super::format_command_failure("uv.exe", "exit code: 1", &[], &out),
+            "uv.exe exited with status exit code: 1: stdout noise"
+        );
+        assert_eq!(
+            super::format_command_failure("uv.exe", "exit code: 1", &[], &[]),
+            "uv.exe exited with status exit code: 1"
+        );
+
+        let long_tail = vec!["a".repeat(500), format!("{}tail-cause", "b".repeat(400))];
+        let formatted = super::format_command_failure("uv.exe", "exit code: 2", &long_tail, &[]);
+        assert!(formatted.ends_with("tail-cause"));
+        let detail = formatted
+            .strip_prefix("uv.exe exited with status exit code: 2: ")
+            .unwrap();
+        assert_eq!(detail.chars().count(), super::COMMAND_FAILURE_DETAIL_CHARS);
     }
 }
 

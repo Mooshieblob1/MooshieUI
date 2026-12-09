@@ -3,7 +3,7 @@ use std::sync::Arc;
 use tauri::{AppHandle, Emitter, Manager, State};
 
 use crate::comfyui::gpu_manager::WorkerStatus;
-use crate::comfyui::process::{self, StartResult};
+use crate::comfyui::process::{self, StartResult, WaitReadyOutcome};
 use crate::comfyui::types::SystemStats;
 use crate::comfyui::websocket;
 use crate::error::AppError;
@@ -65,7 +65,7 @@ pub async fn start_comfyui(
     app_handle: AppHandle,
     state: State<'_, Arc<AppState>>,
 ) -> Result<String, AppError> {
-    let result = process::start_comfyui_process(&state).await?;
+    let (result, launch_gen) = process::start_comfyui_process_with_generation(&state).await?;
     let event_tx = state.event_tx.clone();
 
     match result {
@@ -118,8 +118,8 @@ pub async fn start_comfyui(
                     }
                     return;
                 }
-                match process::wait_for_ready(&state, 120).await {
-                    Ok(()) => {
+                match process::wait_for_ready_for_generation(&state, 120, launch_gen).await {
+                    Ok(WaitReadyOutcome::Ready) => {
                         log::info!("ComfyUI server is ready");
                         if let Err(e) = websocket::connect_websocket(
                             app.clone(),
@@ -137,6 +137,7 @@ pub async fn start_comfyui(
                             serde_json::json!(null),
                         );
                     }
+                    Ok(WaitReadyOutcome::Superseded) => {}
                     Err(e) => {
                         let err_str = e.to_string();
                         log::error!("ComfyUI failed to become ready: {}", err_str);

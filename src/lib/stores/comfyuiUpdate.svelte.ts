@@ -15,6 +15,21 @@ const BUBBLE_DISMISSED_KEY = "mooshieui_comfyui_bubble_dismissed";
  */
 const AUTO_UPDATE_FAILED_KEY = "mooshieui_comfyui_autoupdate_failed";
 
+const MAX_LOG_DETAIL_CHARS = 120;
+
+/** Clean a raw `setup:log` line for single-line progress detail display. */
+export function sanitizeSetupLogLine(raw: string): string | null {
+  // Strip CSI/OSC ANSI escapes so terminal spinners and colors never leak into UI.
+  const stripped = raw
+    .replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, "")
+    .replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!stripped) return null;
+  if (stripped.length <= MAX_LOG_DETAIL_CHARS) return stripped;
+  return `${stripped.slice(0, MAX_LOG_DETAIL_CHARS - 3)}...`;
+}
+
 function readKey(key: string): string | null {
   try {
     return localStorage.getItem(key);
@@ -47,6 +62,8 @@ class ComfyuiUpdateStore {
   updating = $state(false);
   /** Live `setup:progress` message while an update runs. */
   progress = $state<string | null>(null);
+  /** Latest sanitized `setup:log` line while an update runs. */
+  detail = $state<string | null>(null);
   error = $state<string | null>(null);
   /**
    * Bubble visibility. Kept separate from `dismissedFor` so clicking the badge
@@ -66,6 +83,10 @@ class ComfyuiUpdateStore {
     return !isBrowserMode && this.info?.update_available === true;
   }
 
+  get updateIncomplete(): boolean {
+    return !isBrowserMode && this.info?.update_incomplete === true;
+  }
+
   get installed(): string | null {
     return this.info?.installed ?? null;
   }
@@ -75,7 +96,7 @@ class ComfyuiUpdateStore {
   }
 
   get showBubble(): boolean {
-    return this.updateAvailable && (this.bubbleOpen || this.updating);
+    return this.updateAvailable && this.bubbleOpen;
   }
 
   /** True once a startup auto-update for this exact target has already failed. */
@@ -106,27 +127,38 @@ class ComfyuiUpdateStore {
 
   /** Reopen (or hide) the bubble from the badge, leaving any dismissal intact. */
   toggleBubble(): void {
-    if (this.updating) return;
     this.bubbleOpen = !this.bubbleOpen;
   }
 
   /**
    * Close the bubble and keep it closed until the pinned target moves again —
-   * the dismissal is stored as the ref itself, not a boolean.
+   * the dismissal is stored as the ref itself, not a boolean. While an update
+   * is actively running, only hide it temporarily so the spinning badge can
+   * reopen it without persisting a dismissal.
    */
   dismissBubble(): void {
     this.bubbleOpen = false;
+    if (this.updating) return;
     const target = this.info?.target ?? null;
     this.dismissedFor = target;
     writeKey(BUBBLE_DISMISSED_KEY, target);
   }
 
   /**
-   * User-initiated update from the bubble. `update_comfyui` leaves ComfyUI
-   * stopped, so restart it here to get the full websocket wiring back.
+   * User-initiated update from the bubble or Settings. `update_comfyui` leaves
+   * ComfyUI stopped, so restart it here to get the full websocket wiring back.
    */
   async update(): Promise<boolean> {
     return this.#run(true, false);
+  }
+
+  /**
+   * Recovery run from `ExternalComfyModal`: leaves ComfyUI stopped so the modal
+   * can drive `start_comfyui` + `waitForComfyReady` directly.
+   */
+  async repair(): Promise<{ ok: boolean; error: string | null }> {
+    const ok = await this.#run(false, false);
+    return { ok, error: this.error };
   }
 
   /**
@@ -155,16 +187,30 @@ class ComfyuiUpdateStore {
     if (this.updating) return false;
     this.updating = true;
     this.error = null;
+    this.detail = null;
+    this.bubbleOpen = true;
     this.#setProgress(locale.t("settings.performance.comfyui_update_starting"), onProgress);
-    let unlisten = () => {};
+    let unlistenProgress = () => {};
+    let unlistenLog = () => {};
     try {
-      unlisten = await ipcListen("setup:progress", (event: { payload: unknown }) => {
+      unlistenProgress = await ipcListen("setup:progress", (event: { payload: unknown }) => {
         const data = event.payload as { message?: string };
-        if (data?.message) this.#setProgress(data.message, onProgress);
+        if (data?.message) {
+          this.detail = null;
+          this.#setProgress(data.message, onProgress);
+        }
+      });
+      unlistenLog = await ipcListen("setup:log", (event: { payload: unknown }) => {
+        const data = event.payload as { text?: string };
+        if (typeof data?.text === "string") {
+          const line = sanitizeSetupLogLine(data.text);
+          if (line) this.detail = line;
+        }
       });
       await updateComfyui();
       writeKey(AUTO_UPDATE_FAILED_KEY, null);
       if (restart) {
+        this.detail = null;
         this.#setProgress(locale.t("comfyui_update.restarting"), onProgress);
         await startComfyui();
       }
@@ -184,7 +230,9 @@ class ComfyuiUpdateStore {
     } finally {
       this.updating = false;
       this.progress = null;
-      unlisten();
+      this.detail = null;
+      unlistenProgress();
+      unlistenLog();
     }
   }
 }

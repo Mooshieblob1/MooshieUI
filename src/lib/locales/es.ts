@@ -430,6 +430,11 @@ const es: Record<string, string> = {
   "comfyui_update.updating": "Actualizando ComfyUI...",
   "comfyui_update.restarting": "Reiniciando ComfyUI...",
   "comfyui_update.badge_title": "ComfyUI {installed} es anterior a la versión probada {target}. Haz clic para actualizar.",
+  "comfyui_update.incomplete_title": "Actualización de ComfyUI incompleta",
+  "comfyui_update.incomplete_version": "Completar instalación de {target}",
+  "comfyui_update.incomplete_description": "Una actualización anterior de ComfyUI cambió archivos en el disco antes de terminar de instalar sus bibliotecas de Python. Termínala ahora para que ComfyUI pueda iniciarse correctamente.",
+  "comfyui_update.finish_action": "Completar actualización",
+  "comfyui_update.incomplete_badge_title": "La actualización de ComfyUI a {target} no terminó. Haz clic para reparar.",
   "app.start_comfyui": "Iniciar ComfyUI",
   "app.dev_mode_disabled": "Modo desarrollador desactivado",
   "app.dev_mode_unlocked": "Modo desarrollador desbloqueado",
@@ -456,6 +461,8 @@ const es: Record<string, string> = {
   "app.external_comfy.step_crashed_logs": "Si sigue fallando, abre Detalles técnicos abajo e incluye ese texto en un informe de error.",
   "app.external_comfy.repair_and_restart": "Reparar y reiniciar",
   "app.external_comfy.repair_busy": "Reparando…",
+  "app.external_comfy.update_in_progress": "Ya hay una actualización de ComfyUI en curso...",
+  "app.external_comfy.show_details": "Detalles",
 
   // ── Asistente de instalación ────────────────────────────
   "setup.title": "MooshieUI",
@@ -689,6 +696,7 @@ const es: Record<string, string> = {
   "settings.performance.comfyui_target": "Probado con",
   "settings.performance.comfyui_unknown": "Desconocido",
   "settings.performance.comfyui_update_available": "Se ha probado una versión más reciente de ComfyUI con esta versión de MooshieUI.",
+  "settings.performance.comfyui_update_incomplete": "Una actualización anterior de ComfyUI no terminó de instalar sus dependencias de Python.",
   "settings.performance.comfyui_up_to_date": "ComfyUI está actualizado con esta versión de MooshieUI.",
   "settings.performance.comfyui_update_button": "Actualizar ComfyUI",
   "settings.performance.comfyui_updating": "Actualizando ComfyUI... Esto puede tardar varios minutos.",

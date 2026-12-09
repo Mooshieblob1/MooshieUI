@@ -20,16 +20,19 @@
       <div
         class="absolute bottom-full left-0 z-50 mb-2.5 w-56 rounded-lg border border-amber-700/60 bg-neutral-900 p-3 text-left shadow-xl shadow-black/40"
         role="dialog"
-        aria-label={locale.t("comfyui_update.title")}
+        aria-label={comfyuiUpdate.updateIncomplete
+          ? locale.t("comfyui_update.incomplete_title")
+          : locale.t("comfyui_update.title")}
       >
         <div class="flex items-start gap-2">
           <p class="flex-1 text-[11px] font-semibold text-amber-300">
-            {locale.t("comfyui_update.title")}
+            {comfyuiUpdate.updateIncomplete
+              ? locale.t("comfyui_update.incomplete_title")
+              : locale.t("comfyui_update.title")}
           </p>
           <button
-            class="-mr-1 -mt-1 shrink-0 rounded p-1 text-neutral-500 transition-colors hover:bg-neutral-800 hover:text-neutral-300 disabled:opacity-50"
+            class="-mr-1 -mt-1 shrink-0 rounded p-1 text-neutral-500 transition-colors hover:bg-neutral-800 hover:text-neutral-300"
             onclick={() => comfyuiUpdate.dismissBubble()}
-            disabled={comfyuiUpdate.updating}
             title={locale.t("comfyui_update.dismiss")}
             aria-label={locale.t("comfyui_update.dismiss")}
           >
@@ -39,10 +42,16 @@
           </button>
         </div>
 
-        <p class="mt-1 font-mono text-[11px] text-neutral-300">
-          {installedLabel} <span class="text-neutral-500">&rarr;</span>
-          <span class="text-amber-300">{comfyuiUpdate.target}</span>
-        </p>
+        {#if comfyuiUpdate.updateIncomplete}
+          <p class="mt-1 font-mono text-[11px] text-amber-300">
+            {locale.t("comfyui_update.incomplete_version", { target: comfyuiUpdate.target })}
+          </p>
+        {:else}
+          <p class="mt-1 font-mono text-[11px] text-neutral-300">
+            {installedLabel} <span class="text-neutral-500">&rarr;</span>
+            <span class="text-amber-300">{comfyuiUpdate.target}</span>
+          </p>
+        {/if}
 
         {#if comfyuiUpdate.updating}
           <p class="mt-2 flex items-start gap-1.5 text-[10px] text-indigo-300">
@@ -53,12 +62,19 @@
               {comfyuiUpdate.progress ?? locale.t("comfyui_update.updating")}
             </span>
           </p>
+          {#if comfyuiUpdate.detail}
+            <p class="mt-1 truncate font-mono text-[9px] text-neutral-400" title={comfyuiUpdate.detail}>
+              {comfyuiUpdate.detail}
+            </p>
+          {/if}
         {:else}
           {#if comfyuiUpdate.error}
             <p class="mt-2 break-words text-[10px] text-red-400">{comfyuiUpdate.error}</p>
           {:else}
             <p class="mt-2 text-[10px] leading-snug text-neutral-400">
-              {locale.t("comfyui_update.description")}
+              {comfyuiUpdate.updateIncomplete
+                ? locale.t("comfyui_update.incomplete_description")
+                : locale.t("comfyui_update.description")}
             </p>
           {/if}
           <div class="mt-2.5 flex items-center gap-2">
@@ -68,7 +84,9 @@
             >
               {comfyuiUpdate.error
                 ? locale.t("comfyui_update.retry")
-                : locale.t("comfyui_update.action")}
+                : comfyuiUpdate.updateIncomplete
+                  ? locale.t("comfyui_update.finish_action")
+                  : locale.t("comfyui_update.action")}
             </button>
             <button
               class="text-[11px] text-neutral-400 transition-colors hover:text-neutral-200"
@@ -90,10 +108,12 @@
       <button
         class="flex w-full items-center justify-center gap-1 rounded text-[10px] text-amber-500 transition-colors hover:text-amber-400"
         onclick={() => comfyuiUpdate.toggleBubble()}
-        title={locale.t("comfyui_update.badge_title", {
-          installed: installedLabel,
-          target: comfyuiUpdate.target,
-        })}
+        title={comfyuiUpdate.updateIncomplete
+          ? locale.t("comfyui_update.incomplete_badge_title", { target: comfyuiUpdate.target })
+          : locale.t("comfyui_update.badge_title", {
+              installed: installedLabel,
+              target: comfyuiUpdate.target,
+            })}
       >
         {@render versionMark()}
         v{comfyuiUpdate.installed}
