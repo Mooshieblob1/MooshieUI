@@ -37,6 +37,7 @@ mod cascade;
 pub mod flux1;
 mod flux2_klein;
 mod hidream_o1;
+mod ideogram46;
 mod kolors;
 mod ming_image;
 mod minimax_h3_image;
@@ -48,6 +49,7 @@ pub mod sensenova;
 
 /// Every registered architecture. Add one line per architecture file.
 pub static ALL: &[&ArchitectureSpec] = &[
+    &ideogram46::SPEC,
     &qwen_image_21::SPEC,
     &sensenova::SPEC,
     &hidream_o1::SPEC,

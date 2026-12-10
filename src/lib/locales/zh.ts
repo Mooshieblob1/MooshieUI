@@ -1205,6 +1205,8 @@ const zh: Record<string, string> = {
   "generation.image_edit.krea2_ref_boost_tip": "模型对参考（有两张图时为人物）的依附程度。1 为关闭，越高越像，越低越听从指令。模型卡建议：重新摆放人物用 2，把人物加入场景用 2 到 3，通用编辑用 4。",
   "generation.image_edit.krea2_beside": "自由重新摆放",
   "generation.image_edit.krea2_beside_tip": "把参考（有两张图时为人物）放在画布旁边，而不是固定在其构图上，让姿势和取景可以改变。需要保留构图的编辑请保持关闭。",
+  "generation.image_edit.ideogram_snapback": "保留未更改区域",
+  "generation.image_edit.ideogram_snapback_tip": "编辑后将几乎未变化的像素还原为原始第一张参考图，防止背景漂移并恢复原始尺寸。",
   "generation.image_edit.krea2_refs_note": "图 1 是要编辑的图片。把人物作为图 2 加入即可放进图 1（如“让第二张图里的人坐到桌边”）。请保持在 2 MP 以内。",
   "generation.image_edit.krea2_style_note": "使用一到两张风格图；提示词描述新图片。",
   "generation.image_edit.flux3_note": "FLUX 3 Klein 最多可使用 10 张参考图。在提示词中按顺序指代它们（第一张图、第二张图），并描述完整的结果，而不只是改动。",

@@ -1205,6 +1205,8 @@ const ko: Record<string, string> = {
   "generation.image_edit.krea2_ref_boost_tip": "모델이 참조(이미지가 두 장이면 인물)를 얼마나 강하게 유지할지입니다. 1은 끄기, 높을수록 더 닮게, 낮을수록 지시에 여유를 줍니다. 모델 카드 권장값은 인물 재배치 2, 장면에 추가 2~3, 일반 편집 4입니다.",
   "generation.image_edit.krea2_beside": "자유롭게 재배치",
   "generation.image_edit.krea2_beside_tip": "참조(이미지가 두 장이면 인물)를 레이아웃에 고정하지 않고 캔버스 옆에 두어 포즈와 구도가 바뀔 수 있게 합니다. 레이아웃을 유지해야 하는 편집에서는 끈 상태로 두세요.",
+  "generation.image_edit.ideogram_snapback": "변경되지 않은 영역 유지",
+  "generation.image_edit.ideogram_snapback_tip": "편집 후 거의 변하지 않은 픽셀을 원래 첫 번째 참조 이미지로 되돌려 배경 변형을 막고 원본 크기를 복원합니다.",
   "generation.image_edit.krea2_refs_note": "이미지 1이 편집할 이미지입니다. 인물을 이미지 2로 추가하면 그 인물을 넣을 수 있습니다(\"두 번째 이미지의 인물을 테이블에 앉혀 줘\"). 2 MP 이하로 유지하세요.",
   "generation.image_edit.krea2_style_note": "스타일 이미지는 한두 장을 쓰고, 프롬프트에는 새 이미지를 설명하세요.",
   "generation.image_edit.flux3_note": "FLUX 3 Klein은 참조 이미지를 최대 10장까지 사용합니다. 프롬프트에서는 순서로 지칭하고(첫 번째 이미지, 두 번째 이미지) 변경 사항만이 아니라 결과 전체를 설명하세요.",

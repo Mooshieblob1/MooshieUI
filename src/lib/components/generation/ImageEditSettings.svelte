@@ -570,6 +570,21 @@
       <p class="text-[11px] text-red-400">{loraDownloadError}</p>
     {/if}
 
+    {#if generation.modelFamily === "ideogram46"}
+      <label class="flex items-center justify-between gap-3 text-xs text-neutral-300">
+        <span class="leading-tight">
+          {locale.t("generation.image_edit.ideogram_snapback")}
+          <InfoTip text={locale.t("generation.image_edit.ideogram_snapback_tip")} />
+        </span>
+        <input
+          type="checkbox"
+          bind:checked={generation.ideogramSnapback}
+          onchange={() => generation.saveSettings()}
+          class="accent-indigo-500 w-4 h-4 shrink-0"
+        />
+      </label>
+    {/if}
+
     {#each Array(visibleSlotCount) as _, slot (slot)}
       {@const filename = generation.editReferenceImages[slot]}
       {@const preview = previews[slot]}

@@ -1205,6 +1205,8 @@ const it: Record<string, string> = {
   "generation.image_edit.krea2_ref_boost_tip": "Quanto il modello si attiene al riferimento (alla persona, se le immagini sono due). 1 lo disattiva, più alto mantiene più somiglianza, più basso lascia più spazio all'istruzione. La scheda del modello consiglia 2 per rimettere in scena una persona, da 2 a 3 per aggiungerla a una scena e 4 per le modifiche generali.",
   "generation.image_edit.krea2_beside": "Rimetti in scena liberamente",
   "generation.image_edit.krea2_beside_tip": "Mette il riferimento (la persona, se le immagini sono due) accanto alla tela invece di fissarlo alla sua composizione, così posa e inquadratura possono cambiare. Lascialo spento per le modifiche che devono mantenere la composizione.",
+  "generation.image_edit.ideogram_snapback": "Preserva aree invariate",
+  "generation.image_edit.ideogram_snapback_tip": "Ripristina dal primo riferimento originale i pixel cambiati pochissimo dopo la modifica, evitando alterazioni dello sfondo e ripristinando le dimensioni originali.",
   "generation.image_edit.krea2_refs_note": "L'immagine 1 è quella da modificare. Aggiungi una persona come immagine 2 per inserirla (\"metti la persona della seconda immagine al tavolo\"). Resta entro 2 MP.",
   "generation.image_edit.krea2_style_note": "Usa una o due immagini di stile; il prompt descrive la nuova immagine.",
   "generation.image_edit.flux3_note": "FLUX 3 Klein accetta fino a 10 immagini di riferimento. Indicale nel prompt in base all'ordine (la prima immagine, la seconda immagine) e descrivi il risultato completo, non solo la modifica.",

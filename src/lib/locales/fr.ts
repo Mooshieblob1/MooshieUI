@@ -1220,6 +1220,8 @@ const fr: Record<string, string> = {
   "generation.image_edit.krea2_ref_boost_tip": "À quel point le modèle s'accroche à la référence (à la personne, s'il y a deux images). 1 la désactive, plus haut garde plus de ressemblance, plus bas laisse plus de place à l'instruction. La fiche du modèle conseille 2 pour remettre en scène une personne, 2 à 3 pour l'ajouter à une scène et 4 pour les modifications générales.",
   "generation.image_edit.krea2_beside": "Remise en scène libre",
   "generation.image_edit.krea2_beside_tip": "Place la référence (la personne, s'il y a deux images) à côté du canevas au lieu de la fixer sur sa mise en page, pour que la pose et le cadrage puissent changer. Laissez désactivé pour les modifications qui doivent garder la mise en page.",
+  "generation.image_edit.ideogram_snapback": "Préserver les zones inchangées",
+  "generation.image_edit.ideogram_snapback_tip": "Restaure les pixels peu modifiés d'après la première image d'origine après l'édition, évitant la dérive de l'arrière-plan et rétablissant la taille d'origine.",
   "generation.image_edit.krea2_refs_note": "L'image 1 est celle à modifier. Ajoutez une personne en image 2 pour l'y placer (« place la personne de la deuxième image à la table »). Restez à 2 MP au plus.",
   "generation.image_edit.krea2_style_note": "Utilisez une ou deux images de style ; le prompt décrit la nouvelle image.",
   "generation.image_edit.flux3_note": "FLUX 3 Klein accepte jusqu'à 10 images de référence. Désignez-les dans le prompt par leur ordre (la première image, la deuxième image) et décrivez le résultat complet, pas seulement la modification.",

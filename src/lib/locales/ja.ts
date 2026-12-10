@@ -1220,6 +1220,8 @@ const ja: Record<string, string> = {
   "generation.image_edit.krea2_ref_boost_tip": "モデルが参照（画像が 2 枚なら人物）をどれだけ強く保つか。1 でオフ、高いほど似せ、低いほど指示に自由度が出ます。モデルカードの推奨は人物の再配置で 2、場面への追加で 2〜3、一般編集で 4 です。",
   "generation.image_edit.krea2_beside": "自由に再配置",
   "generation.image_edit.krea2_beside_tip": "参照（画像が 2 枚なら人物）をレイアウトに固定せずキャンバスの横に置き、ポーズや構図を変えられるようにします。レイアウトを保ちたい編集ではオフのままにしてください。",
+  "generation.image_edit.ideogram_snapback": "未変更領域を保持",
+  "generation.image_edit.ideogram_snapback_tip": "編集後にほとんど変化していないピクセルを元の最初の参照画像に戻し、背景の劣化を防いで元のサイズを復元します。",
   "generation.image_edit.krea2_refs_note": "画像 1 が編集する画像です。人物を画像 2 として追加すると、その人物を画像 1 に入れられます（「2 枚目の人物をテーブルに座らせて」など）。2 MP 以下にしてください。",
   "generation.image_edit.krea2_style_note": "スタイル画像は 1〜2 枚。プロンプトには新しい画像の内容を書きます。",
   "generation.image_edit.flux3_note": "FLUX 3 Kleinは最大10枚の参照画像を使えます。プロンプトでは順番で指定し（1枚目の画像、2枚目の画像）、変更点だけでなく完成した画像全体を説明してください。",

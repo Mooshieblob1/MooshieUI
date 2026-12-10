@@ -619,6 +619,8 @@ export interface GenerationParams {
   krea2_edit_ref_boost?: number;
   /** Krea 2 Identity/General Edit: last reference beside the canvas (free restaging). */
   krea2_edit_beside?: boolean;
+  /** Ideogram 4.6 Image Edit: restore unchanged pixels from the first reference via Ideogram46Snapback. */
+  ideogram_snapback?: boolean;
   // --- Video generation (MiniMax H3) ---
   video_variant?: VideoVariant;
   /** 1-15 s; the backend snaps this to the nearest 17n+5 frame count at 24 fps. */
