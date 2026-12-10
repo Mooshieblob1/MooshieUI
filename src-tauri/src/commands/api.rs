@@ -2696,8 +2696,8 @@ pub async fn load_gallery_image(filename: String) -> Result<Vec<u8>, AppError> {
     Ok(bytes)
 }
 
-/// Load a gallery image and encode as PNG. JXL files are decoded via jxl-oxide
-/// and re-encoded as PNG. Used when copying/saving/downloading — PNG is the
+/// Load a gallery image and encode as PNG. JXL files are decoded via `jxl`
+/// (`libjxl/jxl-rs`) and re-encoded as PNG. Used when copying/saving/downloading — PNG is the
 /// portable export format that supports metadata embedding.
 pub(crate) async fn load_gallery_image_png_inner(filename: String) -> Result<Vec<u8>, AppError> {
     let dir = crate::config::gallery_dir()
@@ -3086,7 +3086,7 @@ fn render_thumbnail(path: &std::path::Path, max_size: u32) -> Result<Vec<u8>, St
 }
 
 /// Decode a gallery image (PNG or JXL) into an in-memory `DynamicImage`.
-/// PNGs go through the `image` crate; JXL is decoded by `jxl-oxide` and
+/// PNGs go through the `image` crate; JXL is decoded by `jxl` (`libjxl/jxl-rs`) and
 /// promoted to RGBA8 before being wrapped as a `DynamicImage`.
 pub fn decode_gallery_image(bytes: &[u8]) -> Result<image::DynamicImage, String> {
     match crate::metadata::detect_format(bytes) {

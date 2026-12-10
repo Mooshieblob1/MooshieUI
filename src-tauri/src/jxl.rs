@@ -1,7 +1,7 @@
 //! JPEG XL (JXL) encode/decode helpers and ISO-BMFF container utilities.
 //!
 //! Uses `jxl-encoder` for pure-Rust visually-lossless encoding (distance 1.0)
-//! and `jxl-oxide` for decoding. Metadata is stored in an `xml ` box inside
+//! and `jxl` (`libjxl/jxl-rs`) for decoding. Metadata is stored in an `xml ` box inside
 //! the JXL container (ISO-BMFF), carrying the same SwarmUI-compatible JSON
 //! strings used by the PNG pipeline.
 
@@ -189,10 +189,13 @@ fn walk_boxes(bytes: &[u8]) -> (BoxList, bool) {
 /// Bits per colour sample a JXL declares (8 for an 8-bit encode, 16 for a
 /// 16-bit one). `None` when the header does not parse.
 pub fn bits_per_sample(jxl: &[u8]) -> Option<u32> {
-    let image = jxl_oxide::JxlImage::builder()
-        .read(std::io::Cursor::new(jxl))
-        .ok()?;
-    Some(image.image_header().metadata.bit_depth.bits_per_sample())
+    use jxl::api::{Event, JxlDecoder, JxlDecoderOptions};
+    let mut input = jxl;
+    let mut decoder = JxlDecoder::new(JxlDecoderOptions::default());
+    if decoder.process(&mut input, None, None).ok()? != Event::BasicInfo {
+        return None;
+    }
+    Some(decoder.basic_info()?.bit_depth.bits_per_sample())
 }
 
 /// Read all `xml ` (XMP / SwarmUI) box UTF-8 payloads from a JXL container,
@@ -383,68 +386,61 @@ pub struct DecodedImage {
 
 /// Decode a JXL (container or codestream) into 8-bit RGBA pixels.
 pub fn decode_to_rgba8(jxl: &[u8]) -> Result<DecodedImage, AppError> {
-    use jxl_oxide::{JxlImage, PixelFormat};
+    use jxl::api::{
+        AlphaMode, Event, JxlDecoder, JxlDecoderOptions, JxlOutputBuffer, JxlPixelFormat,
+    };
 
-    let image = JxlImage::builder()
-        .read(std::io::Cursor::new(jxl))
-        .map_err(|e| AppError::Other(format!("jxl decode (open): {}", e)))?;
-    let width = image.width();
-    let height = image.height();
-    let render = image
-        .render_frame(0)
-        .map_err(|e| AppError::Other(format!("jxl decode (render): {}", e)))?;
-    let stream = render.stream();
-    let channels = stream.channels() as usize;
-    let mut buf = vec![0f32; (width as usize) * (height as usize) * channels];
-    let mut stream = stream;
-    stream.write_to_buffer(&mut buf);
+    let mut input = jxl;
+    let mut options = JxlDecoderOptions::default();
+    options.alpha_mode = AlphaMode::Unpremultiplied;
+    let mut decoder = JxlDecoder::new(options);
 
-    let total_px = (width as usize) * (height as usize);
-    let mut rgba = Vec::with_capacity(total_px * 4);
-    match image.pixel_format() {
-        PixelFormat::Rgba => {
-            debug_assert_eq!(channels, 4);
-            for px in buf.chunks_exact(4) {
-                rgba.push(clamp_to_u8(px[0]));
-                rgba.push(clamp_to_u8(px[1]));
-                rgba.push(clamp_to_u8(px[2]));
-                rgba.push(clamp_to_u8(px[3]));
-            }
-        }
-        PixelFormat::Rgb => {
-            debug_assert_eq!(channels, 3);
-            for px in buf.chunks_exact(3) {
-                rgba.push(clamp_to_u8(px[0]));
-                rgba.push(clamp_to_u8(px[1]));
-                rgba.push(clamp_to_u8(px[2]));
-                rgba.push(255);
-            }
-        }
-        PixelFormat::Graya => {
-            debug_assert_eq!(channels, 2);
-            for px in buf.chunks_exact(2) {
-                let g = clamp_to_u8(px[0]);
-                rgba.push(g);
-                rgba.push(g);
-                rgba.push(g);
-                rgba.push(clamp_to_u8(px[1]));
-            }
-        }
-        PixelFormat::Gray => {
-            debug_assert_eq!(channels, 1);
-            for px in buf.iter() {
-                let g = clamp_to_u8(*px);
-                rgba.push(g);
-                rgba.push(g);
-                rgba.push(g);
-                rgba.push(255);
-            }
-        }
+    match decoder
+        .process(&mut input, None, None)
+        .map_err(|e| AppError::Other(format!("jxl decode (open): {e}")))?
+    {
+        Event::BasicInfo => {}
         other => {
             return Err(AppError::Other(format!(
-                "jxl decode: unsupported pixel format {:?}",
-                other
+                "jxl decode (open): unexpected event {other:?}"
             )));
+        }
+    }
+
+    let info = decoder
+        .basic_info()
+        .ok_or_else(|| AppError::Other("jxl decode: missing basic info".into()))?
+        .clone();
+    let width = u32::try_from(info.size.0)
+        .map_err(|_| AppError::Other("jxl decode: width overflow".into()))?;
+    let height = u32::try_from(info.size.1)
+        .map_err(|_| AppError::Other("jxl decode: height overflow".into()))?;
+
+    decoder
+        .set_pixel_format(JxlPixelFormat::rgba8(info.extra_channels.len()))
+        .map_err(|e| AppError::Other(format!("jxl decode (pixel format): {e}")))?;
+
+    let row_bytes = (width as usize)
+        .checked_mul(4)
+        .ok_or_else(|| AppError::Other("jxl decode: buffer size overflow".into()))?;
+    let total_bytes = row_bytes
+        .checked_mul(height as usize)
+        .ok_or_else(|| AppError::Other("jxl decode: buffer size overflow".into()))?;
+    let mut rgba = vec![0u8; total_bytes];
+    let mut output = JxlOutputBuffer::new(&mut rgba, height as usize, row_bytes);
+
+    loop {
+        match decoder
+            .process(&mut input, Some(std::slice::from_mut(&mut output)), None)
+            .map_err(|e| AppError::Other(format!("jxl decode (render): {e}")))?
+        {
+            Event::FrameHeader | Event::BasicInfo => {}
+            Event::FrameComplete { .. } | Event::Complete => break,
+            Event::NeedMoreInput { .. } => {
+                return Err(AppError::Other(
+                    "jxl decode (render): truncated input".into(),
+                ));
+            }
         }
     }
 
@@ -453,12 +449,6 @@ pub fn decode_to_rgba8(jxl: &[u8]) -> Result<DecodedImage, AppError> {
         height,
         rgba,
     })
-}
-
-#[inline]
-fn clamp_to_u8(v: f32) -> u8 {
-    let scaled = (v * 255.0 + 0.5).clamp(0.0, 255.0);
-    scaled as u8
 }
 
 /// Encode raw RGBA pixels directly to WebP (for WebView2 display).
@@ -705,5 +695,73 @@ mod tests {
         let first = wrap_with_xmp(&encoded, "first").expect("wrap1");
         let second = wrap_with_xmp(&first, "second").expect("wrap2");
         assert_eq!(read_xmp_box(&second).as_deref(), Some("second"));
+    }
+
+    #[test]
+    fn roundtrip_large_512x512_rgba8_decodes_cleanly() {
+        let (w, h) = (512, 512);
+        let rgba = gradient_rgba8(w, h);
+        let encoded = encode_rgba8_visually_lossless(&rgba, w, h).expect("encode 512x512");
+        let decoded = decode_to_rgba8(&encoded).expect("decode 512x512");
+        assert_eq!(decoded.width, w);
+        assert_eq!(decoded.height, h);
+        assert_eq!(decoded.rgba.len(), rgba.len());
+    }
+
+    #[test]
+    fn roundtrip_large_832x1216_with_alpha_and_iptc_container_decodes() {
+        let (w, h) = (832, 1216);
+        let mut rgba = Vec::with_capacity((w * h * 4) as usize);
+        for y in 0..h {
+            for x in 0..w {
+                rgba.push(((x * 255) / w) as u8);
+                rgba.push(((y * 255) / h) as u8);
+                rgba.push((((x + y) * 255) / (w + h)) as u8);
+                rgba.push(if x < 16 { 128 } else { 255 });
+            }
+        }
+        let encoded = encode_rgba8_visually_lossless(&rgba, w, h).expect("encode 832x1216");
+        let container = wrap_with_metadata_and_iptc(&encoded, Some(r#"{"test":1}"#), |existing| {
+            assert!(existing.is_none());
+            "<x:xmpmeta/>".to_string()
+        })
+        .expect("wrap container");
+        assert_eq!(bits_per_sample(&container), Some(8));
+        let decoded = decode_to_rgba8(&container).expect("decode 832x1216 container");
+        assert_eq!(decoded.width, w);
+        assert_eq!(decoded.height, h);
+        assert_eq!(decoded.rgba.len(), rgba.len());
+    }
+
+    #[test]
+    fn roundtrip_large_512x512_rgba16_decodes() {
+        let (w, h) = (512, 512);
+        let mut rgba16 = Vec::with_capacity((w * h * 8) as usize);
+        for y in 0..h {
+            for x in 0..w {
+                let r = ((x * 65535) / w) as u16;
+                let g = ((y * 65535) / h) as u16;
+                let b = (((x + y) * 65535) / (w + h)) as u16;
+                let a = u16::MAX;
+                for ch in [r, g, b, a] {
+                    rgba16.extend_from_slice(&ch.to_ne_bytes());
+                }
+            }
+        }
+        let encoded =
+            encode_rgba16_visually_lossless(&rgba16, w, h).expect("encode 512x512 16-bit");
+        assert_eq!(bits_per_sample(&encoded), Some(16));
+        let decoded = decode_to_rgba8(&encoded).expect("decode 512x512 16-bit");
+        assert_eq!(decoded.width, w);
+        assert_eq!(decoded.height, h);
+    }
+
+    #[test]
+    fn transcode_large_512x512_jxl_to_webp_succeeds() {
+        let (w, h) = (512, 512);
+        let rgba = gradient_rgba8(w, h);
+        let encoded = encode_rgba8_visually_lossless(&rgba, w, h).expect("encode 512x512");
+        let webp = crate::commands::api::transcode_jxl_to_webp(&encoded).expect("transcode webp");
+        assert!(webp.starts_with(b"RIFF"));
     }
 }
