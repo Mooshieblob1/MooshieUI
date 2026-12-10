@@ -136,18 +136,24 @@ mod windows_process {
 /// The identity of this MooshieUI process, recorded as the owner of each spawn.
 fn current_process_identity() -> Option<ProcessIdentity> {
     let pid = Pid::from_u32(std::process::id());
-    let system = process_snapshot(ProcessesToUpdate::Some(&[pid]));
+    let system = process_snapshot(ProcessesToUpdate::Some(&[pid]))?;
     system.process(pid).and_then(ProcessIdentity::from_process)
 }
 
-fn process_snapshot(pids: ProcessesToUpdate<'_>) -> System {
-    let mut system = System::new();
+fn process_snapshot(pids: ProcessesToUpdate<'_>) -> Option<System> {
+    let mut system = match System::new() {
+        Ok(system) => system,
+        Err(e) => {
+            log::warn!("Failed to initialize sysinfo snapshot: {e}");
+            return None;
+        }
+    };
     system.refresh_processes_specifics(
         pids,
         true,
         ProcessRefreshKind::nothing().with_exe(UpdateKind::Always),
     );
-    system
+    Some(system)
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -182,7 +188,9 @@ fn record_path(config: &AppConfig, worker_id: Option<u32>) -> Option<PathBuf> {
 impl ManagedProcess {
     pub fn from_child(pid: u32) -> Result<Self, AppError> {
         let pid = Pid::from_u32(pid);
-        let system = process_snapshot(ProcessesToUpdate::Some(&[pid]));
+        let system = process_snapshot(ProcessesToUpdate::Some(&[pid])).ok_or_else(|| {
+            AppError::ProcessSpawnFailed("Cannot inspect system processes".into())
+        })?;
         let identity = system
             .process(pid)
             .and_then(ProcessIdentity::from_process)
@@ -215,7 +223,9 @@ impl ManagedProcess {
             return false;
         };
         let pid = Pid::from_u32(owner.pid);
-        let system = process_snapshot(ProcessesToUpdate::Some(&[pid]));
+        let Some(system) = process_snapshot(ProcessesToUpdate::Some(&[pid])) else {
+            return false;
+        };
         system
             .process(pid)
             .is_some_and(|process| owner.matches(process))
@@ -246,7 +256,9 @@ impl ManagedProcess {
 
     pub fn is_running(&self) -> bool {
         let pid = Pid::from_u32(self.identity.pid);
-        let system = process_snapshot(ProcessesToUpdate::Some(&[pid]));
+        let Some(system) = process_snapshot(ProcessesToUpdate::Some(&[pid])) else {
+            return false;
+        };
         system.process(pid).is_some_and(|process| {
             self.identity.matches(process)
                 && !matches!(process.status(), sysinfo::ProcessStatus::Zombie)
@@ -256,7 +268,9 @@ impl ManagedProcess {
     /// Stop only this exact process and its descendants. Python's Windows venv
     /// launcher can own another Python process which actually hosts ComfyUI.
     pub fn stop(&self) -> Result<(), AppError> {
-        let system = process_snapshot(ProcessesToUpdate::All);
+        let Some(system) = process_snapshot(ProcessesToUpdate::All) else {
+            return Ok(());
+        };
         let root = Pid::from_u32(self.identity.pid);
         if !system
             .process(root)
@@ -296,21 +310,24 @@ impl ManagedProcess {
         descendants.insert(0, self.identity.clone());
         for identity in descendants {
             let pid = Pid::from_u32(identity.pid);
-            let current = process_snapshot(ProcessesToUpdate::Some(&[pid]));
+            let Some(current) = process_snapshot(ProcessesToUpdate::Some(&[pid])) else {
+                continue;
+            };
             if let Some(process) = current
                 .process(pid)
                 .filter(|process| identity.matches(process))
             {
                 if !identity.terminate(process) {
-                    let recheck = process_snapshot(ProcessesToUpdate::Some(&[pid]));
-                    if recheck
-                        .process(pid)
-                        .is_some_and(|process| identity.matches(process))
-                    {
-                        return Err(AppError::Other(format!(
-                            "Could not stop managed ComfyUI process {}",
-                            identity.pid
-                        )));
+                    if let Some(recheck) = process_snapshot(ProcessesToUpdate::Some(&[pid])) {
+                        if recheck
+                            .process(pid)
+                            .is_some_and(|process| identity.matches(process))
+                        {
+                            return Err(AppError::Other(format!(
+                                "Could not stop managed ComfyUI process {}",
+                                identity.pid
+                            )));
+                        }
                     }
                 }
             }
@@ -343,7 +360,7 @@ mod tests {
     #[test]
     fn recycled_pid_or_different_executable_does_not_match() {
         let pid = Pid::from_u32(std::process::id());
-        let system = process_snapshot(ProcessesToUpdate::Some(&[pid]));
+        let system = process_snapshot(ProcessesToUpdate::Some(&[pid])).unwrap();
         let process = system.process(pid).unwrap();
         let identity = ProcessIdentity::from_process(process).unwrap();
         assert!(identity.matches(process));

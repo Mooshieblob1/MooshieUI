@@ -9672,20 +9672,25 @@ fn append_disks_section(output: &mut String) {
     use sysinfo::Disks;
 
     let _ = writeln!(output, "=== Disks ===");
-    let disks = Disks::new_with_refreshed_list();
-    if disks.is_empty() {
-        let _ = writeln!(output, "(no disks reported)");
-    } else {
-        let gb = |bytes: u64| bytes as f64 / 1024.0 / 1024.0 / 1024.0;
-        for disk in &disks {
-            let _ = writeln!(
-                output,
-                "{} [{}]: {:.1} GB free of {:.1} GB",
-                disk.mount_point().display(),
-                disk.file_system().to_string_lossy(),
-                gb(disk.available_space()),
-                gb(disk.total_space()),
-            );
+    match Disks::new_with_refreshed_list() {
+        Ok(disks) if disks.is_empty() => {
+            let _ = writeln!(output, "(no disks reported)");
+        }
+        Ok(disks) => {
+            let gb = |bytes: u64| bytes as f64 / 1024.0 / 1024.0 / 1024.0;
+            for disk in &disks {
+                let _ = writeln!(
+                    output,
+                    "{} [{}]: {:.1} GB free of {:.1} GB",
+                    disk.mount_point().display(),
+                    disk.file_system().to_string_lossy(),
+                    gb(disk.available_space()),
+                    gb(disk.total_space()),
+                );
+            }
+        }
+        Err(e) => {
+            let _ = writeln!(output, "(could not list disks: {})", e);
         }
     }
     let _ = writeln!(output);
@@ -9979,45 +9984,51 @@ pub async fn build_diagnostic_log(state: &AppState, frontend_logs: Option<Vec<St
         let _ = writeln!(
             output,
             "OS: {} {} (kernel {})",
-            System::name().unwrap_or_else(|| std::env::consts::OS.to_string()),
-            System::os_version().unwrap_or_else(|| "unknown".into()),
-            System::kernel_version().unwrap_or_else(|| "unknown".into()),
+            System::name().unwrap_or_else(|_| std::env::consts::OS.to_string()),
+            System::os_version().unwrap_or_else(|_| "unknown".into()),
+            System::kernel_version().unwrap_or_else(|_| "unknown".into()),
         );
-        if let Some(long) = System::long_os_version() {
+        if let Ok(long) = System::long_os_version() {
             let _ = writeln!(output, "OS (full): {}", long);
         }
         let _ = writeln!(output, "Arch: {}", std::env::consts::ARCH);
-        if let Some(host) = System::host_name() {
+        if let Ok(host) = System::host_name() {
             let _ = writeln!(output, "Host: {}", host);
         }
 
-        let mut sys = System::new();
-        sys.refresh_cpu_all();
-        sys.refresh_memory();
+        match System::new() {
+            Ok(mut sys) => {
+                sys.refresh_cpu_all();
+                sys.refresh_memory();
 
-        if let Some(cpu) = sys.cpus().first() {
-            let brand = cpu.brand().trim();
-            let _ = writeln!(
-                output,
-                "CPU: {} ({} logical cores{})",
-                if brand.is_empty() { "unknown" } else { brand },
-                sys.cpus().len(),
-                match System::physical_core_count() {
-                    Some(n) => format!(", {} physical", n),
-                    None => String::new(),
+                if let Some(cpu) = sys.cpus().first() {
+                    let brand = cpu.brand().trim();
+                    let _ = writeln!(
+                        output,
+                        "CPU: {} ({} logical cores{})",
+                        if brand.is_empty() { "unknown" } else { brand },
+                        sys.cpus().len(),
+                        match System::physical_core_count() {
+                            Ok(n) => format!(", {} physical", n),
+                            Err(_) => String::new(),
+                        }
+                    );
                 }
-            );
-        }
 
-        let mb = |bytes: u64| bytes / 1024 / 1024;
-        let _ = writeln!(
-            output,
-            "Memory: {} MB total, {} MB available",
-            mb(sys.total_memory()),
-            mb(sys.available_memory())
-        );
-        if sys.total_swap() > 0 {
-            let _ = writeln!(output, "Swap: {} MB total", mb(sys.total_swap()));
+                let mb = |bytes: u64| bytes / 1024 / 1024;
+                let _ = writeln!(
+                    output,
+                    "Memory: {} MB total, {} MB available",
+                    mb(sys.total_memory()),
+                    mb(sys.available_memory())
+                );
+                if sys.total_swap() > 0 {
+                    let _ = writeln!(output, "Swap: {} MB total", mb(sys.total_swap()));
+                }
+            }
+            Err(e) => {
+                let _ = writeln!(output, "(system info unavailable: {})", e);
+            }
         }
         let _ = writeln!(output);
     }
