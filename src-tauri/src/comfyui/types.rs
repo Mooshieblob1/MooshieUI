@@ -481,6 +481,19 @@ pub struct GenerationParams {
     /// APG guidance running-average momentum (0 disables).
     #[serde(default)]
     pub apg_momentum: f64,
+    /// BlockSparseAttention mode (`""` / `"off"` | `"spark-attn"` | `"sol-attn"` | `"vsa"`).
+    #[serde(default)]
+    pub sparse_attention: String,
+    /// BlockSparseAttention keep percent (`0.5..=95.0`) for `spark-attn` and `vsa`.
+    #[serde(default = "default_sparse_attention_keep_percent")]
+    pub sparse_attention_keep_percent: f64,
+    /// BlockSparseAttention Sol threshold tau (`0.0..=4.0`) for `sol-attn`.
+    #[serde(default = "default_sparse_attention_tau")]
+    pub sparse_attention_tau: f64,
+    /// MiniMax-H3 only: keep `sink_conditioning = "text_and_audio"` so only
+    /// conditioning/reference tokens remain dense while generated frames sparsify.
+    #[serde(default)]
+    pub sparse_attention_ref_only: bool,
     /// FluxGuidance value for Flux Dev / Flux 2 Klein family. Default 3.5.
     #[serde(default = "default_flux_guidance")]
     pub flux_guidance: f32,
@@ -1056,6 +1069,14 @@ fn default_facefix_feather() -> u32 {
 
 fn default_outpaint_feather() -> u32 {
     40
+}
+
+fn default_sparse_attention_keep_percent() -> f64 {
+    20.0
+}
+
+fn default_sparse_attention_tau() -> f64 {
+    1.3
 }
 
 #[cfg(test)]

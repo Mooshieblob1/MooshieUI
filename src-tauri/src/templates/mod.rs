@@ -1179,6 +1179,9 @@ fn build_image_stage(params: &GenerationParams, seed: i64) -> WorkflowResult {
     // NAG + APG (core ComfyUI model patchers) for SDXL-family models
     inject_sdxl_guidance_extras(&mut result, params);
 
+    // BlockSparseAttention (ComfyUI v0.48+ built-in Spark/Sol sparse attention)
+    inject_sparse_attention(&mut result, params);
+
     // Inject ControlNet if enabled
     if let Some(ref cn) = params.controlnet {
         if cn.enabled && cn.controlnet_model.is_some() && cn.image.is_some() {
@@ -2595,6 +2598,123 @@ fn inject_sdxl_guidance_extras(result: &mut WorkflowResult, params: &GenerationP
     }
 }
 
+/// Wrap `model_source` in ComfyUI's built-in `BlockSparseAttention` node
+/// (`comfy_extras/nodes_sparse_attention.py`, v0.48+) when enabled.
+///
+/// Only `"spark-attn"`, `"sol-attn"`, and (when `allow_vsa` is true) `"vsa"`
+/// emit a node; any other value leaves `model_source` unchanged.
+pub fn append_sparse_attention_node(
+    workflow: &mut serde_json::Map<String, Value>,
+    next_id: &mut u32,
+    model_source: (String, u32),
+    params: &GenerationParams,
+    allow_vsa: bool,
+    is_h3: bool,
+) -> (String, u32) {
+    let mode = params.sparse_attention.trim().to_ascii_lowercase();
+    let selection = match mode.as_str() {
+        "spark-attn" => "spark-attn",
+        "sol-attn" => "sol-attn",
+        "vsa" if allow_vsa => "vsa",
+        _ => return model_source,
+    };
+
+    let mut inputs = serde_json::Map::new();
+    inputs.insert(
+        "model".to_string(),
+        json!([model_source.0.as_str(), model_source.1]),
+    );
+    inputs.insert("selection".to_string(), json!(selection));
+    if matches!(selection, "spark-attn" | "vsa") {
+        let keep = if params.sparse_attention_keep_percent.is_finite() {
+            params.sparse_attention_keep_percent.clamp(0.5, 95.0)
+        } else {
+            20.0
+        };
+        inputs.insert("selection.keep_percent".to_string(), json!(keep));
+    } else {
+        let tau = if params.sparse_attention_tau.is_finite() {
+            params.sparse_attention_tau.clamp(0.0, 4.0)
+        } else {
+            1.3
+        };
+        inputs.insert("selection.tau".to_string(), json!(tau));
+    }
+    inputs.insert("start_percent".to_string(), json!(0.0));
+    inputs.insert("end_percent".to_string(), json!(1.0));
+    inputs.insert("dense_blocks".to_string(), json!(""));
+    inputs.insert("min_tokens".to_string(), json!(12288));
+    inputs.insert("extra_tokens".to_string(), json!(256));
+    let sink_conditioning = if is_h3 && params.sparse_attention_ref_only {
+        "text_and_audio"
+    } else {
+        "exact_kv_and_rows"
+    };
+    inputs.insert("sink_conditioning".to_string(), json!(sink_conditioning));
+    inputs.insert("verbose".to_string(), json!(false));
+
+    let node_id = next_id.to_string();
+    workflow.insert(
+        node_id.clone(),
+        json!({
+            "class_type": "BlockSparseAttention",
+            "inputs": Value::Object(inputs),
+        }),
+    );
+    *next_id += 1;
+    (node_id, 0)
+}
+
+fn inject_sparse_attention(result: &mut WorkflowResult, params: &GenerationParams) {
+    let next = append_sparse_attention_node(
+        &mut result.workflow,
+        &mut result.next_id,
+        result.model_source.clone(),
+        params,
+        false,
+        false,
+    );
+    if next == result.model_source {
+        return;
+    }
+    result.model_source = next;
+    let patched_link = json!([result.model_source.0, result.model_source.1]);
+
+    // Update the primary sampler directly (`KSampler` / `KSamplerAdvanced` / `SamplerCustom`),
+    // or follow `guider` (`SamplerCustomAdvanced` -> `BasicGuider` / `CFGGuider`).
+    let guider_id = result
+        .workflow
+        .get(&result.sampler_id)
+        .and_then(|s| s["inputs"].get("guider"))
+        .and_then(|g| g.get(0))
+        .and_then(Value::as_str)
+        .map(str::to_string);
+
+    if let Some(sampler_inputs) = result
+        .workflow
+        .get_mut(&result.sampler_id)
+        .and_then(|s| s.get_mut("inputs"))
+        .and_then(Value::as_object_mut)
+    {
+        if sampler_inputs.contains_key("model") {
+            sampler_inputs.insert("model".to_string(), patched_link.clone());
+        }
+    }
+
+    if let Some(gid) = guider_id {
+        if let Some(guider_inputs) = result
+            .workflow
+            .get_mut(&gid)
+            .and_then(|g| g.get_mut("inputs"))
+            .and_then(Value::as_object_mut)
+        {
+            if guider_inputs.contains_key("model") {
+                guider_inputs.insert("model".to_string(), patched_link);
+            }
+        }
+    }
+}
+
 fn inject_flux_guidance(result: &mut WorkflowResult, params: &GenerationParams) {
     if !matches!(
         params.model_architecture.as_str(),
@@ -3622,5 +3742,62 @@ mod tests {
         let workflow = workflow.as_object().unwrap();
         assert!(nodes_of_class(workflow, "ConditioningConcat").is_empty());
         assert_eq!(nodes_of_class(workflow, "CLIPTextEncode").len(), 2);
+    }
+
+    #[test]
+    fn sparse_attention_image_supports_spark_and_sol_ignores_vsa_and_rewires_guiders() {
+        let mut p_off = pausable_params();
+        p_off.sparse_attention = "off".into();
+        let wf_off = build_workflow(&p_off, 1, false);
+        assert!(nodes_of_class(wf_off.as_object().unwrap(), "BlockSparseAttention").is_empty());
+
+        // `vsa` is video-only and ignored on image workflows.
+        let mut p_vsa = pausable_params();
+        p_vsa.sparse_attention = "vsa".into();
+        let wf_vsa = build_workflow(&p_vsa, 1, false);
+        assert!(nodes_of_class(wf_vsa.as_object().unwrap(), "BlockSparseAttention").is_empty());
+
+        // `spark-attn` emits selection.keep_percent (no tau) and rewires KSampler.
+        let mut p_spark = pausable_params();
+        p_spark.sparse_attention = "spark-attn".into();
+        p_spark.sparse_attention_keep_percent = 35.0;
+        p_spark.sparse_attention_ref_only = true; // ignored on image stage
+        let wf_spark = build_workflow(&p_spark, 1, false);
+        let obj = wf_spark.as_object().unwrap();
+        let sparse = nodes_of_class(obj, "BlockSparseAttention");
+        assert_eq!(sparse.len(), 1);
+        assert_eq!(sparse[0].1["inputs"]["selection"], "spark-attn");
+        assert_eq!(sparse[0].1["inputs"]["selection.keep_percent"], 35.0);
+        assert!(sparse[0].1["inputs"].get("selection.tau").is_none());
+        assert_eq!(
+            sparse[0].1["inputs"]["sink_conditioning"],
+            "exact_kv_and_rows"
+        );
+        let sampler = nodes_of_class(obj, "KSampler")[0].1;
+        assert_eq!(sampler["inputs"]["model"], json!([sparse[0].0, 0]));
+
+        // `sol-attn` emits selection.tau (no keep_percent) and rewires CFGGuider/BasicGuider too.
+        let mut p_sol = klein_split_params("flux2klein9b");
+        p_sol.model_architecture = "qwenimage21turbo".into();
+        p_sol.diffusion_model = Some("qwen_image_2.1_turbo_int8_convrot.safetensors".into());
+        p_sol.clip_model = Some("qwen3vl_8b_int8_convrot.safetensors".into());
+        p_sol.vae = Some("qwen_image_2.1_vae_bf16.safetensors".into());
+        p_sol.sparse_attention = "sol-attn".into();
+        p_sol.sparse_attention_tau = 1.8;
+        let wf_sol = build_workflow(&p_sol, 2, false);
+        let sol_obj = wf_sol.as_object().unwrap();
+        let sparse_sol = nodes_of_class(sol_obj, "BlockSparseAttention");
+        assert_eq!(sparse_sol.len(), 1);
+        assert_eq!(sparse_sol[0].1["inputs"]["selection"], "sol-attn");
+        assert_eq!(sparse_sol[0].1["inputs"]["selection.tau"], 1.8);
+        assert!(sparse_sol[0].1["inputs"]
+            .get("selection.keep_percent")
+            .is_none());
+        let sca = nodes_of_class(sol_obj, "SamplerCustomAdvanced")[0].1;
+        let guider_id = sca["inputs"]["guider"][0].as_str().unwrap();
+        assert_eq!(
+            sol_obj[guider_id]["inputs"]["model"],
+            json!([sparse_sol[0].0, 0])
+        );
     }
 }

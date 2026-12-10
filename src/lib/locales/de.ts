@@ -6610,5 +6610,18 @@ const de: Record<string, string> = {
   "generation.video.wan_role_high_noise": "High-Noise-Expertenmodell",
   "generation.video.wan_role_low_noise": "Low-Noise-Expertenmodell",
   "generation.video.wan_download_lightx2v": "4-Schritt-LightX2V-LoRAs laden ({size})",
+  "generation.sampler.sparse_attention": "Sparse Attention",
+  "generation.sampler.sparse_attention_tip": "Uberspringt unwichtige Attention-Bloecke ueber BlockSparseAttention in ComfyUI. Spark (Top-k) und Sol (Schwellenwert) laufen trainingsfrei auf NVIDIA- und AMD-GPUs.",
+  "generation.sampler.sparse_attention_off": "Aus",
+  "generation.sampler.sparse_attention_spark": "Spark Attention",
+  "generation.sampler.sparse_attention_sol": "Sol Attention",
+  "generation.sampler.sparse_attention_vsa": "VSA / VSA2 (trainierte Modelle)",
+  "generation.sampler.sparse_attention_keep_percent": "Aktive Attention-Bloecke",
+  "generation.sampler.sparse_attention_keep_percent_tip": "Prozentsatz der beibehaltenen Attention-Bloecke. Hoehere Werte erhalten mehr Details bei geringerer Beschleunigung (Standard 20% fuer Spark, 10% fuer VSA).",
+  "generation.sampler.sparse_attention_tau": "Sol-Schwellenwert (tau)",
+  "generation.sampler.sparse_attention_tau_tip": "Auswahlschwellenwert fuer Sol Attention. Niedrigere Werte behalten mehr Bloecke; 1.3 ist ein guter Kompromiss.",
+  "generation.sampler.sparse_attention_unavailable": "ComfyUI auf v0.48+ aktualisieren, um BlockSparseAttention zu nutzen.",
+  "generation.video.sparse_attention_ref_only": "Nur Referenz-Sparsifizierung",
+  "generation.video.sparse_attention_ref_only_tip": "Nur MiniMax-H3: Text, Audio und Referenzframes dicht halten und nur erzeugte Frames ausduennen (text_and_audio).",
 };
 export default de;

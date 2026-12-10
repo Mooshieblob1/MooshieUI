@@ -112,21 +112,26 @@
   const NAG_NODE_INPUTS = ["nag_scale", "nag_alpha", "nag_tau"];
   const APG_NODE_CLASS = "APG";
   const APG_NODE_INPUTS = ["eta", "norm_threshold", "momentum"];
+  const SPARSE_ATTN_NODE_CLASS = "BlockSparseAttention";
+  const SPARSE_ATTN_NODE_INPUTS = ["selection", "min_tokens", "sink_conditioning"];
 
   // null = not probed yet. An unreachable ComfyUI must not read as
   // "unsupported", or the notes below would fire while merely disconnected.
   let nagAvailable = $state<boolean | null>(null);
   let apgAvailable = $state<boolean | null>(null);
+  let sparseAttnAvailable = $state<boolean | null>(null);
 
   $effect(() => {
     if (!connection.connected) return;
     void (async () => {
-      const [nag, apg] = await Promise.all([
+      const [nag, apg, sparse] = await Promise.all([
         checkNodeAvailable(NAG_NODE_CLASS, NAG_NODE_INPUTS).catch(() => null),
         checkNodeAvailable(APG_NODE_CLASS, APG_NODE_INPUTS).catch(() => null),
+        checkNodeAvailable(SPARSE_ATTN_NODE_CLASS, SPARSE_ATTN_NODE_INPUTS).catch(() => null),
       ]);
       nagAvailable = nag;
       apgAvailable = apg;
+      sparseAttnAvailable = sparse;
       // A setting persisted from another install would still inject the node
       // and break the run, so clear it once the probe says it is missing.
       let cleared = false;
@@ -136,6 +141,10 @@
       }
       if (apg === false && generation.apgEnabled) {
         generation.apgEnabled = false;
+        cleared = true;
+      }
+      if (sparse === false && generation.sparseAttention !== "") {
+        generation.sparseAttention = "";
         cleared = true;
       }
       if (cleared) generation.saveSettings();
@@ -1174,6 +1183,66 @@
     {#if generation.pauseResumeActive}
       <p class="text-[11px] text-amber-400/90">{locale.t('generation.pause.teacache_disabled')}</p>
     {/if}
+  {/if}
+
+  {#if !generation.isNovelAi && !generation.isComfyPartner}
+    {@const imageSparseMode = generation.sparseAttention === "vsa" ? "" : generation.sparseAttention}
+    <div class="space-y-2">
+      <div>
+        <label for="sparse-attention" class="flex items-center text-xs {sparseAttnAvailable === false ? 'text-neutral-600' : 'text-neutral-400'} mb-1">
+          {locale.t('generation.sampler.sparse_attention')}<InfoTip text={locale.t('generation.sampler.sparse_attention_tip')} />
+        </label>
+        <select
+          id="sparse-attention"
+          value={imageSparseMode}
+          disabled={sparseAttnAvailable === false}
+          onchange={(e) => {
+            generation.setSparseAttention((e.currentTarget as HTMLSelectElement).value as "" | "spark-attn" | "sol-attn");
+          }}
+          class="w-full bg-neutral-800 border border-neutral-700 rounded-lg px-2 py-1.5 text-xs text-neutral-100 focus:outline-none focus:border-indigo-500 transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
+        >
+          <option value="">{locale.t('generation.sampler.sparse_attention_off')}</option>
+          <option value="spark-attn">{locale.t('generation.sampler.sparse_attention_spark')}</option>
+          <option value="sol-attn">{locale.t('generation.sampler.sparse_attention_sol')}</option>
+        </select>
+      </div>
+      {#if sparseAttnAvailable === false}
+        <p class="text-[10px] text-amber-400 -mt-1">{locale.t('generation.sampler.sparse_attention_unavailable')}</p>
+      {/if}
+      {#if imageSparseMode === "spark-attn"}
+        <div use:scrollCapture>
+          <label class="flex items-center justify-between text-xs text-neutral-400 mb-1">
+            <span>{locale.t('generation.sampler.sparse_attention_keep_percent')}<InfoTip text={locale.t('generation.sampler.sparse_attention_keep_percent_tip')} /></span>
+            <EditableValue value={generation.sparseAttentionKeepPercent} min={0.5} max={95} step={0.5} decimals={1} suffix="%" onchange={(v) => { generation.sparseAttentionKeepPercent = Math.max(0.5, Math.min(95, v)); generation.saveSettings(); }} />
+          </label>
+          <input
+            type="range"
+            bind:value={generation.sparseAttentionKeepPercent}
+            onchange={() => generation.saveSettings()}
+            min="0.5"
+            max="95"
+            step="0.5"
+            class="w-full accent-indigo-500"
+          />
+        </div>
+      {:else if imageSparseMode === "sol-attn"}
+        <div use:scrollCapture>
+          <label class="flex items-center justify-between text-xs text-neutral-400 mb-1">
+            <span>{locale.t('generation.sampler.sparse_attention_tau')}<InfoTip text={locale.t('generation.sampler.sparse_attention_tau_tip')} /></span>
+            <EditableValue value={generation.sparseAttentionTau} min={0} max={4} step={0.05} decimals={2} onchange={(v) => { generation.sparseAttentionTau = Math.max(0, Math.min(4, v)); generation.saveSettings(); }} />
+          </label>
+          <input
+            type="range"
+            bind:value={generation.sparseAttentionTau}
+            onchange={() => generation.saveSettings()}
+            min="0"
+            max="4"
+            step="0.05"
+            class="w-full accent-indigo-500"
+          />
+        </div>
+      {/if}
+    </div>
   {/if}
 
   {#if generation.mode === "txt2img" && !generation.isNovelAi && !generation.isCascade}

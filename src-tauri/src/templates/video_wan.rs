@@ -216,6 +216,7 @@ fn build_expert_chain(
     next_id: &mut u32,
     unet_name: &str,
     loras: &[&crate::comfyui::types::LoraParam],
+    params: &GenerationParams,
 ) -> String {
     let unet_id = next_id.to_string();
     workflow.insert(unet_id.clone(), load_unet_node(unet_name));
@@ -235,7 +236,9 @@ fn build_expert_chain(
         }),
     );
     *next_id += 1;
-    shift_id
+    let (out_id, _) =
+        super::append_sparse_attention_node(workflow, next_id, (shift_id, 0), params, true, false);
+    out_id
 }
 
 pub fn build(params: &GenerationParams, seed: i64, include_metadata: bool) -> Value {
@@ -306,6 +309,7 @@ pub fn build(params: &GenerationParams, seed: i64, include_metadata: bool) -> Va
         &mut next_id,
         params.video_diffusion_model.as_deref().unwrap_or(""),
         &high_loras,
+        params,
     );
 
     let low_model_id = if dual {
@@ -315,6 +319,7 @@ pub fn build(params: &GenerationParams, seed: i64, include_metadata: bool) -> Va
             &mut next_id,
             params.video_low_noise_model.as_deref().unwrap_or(""),
             &low_loras,
+            params,
         ))
     } else {
         None
@@ -785,5 +790,11 @@ mod tests {
 
         let p_5b = wan_params("ti2v_5b");
         assert!(crate::templates::validate_generation_params(&p_5b).is_ok());
+
+        let mut sparse_p = wan_params("t2v");
+        sparse_p.sparse_attention = "spark-attn".into();
+        sparse_p.sparse_attention_keep_percent = 25.0;
+        let wf_sparse = build(&sparse_p, 9, false);
+        assert_eq!(nodes_of_type(&wf_sparse, "BlockSparseAttention").len(), 2);
     }
 }
