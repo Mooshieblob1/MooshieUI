@@ -1578,6 +1578,7 @@ pub fn needs_flux2_latent(params: &GenerationParams) -> bool {
             | "mossimage"
             | "mossimagebase"
             | "ideogram4"
+            | "ideogram46"
     )
 }
 

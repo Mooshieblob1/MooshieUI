@@ -1360,6 +1360,8 @@ const pl: Record<string, string> = {
   "generation.image_edit.krea2_ref_boost_tip": "Jak mocno model trzyma się referencji (osoby, gdy są dwa obrazy). 1 wyłącza, wyżej zachowuje więcej podobieństwa, niżej daje instrukcji więcej swobody. Karta modelu zaleca 2 do przeniesienia osoby, 2 do 3 do dodania jej do sceny i 4 do edycji ogólnych.",
   "generation.image_edit.krea2_beside": "Swobodne przeniesienie",
   "generation.image_edit.krea2_beside_tip": "Umieszcza referencję (osobę, gdy są dwa obrazy) obok płótna zamiast przypinać ją do układu, więc poza i kadr mogą się zmienić. Zostaw wyłączone przy edycjach, które mają zachować układ.",
+  "generation.image_edit.ideogram_snapback": "Zachowaj niezmienione obszary",
+  "generation.image_edit.ideogram_snapback_tip": "Po edycji przywraca ledwo zmienione piksele z oryginalnego pierwszego obrazu referencyjnego, zapobiegając rozjeżdżaniu tła i przywracając oryginalny rozmiar.",
   "generation.image_edit.krea2_refs_note": "Obraz 1 to obraz do edycji. Dodaj osobę jako obraz 2, aby ją w nim umieścić (\"posadź osobę z drugiego obrazu przy stole\"). Nie przekraczaj 2 MP.",
   "generation.image_edit.krea2_style_note": "Użyj jednego lub dwóch obrazów stylu; prompt opisuje nowy obraz.",
   "generation.image_edit.flux3_note": "FLUX 3 Klein przyjmuje do 10 obrazów referencyjnych. W prompcie odwołuj się do nich według kolejności (pierwszy obraz, drugi obraz) i opisz cały wynik, nie tylko zmianę.",

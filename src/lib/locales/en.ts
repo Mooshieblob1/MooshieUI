@@ -1381,6 +1381,8 @@ const en: Record<string, string> = {
   "generation.image_edit.krea2_ref_boost_tip": "How hard the model holds on to the reference (the person, when there are two images). 1 is off, higher keeps more likeness, lower leaves the instruction more room. The model card suggests 2 to restage a person, 2 to 3 to add one to a scene and 4 for general edits.",
   "generation.image_edit.krea2_beside": "Restage freely",
   "generation.image_edit.krea2_beside_tip": "Places the reference (the person, when there are two images) next to the canvas instead of pinned to its layout, so pose and framing can change. Leave it off for edits that should keep the layout.",
+  "generation.image_edit.ideogram_snapback": "Preserve unchanged areas",
+  "generation.image_edit.ideogram_snapback_tip": "Restores pixels that barely changed back to the original first reference after editing, preventing background drift and restoring the original size.",
   "generation.image_edit.krea2_refs_note": "Image 1 is the picture to edit. Add a person as image 2 to put them into it (\"place the person from the second image at the table\"). Stay at 2 MP or less.",
   "generation.image_edit.krea2_style_note": "Use one or two style images; the prompt describes the new picture.",
   "generation.image_edit.flux3_note": "FLUX 3 Klein takes up to 10 reference images. Refer to them by order in the prompt (the first image, the second image) and describe the whole result, not only the change.",

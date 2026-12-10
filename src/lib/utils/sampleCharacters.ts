@@ -85,6 +85,7 @@ export const SAMPLE_NATURAL_ARCHITECTURES = [
   "pixartalpha",
   "cascade",
   "ideogram4",
+  "ideogram46",
   "auraflow",
   "hunyuandit",
   "mugen",

@@ -1000,6 +1000,8 @@ class GenerationStore {
   krea2EditRefBoost = $state<number | null>(null);
   /** Krea 2 Identity/General Edit: place the person beside the canvas so they can be restaged freely. */
   krea2EditBeside = $state(true);
+  /** Ideogram 4.6 Image Edit: restore unchanged pixels from the first reference after decode. */
+  ideogramSnapback = $state(true);
   /** Qwen Edit Plus camera angle: prepends a Multiple-Angles LoRA shot phrase to the prompt. */
   cameraAngleEnabled = $state(false);
   /** Index into CAMERA_AZIMUTHS (0 = front, clockwise in 45 degree steps). */
@@ -3591,6 +3593,7 @@ class GenerationStore {
       this.krea2EditRefBoost =
         typeof saved.krea2EditRefBoost === "number" ? saved.krea2EditRefBoost : null;
     if (saved.krea2EditBeside !== undefined) this.krea2EditBeside = !!saved.krea2EditBeside;
+    if (saved.ideogramSnapback !== undefined) this.ideogramSnapback = !!saved.ideogramSnapback;
     if (saved.cameraAngleEnabled !== undefined)
       this.cameraAngleEnabled = !!saved.cameraAngleEnabled;
     if (saved.cameraAzimuth !== undefined) this.cameraAzimuth = clampAzimuth(saved.cameraAzimuth);
@@ -3972,6 +3975,7 @@ class GenerationStore {
         krea2EditMethod: this.krea2EditMethod,
         krea2EditRefBoost: this.krea2EditRefBoost,
         krea2EditBeside: this.krea2EditBeside,
+        ideogramSnapback: this.ideogramSnapback,
         cameraAngleEnabled: this.cameraAngleEnabled,
         cameraAzimuth: this.cameraAzimuth,
         cameraElevation: this.cameraElevation,
@@ -4195,6 +4199,7 @@ class GenerationStore {
       krea2EditMethod: this.krea2EditMethod,
       krea2EditRefBoost: this.krea2EditRefBoost,
       krea2EditBeside: this.krea2EditBeside,
+      ideogramSnapback: this.ideogramSnapback,
       cameraAngleEnabled: this.cameraAngleEnabled,
       cameraAzimuth: this.cameraAzimuth,
       cameraElevation: this.cameraElevation,
@@ -5366,6 +5371,7 @@ class GenerationStore {
       },
       edit_reference_strength: this.editReferenceStrength,
       edit_split_screen: this.editSplitScreen,
+      ideogram_snapback: this.ideogramSnapback,
       ...(this._mode === "image_edit" && this.isKrea2
         ? {
             krea2_edit_method: this.krea2EditMethod,

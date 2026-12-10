@@ -8069,6 +8069,14 @@ fn infer_architecture_from_key_names(names: &[&str]) -> Option<String> {
         return Some("moss_image".to_string());
     }
 
+    // Ideogram 4 / 4.6: 4.6 adds `ref_latent_proj.weight` for 2x2 reference tokens.
+    if has_key("embed_image_indicator.weight") && has_key("final_layer.linear.weight") {
+        if has_key("ref_latent_proj.weight") {
+            return Some("ideogram46".to_string());
+        }
+        return Some("ideogram4".to_string());
+    }
+
     // Flux 2: Flux-style blocks plus shared stream modulations, as in ComfyUI's
     // detect_unet_config. The single-block count tells the sizes apart
     // (Klein 4B 20, Klein 9B 24, Dev 48); base and distilled share their keys.
@@ -8351,6 +8359,7 @@ fn family_from_architecture(architecture: &str) -> Option<&'static str> {
         // (architectures/flux2_klein.rs).
         "flux2_dev" => Some("flux2d"),
         "minimax_h3" => Some("minimaxh3"),
+        "ideogram4" => Some("ideogram4"),
         "qwen_image" => Some("qwen"),
         "auraflow" => Some("auraflow"),
         "hunyuandit" => Some("hunyuandit"),
@@ -8389,6 +8398,7 @@ fn architecture_class(family: &str) -> Option<&'static str> {
         // the registry), so a Klein file named Dev is corrected and vice versa.
         "flux2d" => Some("flux2_dev"),
         "minimaxh3" => Some("minimax_h3"),
+        "ideogram4" => Some("ideogram4"),
         "anima" => Some("anima"),
         "qwen" => Some("qwen_image"),
         "auraflow" => Some("auraflow"),
@@ -13153,6 +13163,37 @@ mod h3_video_lora_tests {
         assert_eq!(
             infer_architecture_from_key_names(&image).as_deref(),
             Some("minimax_h3_image")
+        );
+    }
+
+    #[test]
+    fn ideogram_keys_and_names_tell_46_from_legacy_4() {
+        let base4 = ["embed_image_indicator.weight", "final_layer.linear.weight"];
+        assert_eq!(
+            infer_architecture_from_key_names(&base4).as_deref(),
+            Some("ideogram4")
+        );
+        assert_eq!(family_from_architecture("ideogram4"), Some("ideogram4"));
+        assert_eq!(architecture_class("ideogram4"), Some("ideogram4"));
+
+        let v46 = [
+            "embed_image_indicator.weight",
+            "final_layer.linear.weight",
+            "ref_latent_proj.weight",
+        ];
+        assert_eq!(
+            infer_architecture_from_key_names(&v46).as_deref(),
+            Some("ideogram46")
+        );
+        assert_eq!(family_from_architecture("ideogram46"), Some("ideogram46"));
+        assert_eq!(architecture_class("ideogram46"), Some("ideogram46"));
+        assert_eq!(
+            model_family_from_filename("ideogram_4.6_int8_convrot.safetensors"),
+            Some("ideogram46")
+        );
+        assert_eq!(
+            model_family_from_filename("ideogram4_bf16.safetensors"),
+            Some("ideogram4")
         );
     }
 

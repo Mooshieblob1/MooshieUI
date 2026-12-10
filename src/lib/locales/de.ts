@@ -1226,6 +1226,8 @@ const de: Record<string, string> = {
   "generation.image_edit.krea2_ref_boost_tip": "Wie stark das Modell an der Referenz festhält (bei zwei Bildern an der Person). 1 ist aus, höher bewahrt mehr Ähnlichkeit, niedriger lässt der Anweisung mehr Raum. Die Modellkarte empfiehlt 2 zum Neuinszenieren einer Person, 2 bis 3 zum Einfügen in eine Szene und 4 für allgemeine Bearbeitungen.",
   "generation.image_edit.krea2_beside": "Frei neu inszenieren",
   "generation.image_edit.krea2_beside_tip": "Legt die Referenz (bei zwei Bildern die Person) neben die Leinwand statt fest auf ihr Layout, sodass sich Pose und Bildausschnitt ändern können. Für Bearbeitungen, die das Layout behalten sollen, ausgeschaltet lassen.",
+  "generation.image_edit.ideogram_snapback": "Unveränderte Bereiche erhalten",
+  "generation.image_edit.ideogram_snapback_tip": "Stellt kaum veränderte Pixel nach der Bearbeitung aus der ersten Originalreferenz wieder her, verhindert Drift im Hintergrund und stellt die Originalgröße wieder her.",
   "generation.image_edit.krea2_refs_note": "Bild 1 ist das zu bearbeitende Bild. Füge eine Person als Bild 2 hinzu, um sie einzusetzen (\"setze die Person aus dem zweiten Bild an den Tisch\"). Bei höchstens 2 MP bleiben.",
   "generation.image_edit.krea2_style_note": "Ein oder zwei Stilbilder verwenden; der Prompt beschreibt das neue Bild.",
   "generation.image_edit.flux3_note": "FLUX 3 Klein nimmt bis zu 10 Referenzbilder. Nenne sie im Prompt nach ihrer Reihenfolge (das erste Bild, das zweite Bild) und beschreibe das ganze Ergebnis, nicht nur die Änderung.",

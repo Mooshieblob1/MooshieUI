@@ -698,6 +698,10 @@ pub struct GenerationParams {
     /// freely.
     #[serde(default)]
     pub krea2_edit_beside: bool,
+    /// Ideogram 4.6 Image Edit: apply `Ideogram46Snapback` to restore unchanged
+    /// pixels from the first reference after decode.
+    #[serde(default = "default_ideogram_snapback")]
+    pub ideogram_snapback: bool,
     /// NovelAI-specific parameters. Present only when `checkpoint` names a
     /// NovelAI model.
     #[serde(default)]
@@ -1077,6 +1081,10 @@ fn default_sparse_attention_keep_percent() -> f64 {
 
 fn default_sparse_attention_tau() -> f64 {
     1.3
+}
+
+fn default_ideogram_snapback() -> bool {
+    true
 }
 
 #[cfg(test)]
