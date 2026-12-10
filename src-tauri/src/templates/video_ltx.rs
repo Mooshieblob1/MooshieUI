@@ -238,6 +238,14 @@ pub fn build(params: &GenerationParams, seed: i64, include_metadata: bool) -> Va
 
     let active = active_loras(&params.video_loras);
     let model_id = append_lora_chain(&mut workflow, &mut next_id, unet_id, &active);
+    let (model_id, _) = super::append_sparse_attention_node(
+        &mut workflow,
+        &mut next_id,
+        (model_id, 0),
+        params,
+        true,
+        false,
+    );
 
     let clip_name = params.video_clip_model.as_deref().unwrap_or("");
     let clip_id = next_id.to_string();
@@ -930,5 +938,18 @@ mod tests {
         let mut unknown = ltx_params();
         unknown.video_engine = "invalid_engine".into();
         assert!(crate::templates::validate_generation_params(&unknown).is_err());
+
+        let mut sparse_p = ltx_params();
+        sparse_p.sparse_attention = "vsa".into();
+        sparse_p.sparse_attention_keep_percent = 12.0;
+        let wf_sparse = build(&sparse_p, 7, false);
+        let sparse = nodes_of_type(&wf_sparse, "BlockSparseAttention");
+        assert_eq!(sparse.len(), 1);
+        assert_eq!(sparse[0]["inputs"]["selection"], "vsa");
+        assert_eq!(sparse[0]["inputs"]["selection.keep_percent"], 12.0);
+        assert_eq!(
+            sparse[0]["inputs"]["sink_conditioning"],
+            "exact_kv_and_rows"
+        );
     }
 }

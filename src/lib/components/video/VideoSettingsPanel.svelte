@@ -369,6 +369,7 @@
   const turboPreset = $derived(generation.effectiveVideoTurboPreset);
   const loraPresetSelected = $derived(turboPreset.id !== "larryvrh");
   let loraPresetNodesReady = $state(false);
+  let sparseAttnAvailable = $state<boolean | null>(null);
   const turboLoraName = $derived(installedName(turboPreset.file));
   /**
    * A LightX2V/PDD preset fixes its own adapter file, so the custom picker shows
@@ -565,12 +566,31 @@
     }
   }
 
+  async function loadSparseAttnState() {
+    try {
+      const available = await checkNodeAvailable("BlockSparseAttention", [
+        "selection",
+        "min_tokens",
+        "sink_conditioning",
+      ]);
+      sparseAttnAvailable = available;
+      if (available === false && generation.sparseAttention !== "") {
+        generation.sparseAttention = "";
+        generation.saveSettings();
+      }
+    } catch {
+      sparseAttnAvailable = null;
+    }
+  }
+
   $effect(() => {
     if (connection.connected) {
       void loadTurboState();
+      void loadSparseAttnState();
     } else {
       turboInstalled = false;
       loraPresetNodesReady = false;
+      sparseAttnAvailable = null;
     }
   });
 
@@ -2118,6 +2138,123 @@
       <p class="text-[11px] text-red-400">
         {locale.t("generation.video.rife_install_failed", { error: rifeInstall.error })}
       </p>
+    {/if}
+  </div>
+
+  <!-- Sparse attention (BlockSparseAttention: Spark, Sol, VSA / VSA2) -->
+  <div class="space-y-2 pt-1 border-t border-neutral-800">
+    <div>
+      <label
+        for="video-sparse-attention"
+        class="flex items-center text-xs {sparseAttnAvailable === false ? 'text-neutral-600' : 'text-neutral-400'} pt-1 mb-1"
+      >
+        <span>
+          {locale.t("generation.sampler.sparse_attention")}<InfoTip
+            text={locale.t("generation.sampler.sparse_attention_tip")}
+          />
+        </span>
+      </label>
+      <select
+        id="video-sparse-attention"
+        value={generation.sparseAttention}
+        disabled={sparseAttnAvailable === false}
+        onchange={(e) => {
+          generation.setSparseAttention(
+            (e.currentTarget as HTMLSelectElement).value as "" | "spark-attn" | "sol-attn" | "vsa",
+          );
+        }}
+        class="w-full bg-neutral-800 border border-neutral-700 rounded-lg px-2 py-1.5 text-xs text-neutral-100 focus:outline-none focus:border-indigo-500 transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
+      >
+        <option value="">{locale.t("generation.sampler.sparse_attention_off")}</option>
+        <option value="spark-attn">{locale.t("generation.sampler.sparse_attention_spark")}</option>
+        <option value="sol-attn">{locale.t("generation.sampler.sparse_attention_sol")}</option>
+        <option value="vsa">{locale.t("generation.sampler.sparse_attention_vsa")}</option>
+      </select>
+    </div>
+
+    {#if sparseAttnAvailable === false}
+      <p class="text-[10px] text-amber-400 -mt-1">
+        {locale.t("generation.sampler.sparse_attention_unavailable")}
+      </p>
+    {/if}
+
+    {#if generation.sparseAttention === "spark-attn" || generation.sparseAttention === "vsa"}
+      <div use:scrollCapture>
+        <label class="flex items-center justify-between text-xs text-neutral-400 mb-1">
+          <span>
+            {locale.t("generation.sampler.sparse_attention_keep_percent")}<InfoTip
+              text={locale.t("generation.sampler.sparse_attention_keep_percent_tip")}
+            />
+          </span>
+          <EditableValue
+            value={generation.sparseAttentionKeepPercent}
+            min={0.5}
+            max={95}
+            step={0.5}
+            decimals={1}
+            suffix="%"
+            onchange={(v) => {
+              generation.sparseAttentionKeepPercent = Math.max(0.5, Math.min(95, v));
+              generation.saveSettings();
+            }}
+          />
+        </label>
+        <input
+          type="range"
+          bind:value={generation.sparseAttentionKeepPercent}
+          onchange={() => generation.saveSettings()}
+          min="0.5"
+          max="95"
+          step="0.5"
+          class="w-full accent-indigo-500"
+        />
+      </div>
+    {:else if generation.sparseAttention === "sol-attn"}
+      <div use:scrollCapture>
+        <label class="flex items-center justify-between text-xs text-neutral-400 mb-1">
+          <span>
+            {locale.t("generation.sampler.sparse_attention_tau")}<InfoTip
+              text={locale.t("generation.sampler.sparse_attention_tau_tip")}
+            />
+          </span>
+          <EditableValue
+            value={generation.sparseAttentionTau}
+            min={0}
+            max={4}
+            step={0.05}
+            decimals={2}
+            onchange={(v) => {
+              generation.sparseAttentionTau = Math.max(0, Math.min(4, v));
+              generation.saveSettings();
+            }}
+          />
+        </label>
+        <input
+          type="range"
+          bind:value={generation.sparseAttentionTau}
+          onchange={() => generation.saveSettings()}
+          min="0"
+          max="4"
+          step="0.05"
+          class="w-full accent-indigo-500"
+        />
+      </div>
+    {/if}
+
+    {#if isH3 && generation.sparseAttention !== ""}
+      <label class="flex items-center gap-2 text-xs text-neutral-400 cursor-pointer select-none">
+        <input
+          type="checkbox"
+          bind:checked={generation.sparseAttentionRefOnly}
+          onchange={() => generation.saveSettings()}
+          class="w-4 h-4 accent-indigo-500 rounded"
+        />
+        <span>
+          {locale.t("generation.video.sparse_attention_ref_only")}<InfoTip
+            text={locale.t("generation.video.sparse_attention_ref_only_tip")}
+          />
+        </span>
+      </label>
     {/if}
   </div>
 

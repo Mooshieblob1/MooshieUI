@@ -6608,5 +6608,18 @@ const ko: Record<string, string> = {
   "generation.video.wan_role_high_noise": "고노이즈 엑스퍼트 모델",
   "generation.video.wan_role_low_noise": "저노이즈 엑스퍼트 모델",
   "generation.video.wan_download_lightx2v": "4스텝 LightX2V LoRA 다운로드 ({size})",
+  "generation.sampler.sparse_attention": "희소 어텐션",
+  "generation.sampler.sparse_attention_tip": "ComfyUI의 BlockSparseAttention 노드로 중요도가 낮은 블록을 건너뛰어 속도를 높입니다. Spark와 Sol은 NVIDIA 및 AMD GPU에서 별도 학습 없이 동작합니다.",
+  "generation.sampler.sparse_attention_off": "끄기",
+  "generation.sampler.sparse_attention_spark": "Spark Attention",
+  "generation.sampler.sparse_attention_sol": "Sol Attention",
+  "generation.sampler.sparse_attention_vsa": "VSA / VSA2 (학습된 모델)",
+  "generation.sampler.sparse_attention_keep_percent": "유지 블록 비율",
+  "generation.sampler.sparse_attention_keep_percent_tip": "활성 상태로 유지할 어텐션 블록 비율입니다. 높을수록 디테일이 잘 유지됩니다 (기본 Spark 20%, VSA 10%).",
+  "generation.sampler.sparse_attention_tau": "Sol 임계값 (tau)",
+  "generation.sampler.sparse_attention_tau_tip": "Sol Attention 블록 선택 기준입니다. 낮을수록 더 많은 블록을 유지하며 1.3이 균형이 좋습니다.",
+  "generation.sampler.sparse_attention_unavailable": "BlockSparseAttention을 사용하려면 ComfyUI(v0.48+)를 업데이트하세요.",
+  "generation.video.sparse_attention_ref_only": "참조 전용 희소화",
+  "generation.video.sparse_attention_ref_only_tip": "MiniMax-H3 전용: 텍스트, 오디오 및 참조 프레임은 밀집 유지하고 생성 프레임만 희소화합니다 (text_and_audio).",
 };
 export default ko;

@@ -6562,5 +6562,18 @@ const en: Record<string, string> = {
   "generation.video.wan_role_high_noise": "High-noise expert model",
   "generation.video.wan_role_low_noise": "Low-noise expert model",
   "generation.video.wan_download_lightx2v": "Download 4-step LightX2V LoRAs ({size})",
+  "generation.sampler.sparse_attention": "Sparse attention",
+  "generation.sampler.sparse_attention_tip": "Skips low-importance attention blocks to speed up long generations via ComfyUI's BlockSparseAttention node. Spark (top-k) and Sol (threshold) work training-free on NVIDIA and AMD GPUs.",
+  "generation.sampler.sparse_attention_off": "Off",
+  "generation.sampler.sparse_attention_spark": "Spark Attention",
+  "generation.sampler.sparse_attention_sol": "Sol Attention",
+  "generation.sampler.sparse_attention_vsa": "VSA / VSA2 (trained models)",
+  "generation.sampler.sparse_attention_keep_percent": "Keep attention blocks",
+  "generation.sampler.sparse_attention_keep_percent_tip": "Percentage of attention blocks kept active. Higher values preserve more detail at a smaller speedup (default 20% for Spark, 10% for VSA).",
+  "generation.sampler.sparse_attention_tau": "Sol threshold (tau)",
+  "generation.sampler.sparse_attention_tau_tip": "Block selection cutoff for Sol Attention. Lower values keep more blocks; 1.3 balances speed and quality.",
+  "generation.sampler.sparse_attention_unavailable": "Update ComfyUI (v0.48+) to use BlockSparseAttention.",
+  "generation.video.sparse_attention_ref_only": "Reference-only sparsification",
+  "generation.video.sparse_attention_ref_only_tip": "MiniMax-H3 only: keep text, audio, and reference frames dense while sparsifying generated frames (text_and_audio).",
 };
 export default en;

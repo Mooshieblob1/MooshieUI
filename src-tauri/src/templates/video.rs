@@ -556,6 +556,15 @@ pub fn build(params: &GenerationParams, seed: i64, include_metadata: bool) -> Va
         dit_id
     };
 
+    let (model_source_id, _) = super::append_sparse_attention_node(
+        &mut workflow,
+        &mut next_id,
+        (model_source_id, 0),
+        params,
+        true,
+        true,
+    );
+
     // CLIPLoaderGGUF for GGUF-quantized text encoders (e.g. Qwen3-VL in GGUF).
     // The node accepts the same `type` input as CLIPLoader (ComfyUI-GGUF pack,
     // auto-installed). Non-GGUF encoders continue to use the standard CLIPLoader.
@@ -2595,5 +2604,40 @@ mod tests {
 
         let workflow = crate::templates::build_workflow(&params, 42, false);
         assert_eq!(nodes_of_class(&workflow, "MooshieSaveVideo").len(), 1);
+    }
+
+    #[test]
+    fn sparse_attention_wires_into_h3_and_respects_ref_only_sink() {
+        let mut p_spark = video_params("ref2va");
+        p_spark.sparse_attention = "spark-attn".into();
+        p_spark.sparse_attention_keep_percent = 25.0;
+        p_spark.sparse_attention_ref_only = true;
+        let wf_spark = build(&p_spark, 11, false);
+        let sparse = nodes_of_class(&wf_spark, "BlockSparseAttention");
+        assert_eq!(sparse.len(), 1);
+        assert_eq!(sparse[0]["inputs"]["selection"], "spark-attn");
+        assert_eq!(sparse[0]["inputs"]["selection.keep_percent"], 25.0);
+        assert!(sparse[0]["inputs"].get("selection.tau").is_none());
+        assert_eq!(sparse[0]["inputs"]["sink_conditioning"], "text_and_audio");
+        let sparse_id = node_id_of_class(&wf_spark, "BlockSparseAttention");
+        assert_eq!(
+            nodes_of_class(&wf_spark, "BasicGuider")[0]["inputs"]["model"],
+            json!([sparse_id, 0])
+        );
+        assert_eq!(
+            nodes_of_class(&wf_spark, "BasicScheduler")[0]["inputs"]["model"],
+            json!([sparse_id, 0])
+        );
+
+        let mut p_vsa = video_params("fl2va");
+        p_vsa.sparse_attention = "vsa".into();
+        p_vsa.sparse_attention_keep_percent = 10.0;
+        p_vsa.sparse_attention_ref_only = false;
+        let wf_vsa = build(&p_vsa, 12, false);
+        let vsa = nodes_of_class(&wf_vsa, "BlockSparseAttention");
+        assert_eq!(vsa.len(), 1);
+        assert_eq!(vsa[0]["inputs"]["selection"], "vsa");
+        assert_eq!(vsa[0]["inputs"]["selection.keep_percent"], 10.0);
+        assert_eq!(vsa[0]["inputs"]["sink_conditioning"], "exact_kv_and_rows");
     }
 }

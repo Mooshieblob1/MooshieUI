@@ -142,6 +142,7 @@ import type {
   RegionalPromptSelection,
   RegionalPromptStrategy,
   ResumeStage,
+  SparseAttentionMode,
   VideoAspectRatio,
   VideoEngine,
   VideoVariant,
@@ -907,6 +908,10 @@ class GenerationStore {
   apgEta = $state(1.0);
   apgNormThreshold = $state(5.0);
   apgMomentum = $state(0.0);
+  sparseAttention = $state<SparseAttentionMode>("");
+  sparseAttentionKeepPercent = $state(20);
+  sparseAttentionTau = $state(1.3);
+  sparseAttentionRefOnly = $state(false);
   /**
    * FluxGuidance value (used by Flux Dev / Flux 2 Klein family). Replaces
    * CFG for those models since they're guidance-distilled and ignore CFG.
@@ -1252,6 +1257,17 @@ class GenerationStore {
     this.comfyPartnerResolution = norm.resolution;
     this.comfyPartnerQuality = norm.quality;
     this.comfyPartnerAspectRatio = norm.aspectRatio;
+  }
+
+  setSparseAttention(mode: SparseAttentionMode): void {
+    const prev = this.sparseAttention;
+    this.sparseAttention = mode;
+    if (mode === "vsa" && prev !== "vsa" && this.sparseAttentionKeepPercent === 20) {
+      this.sparseAttentionKeepPercent = 10;
+    } else if (mode === "spark-attn" && prev === "vsa" && this.sparseAttentionKeepPercent === 10) {
+      this.sparseAttentionKeepPercent = 20;
+    }
+    this.saveSettings();
   }
 
   /** Native frame rate for the selected local video engine (`16` for Wan 2.2, `24` for H3/LTX-2.5). */
@@ -3524,6 +3540,20 @@ class GenerationStore {
     if (saved.apgEta !== undefined) this.apgEta = saved.apgEta;
     if (saved.apgNormThreshold !== undefined) this.apgNormThreshold = saved.apgNormThreshold;
     if (saved.apgMomentum !== undefined) this.apgMomentum = saved.apgMomentum;
+    if (saved.sparseAttention === "spark-attn" || saved.sparseAttention === "sol-attn" || saved.sparseAttention === "vsa") {
+      this.sparseAttention = saved.sparseAttention;
+    } else if (saved.sparseAttention !== undefined) {
+      this.sparseAttention = "";
+    }
+    if (typeof saved.sparseAttentionKeepPercent === "number" && Number.isFinite(saved.sparseAttentionKeepPercent)) {
+      this.sparseAttentionKeepPercent = Math.max(0.5, Math.min(95, saved.sparseAttentionKeepPercent));
+    }
+    if (typeof saved.sparseAttentionTau === "number" && Number.isFinite(saved.sparseAttentionTau)) {
+      this.sparseAttentionTau = Math.max(0, Math.min(4, saved.sparseAttentionTau));
+    }
+    if (typeof saved.sparseAttentionRefOnly === "boolean") {
+      this.sparseAttentionRefOnly = saved.sparseAttentionRefOnly;
+    }
     if (saved.fluxGuidance !== undefined) this.fluxGuidance = saved.fluxGuidance;
     if (saved.krea2UncensoredEncoder !== undefined) this.krea2UncensoredEncoder = saved.krea2UncensoredEncoder;
     if (saved.useSplitModel !== undefined) this.useSplitModel = saved.useSplitModel;
@@ -3913,6 +3943,10 @@ class GenerationStore {
         apgEta: this.apgEta,
         apgNormThreshold: this.apgNormThreshold,
         apgMomentum: this.apgMomentum,
+        sparseAttention: this.sparseAttention,
+        sparseAttentionKeepPercent: this.sparseAttentionKeepPercent,
+        sparseAttentionTau: this.sparseAttentionTau,
+        sparseAttentionRefOnly: this.sparseAttentionRefOnly,
         fluxGuidance: this.fluxGuidance,
         krea2UncensoredEncoder: this.krea2UncensoredEncoder,
         useSplitModel: this.useSplitModel,
@@ -4132,6 +4166,10 @@ class GenerationStore {
       apgEta: this.apgEta,
       apgNormThreshold: this.apgNormThreshold,
       apgMomentum: this.apgMomentum,
+      sparseAttention: this.sparseAttention,
+      sparseAttentionKeepPercent: this.sparseAttentionKeepPercent,
+      sparseAttentionTau: this.sparseAttentionTau,
+      sparseAttentionRefOnly: this.sparseAttentionRefOnly,
       fluxGuidance: this.fluxGuidance,
       krea2UncensoredEncoder: this.krea2UncensoredEncoder,
       useSplitModel: this.useSplitModel,
@@ -5238,6 +5276,10 @@ class GenerationStore {
       apg_eta: this.apgEta,
       apg_norm_threshold: this.apgNormThreshold,
       apg_momentum: this.apgMomentum,
+      sparse_attention: this.sparseAttention,
+      sparse_attention_keep_percent: this.sparseAttentionKeepPercent,
+      sparse_attention_tau: this.sparseAttentionTau,
+      sparse_attention_ref_only: this.sparseAttentionRefOnly,
       flux_guidance: this.fluxGuidance,
       upscale_positive_prompt: upscalePositivePrompt,
       upscale_negative_prompt: upscaleNegativePrompt,
