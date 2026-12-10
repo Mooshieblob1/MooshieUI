@@ -1549,60 +1549,53 @@ where
         std::fs::create_dir_all(parent)?;
     }
 
-    let resp = client
-        .get(url)
-        .send()
-        .await
-        .map_err(|e| AppError::InterrogatorError(format!("Download failed: {}", e)))?;
-
-    if !resp.status().is_success() {
-        return Err(AppError::InterrogatorError(format!(
-            "Download returned status {}",
-            resp.status()
-        )));
-    }
-
-    let expected_len = resp.content_length();
-    let total = expected_len.unwrap_or(0);
-    let mut downloaded: u64 = 0;
     // Stream into `<dest>.part` (see `commit_partial_download`).
     let part = crate::comfyui::client::partial_download_path(dest);
-    let mut file = std::fs::File::create(&part)?;
-
-    on_progress(0, total, false);
-
-    let mut last_emit: u64 = 0;
-    let mut resp = resp;
-    loop {
-        let chunk = match resp.chunk().await {
-            Ok(Some(chunk)) => chunk,
-            Ok(None) => break,
-            Err(e) => {
-                drop(file);
-                let _ = std::fs::remove_file(&part);
+    let label = dest
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "file".to_string());
+    let url_key = crate::comfyui::client::redact_url_for_display(url);
+    let res = crate::download::download_resumable(
+        &part,
+        &url_key,
+        &label,
+        crate::download::STALL_TIMEOUT,
+        crate::download::RESPONSE_TIMEOUT,
+        crate::download::MAX_TRANSIENT_RETRIES,
+        |resume| {
+            let client = client.clone();
+            let url = url.to_string();
+            async move {
+                let mut req = client.get(&url);
+                if let Some(r) = resume {
+                    req = r.apply_to_builder(req);
+                }
+                req.send()
+                    .await
+                    .map_err(|e| AppError::HttpError(e.without_url()))
+            }
+        },
+        |resp| {
+            if !resp.status().is_success() {
                 return Err(AppError::InterrogatorError(format!(
-                    "Download read error: {}",
-                    e
+                    "Download returned status {}",
+                    resp.status()
                 )));
             }
-        };
-        use std::io::Write;
-        if let Err(e) = file.write_all(&chunk) {
-            drop(file);
-            let _ = std::fs::remove_file(&part);
-            return Err(e.into());
-        }
-        downloaded += chunk.len() as u64;
+            Ok(())
+        },
+        |downloaded, total| on_progress(downloaded, total, false),
+        || false,
+    )
+    .await
+    .map_err(|e| match e {
+        AppError::InterrogatorError(_) => e,
+        other => AppError::InterrogatorError(other.to_string()),
+    })?;
 
-        if downloaded - last_emit > 256 * 1024 || downloaded == total {
-            last_emit = downloaded;
-            on_progress(downloaded, total, false);
-        }
-    }
-    drop(file);
-
-    on_progress(downloaded, total, true);
-    Ok((downloaded, expected_len))
+    on_progress(res.downloaded, res.expected_len.unwrap_or(0), true);
+    Ok((res.downloaded, res.expected_len))
 }
 
 /// Download a file with progress events emitted to the frontend.
@@ -1652,7 +1645,9 @@ pub(crate) fn commit_partial_download(
     let result = crate::comfyui::client::check_download_length(&name, downloaded, expected_len)
         .and_then(|()| std::fs::rename(part, dest).map_err(AppError::from));
     if result.is_err() {
-        let _ = std::fs::remove_file(part);
+        crate::download::cleanup_partial_download(part);
+    } else {
+        let _ = std::fs::remove_file(crate::download::part_meta_path(part));
     }
     result
 }
