@@ -73,7 +73,7 @@ fn id_from_payload(bits: &str) -> Option<u64> {
 }
 
 /// Decode an image file's pixels: PNG, JPEG and WebP through `image`, JXL
-/// through `jxl-oxide`. `None` for anything else.
+/// through `jxl` (`libjxl/jxl-rs`). `None` for anything else.
 pub fn decode_pixels(bytes: &[u8]) -> Option<DynamicImage> {
     if crate::metadata::detect_format(bytes) == ImageFormat::Jxl {
         let d = crate::jxl::decode_to_rgba8(bytes).ok()?;
@@ -429,6 +429,27 @@ mod tests {
             id_from_payload(&format!("{TAG_BITS}{}", "0".repeat(ID_BITS))),
             None
         );
+    }
+
+    #[test]
+    fn large_jxl_decodes_pixels_and_computes_fingerprint() {
+        let (w, h) = (832, 1216);
+        let mut rgba = Vec::with_capacity((w * h * 4) as usize);
+        for y in 0..h {
+            for x in 0..w {
+                rgba.push(((x * 255) / w) as u8);
+                rgba.push(((y * 255) / h) as u8);
+                rgba.push((((x + y) * 255) / (w + h)) as u8);
+                rgba.push(255);
+            }
+        }
+        let encoded = crate::jxl::encode_rgba8_visually_lossless(&rgba, w, h).unwrap();
+        let meta = std::collections::HashMap::from([("prompt".to_string(), "1girl".to_string())]);
+        let embedded = crate::metadata::embed_jxl_metadata(&encoded, &meta).unwrap();
+        let decoded = decode_pixels(&embedded).expect("decode large JXL pixels");
+        assert_eq!(decoded.width(), w);
+        assert_eq!(decoded.height(), h);
+        let _fp = fingerprint::fingerprint(&decoded);
     }
 }
 

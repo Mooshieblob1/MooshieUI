@@ -2205,7 +2205,13 @@ fn check_pytorch_disk_space(
     cache_root: Option<&Path>,
     gpu: &str,
 ) -> Result<(), String> {
-    let disks = sysinfo::Disks::new_with_refreshed_list();
+    let disks = match sysinfo::Disks::new_with_refreshed_list() {
+        Ok(disks) => disks,
+        Err(e) => {
+            log::warn!("Skipping PyTorch disk space check: {e}");
+            return Ok(());
+        }
+    };
     let mounts: Vec<(PathBuf, u64)> = disks
         .iter()
         .map(|d| (d.mount_point().to_path_buf(), d.available_space()))
@@ -2814,11 +2820,12 @@ async fn detect_vram_mb() -> u64 {
     // diagnostics while leaving ComfyUI in its shared-memory default mode.
     #[cfg(target_os = "macos")]
     {
-        let system = sysinfo::System::new_all();
-        log::info!(
-            "Apple unified memory: {} MiB (shared with macOS)",
-            system.total_memory() / (1024 * 1024)
-        );
+        if let Ok(system) = sysinfo::System::new_all() {
+            log::info!(
+                "Apple unified memory: {} MiB (shared with macOS)",
+                system.total_memory() / (1024 * 1024)
+            );
+        }
     }
 
     0
