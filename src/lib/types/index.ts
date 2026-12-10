@@ -499,6 +499,10 @@ export interface GenerationParams {
   /** Also save the base image before the upscale chain runs. */
   save_pre_upscale_image?: boolean;
   smart_guidance: boolean;
+  sparse_attention?: SparseAttentionMode;
+  sparse_attention_keep_percent?: number;
+  sparse_attention_tau?: number;
+  sparse_attention_ref_only?: boolean;
   /** FluxGuidance value (Flux Dev / Flux 2 Klein only). Default 3.5. */
   flux_guidance?: number;
   /** "Refine" mode: skip the main img2img sampler and feed the loaded image
@@ -1375,6 +1379,8 @@ export interface OpenRouterKeyStatus {
 
 /** Cloud voice, video, and partner-node providers that run on the user's own key. */
 export type CloudProviderId = "elevenlabs" | "fal" | "segmind" | "comfy";
+
+export type SparseAttentionMode = "" | "spark-attn" | "sol-attn" | "vsa";
 
 export type ComfyH3Model =
   | "minimax_h3"

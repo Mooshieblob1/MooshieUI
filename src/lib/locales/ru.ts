@@ -6633,5 +6633,18 @@ const ru: Record<string, string> = {
   "generation.video.wan_role_high_noise": "Модель эксперта высокого шума",
   "generation.video.wan_role_low_noise": "Модель эксперта низкого шума",
   "generation.video.wan_download_lightx2v": "Скачать 4-шаговые LoRA LightX2V ({size})",
+  "generation.sampler.sparse_attention": "Разреженное внимание",
+  "generation.sampler.sparse_attention_tip": "Пропускает малозначимые блоки внимания через узел BlockSparseAttention в ComfyUI. Spark и Sol работают без обучения на NVIDIA и AMD.",
+  "generation.sampler.sparse_attention_off": "Выкл",
+  "generation.sampler.sparse_attention_spark": "Spark Attention",
+  "generation.sampler.sparse_attention_sol": "Sol Attention",
+  "generation.sampler.sparse_attention_vsa": "VSA / VSA2 (обученные модели)",
+  "generation.sampler.sparse_attention_keep_percent": "Доля активных блоков",
+  "generation.sampler.sparse_attention_keep_percent_tip": "Процент сохраняемых блоков внимания. Выше - больше деталей, ниже ускорение (по умолчанию 20% для Spark, 10% для VSA).",
+  "generation.sampler.sparse_attention_tau": "Порог Sol (tau)",
+  "generation.sampler.sparse_attention_tau_tip": "Порог отбора для Sol Attention. Меньшие значения сохраняют больше блоков; 1.3 оптимально.",
+  "generation.sampler.sparse_attention_unavailable": "Обновите ComfyUI (v0.48+) для работы BlockSparseAttention.",
+  "generation.video.sparse_attention_ref_only": "Разрежение только по референсам",
+  "generation.video.sparse_attention_ref_only_tip": "Только MiniMax-H3: текст, аудио и референсные кадры остаются плотными, разрежаются только генерируемые кадры (text_and_audio).",
 };
 export default ru;

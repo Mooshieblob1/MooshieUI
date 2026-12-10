@@ -6634,5 +6634,18 @@ const pt: Record<string, string> = {
   "generation.video.wan_role_high_noise": "Modelo especialista ruido alto",
   "generation.video.wan_role_low_noise": "Modelo especialista ruido baixo",
   "generation.video.wan_download_lightx2v": "Baixar LoRAs LightX2V 4 passos ({size})",
+  "generation.sampler.sparse_attention": "Atencao esparsa",
+  "generation.sampler.sparse_attention_tip": "Ignora blocos de atencao menos relevantes com BlockSparseAttention no ComfyUI. Spark e Sol funcionam sem treino em GPUs NVIDIA e AMD.",
+  "generation.sampler.sparse_attention_off": "Desativado",
+  "generation.sampler.sparse_attention_spark": "Spark Attention",
+  "generation.sampler.sparse_attention_sol": "Sol Attention",
+  "generation.sampler.sparse_attention_vsa": "VSA / VSA2 (modelos treinados)",
+  "generation.sampler.sparse_attention_keep_percent": "Blocos mantidos",
+  "generation.sampler.sparse_attention_keep_percent_tip": "Porcentagem de blocos ativos. Valores maiores preservam mais detalhes com menos ganho de velocidade (padrao 20% Spark, 10% VSA).",
+  "generation.sampler.sparse_attention_tau": "Limiar Sol (tau)",
+  "generation.sampler.sparse_attention_tau_tip": "Corte de selecao do Sol Attention. Valores menores mantem mais blocos; 1.3 equilibra velocidade e qualidade.",
+  "generation.sampler.sparse_attention_unavailable": "Atualize o ComfyUI (v0.48+) para usar BlockSparseAttention.",
+  "generation.video.sparse_attention_ref_only": "Esparsificacao apenas por referencia",
+  "generation.video.sparse_attention_ref_only_tip": "Somente MiniMax-H3: mantem texto, audio e quadros de referencia densos enquanto esparsa os gerados (text_and_audio).",
 };
 export default pt;

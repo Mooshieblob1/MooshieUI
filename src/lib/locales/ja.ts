@@ -6658,5 +6658,18 @@ const ja: Record<string, string> = {
   "generation.video.wan_role_high_noise": "高ノイズ エキスパートモデル",
   "generation.video.wan_role_low_noise": "低ノイズ エキスパートモデル",
   "generation.video.wan_download_lightx2v": "4ステップ LightX2V LoRA をダウンロード ({size})",
+  "generation.sampler.sparse_attention": "スパースアテンション",
+  "generation.sampler.sparse_attention_tip": "ComfyUI の BlockSparseAttention で重要度の低いブロックを省略して高速化します。Spark と Sol は NVIDIA / AMD GPU で追加学習不要です。",
+  "generation.sampler.sparse_attention_off": "オフ",
+  "generation.sampler.sparse_attention_spark": "Spark Attention",
+  "generation.sampler.sparse_attention_sol": "Sol Attention",
+  "generation.sampler.sparse_attention_vsa": "VSA / VSA2 (学習済みモデル)",
+  "generation.sampler.sparse_attention_keep_percent": "保持ブロック率",
+  "generation.sampler.sparse_attention_keep_percent_tip": "保持するアテンションブロックの割合。高いほど品質を保ちます (既定 Spark 20%、VSA 10%)。",
+  "generation.sampler.sparse_attention_tau": "Sol しきい値 (tau)",
+  "generation.sampler.sparse_attention_tau_tip": "Sol Attention の選択しきい値。低いほど多くのブロックを残します (推奨 1.3)。",
+  "generation.sampler.sparse_attention_unavailable": "BlockSparseAttention を使うには ComfyUI (v0.48+) に更新してください。",
+  "generation.video.sparse_attention_ref_only": "参照維持スパース化",
+  "generation.video.sparse_attention_ref_only_tip": "MiniMax-H3 専用: テキスト・音声・参照フレームは密に保ち、生成フレームのみスパース化します (text_and_audio)。",
 };
 export default ja;

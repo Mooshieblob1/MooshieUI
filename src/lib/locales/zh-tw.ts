@@ -6633,5 +6633,18 @@ const zhTw: Record<string, string> = {
   "generation.video.wan_role_high_noise": "高噪專家模型",
   "generation.video.wan_role_low_noise": "低噪專家模型",
   "generation.video.wan_download_lightx2v": "下載 4 步 LightX2V LoRA ({size})",
+  "generation.sampler.sparse_attention": "稀疏注意力",
+  "generation.sampler.sparse_attention_tip": "透過 ComfyUI 的 BlockSparseAttention 節點跳過低重要度注意力區塊以加速生成。Spark 與 Sol 無需訓練，支援 NVIDIA 與 AMD GPU。",
+  "generation.sampler.sparse_attention_off": "關閉",
+  "generation.sampler.sparse_attention_spark": "Spark Attention",
+  "generation.sampler.sparse_attention_sol": "Sol Attention",
+  "generation.sampler.sparse_attention_vsa": "VSA / VSA2 (訓練模型)",
+  "generation.sampler.sparse_attention_keep_percent": "保留區塊比例",
+  "generation.sampler.sparse_attention_keep_percent_tip": "保持啟用的注意力區塊百分比。數值越高細節保留越多、加速較小（Spark 預設 20%，VSA 預設 10%）。",
+  "generation.sampler.sparse_attention_tau": "Sol 閾值 (tau)",
+  "generation.sampler.sparse_attention_tau_tip": "Sol Attention 的選擇閾值。越低保留越多區塊；1.3 兼顧速度與畫質。",
+  "generation.sampler.sparse_attention_unavailable": "請更新 ComfyUI (v0.48+) 以使用 BlockSparseAttention。",
+  "generation.video.sparse_attention_ref_only": "僅參考稀疏化",
+  "generation.video.sparse_attention_ref_only_tip": "僅限 MiniMax-H3：保留文字、音訊與參考影格的稠密計算，僅對生成影格稀疏化 (text_and_audio)。",
 };
 export default zhTw;
