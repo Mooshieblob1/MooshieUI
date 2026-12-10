@@ -1422,16 +1422,63 @@ where
     if is_ort_library_present_at(root_dir) {
         return Ok(());
     }
+    let sources = ort_download_sources()?;
+    ensure_ort_library_from_sources_with_progress(client, root_dir, &sources, on_progress).await
+}
+
+async fn ensure_ort_library_from_sources_with_progress<F>(
+    client: &reqwest::Client,
+    root_dir: &std::path::Path,
+    sources: &[OrtSource],
+    mut on_progress: F,
+) -> Result<(), AppError>
+where
+    F: FnMut(u64, u64, bool),
+{
+    if is_ort_library_present_at(root_dir) {
+        return Ok(());
+    }
     std::fs::create_dir_all(root_dir)?;
-    let (url, archive_name) = ort_download_info();
-    let archive_path = root_dir.join(archive_name);
-    let part = crate::comfyui::client::partial_download_path(&archive_path);
-    let (downloaded, expected_len) =
-        stream_download_with_progress(client, &url, &archive_path, on_progress).await?;
-    commit_partial_download(&part, &archive_path, downloaded, expected_len)?;
-    extract_ort_library(&archive_path, &ort_library_path_in(root_dir))?;
-    std::fs::remove_file(&archive_path).ok();
-    Ok(())
+    let dest = ort_library_path_in(root_dir);
+    let mut errors: Vec<String> = Vec::new();
+
+    for source in sources {
+        let archive_path = root_dir.join(source.archive_name);
+        let part = crate::comfyui::client::partial_download_path(&archive_path);
+        let attempt: Result<(), AppError> = async {
+            let (downloaded, expected_len) =
+                stream_download_with_progress(client, &source.url, &archive_path, |d, t, done| {
+                    on_progress(d, t, done);
+                })
+                .await?;
+            commit_partial_download(&part, &archive_path, downloaded, expected_len)?;
+            extract_ort_library_by_kind(&archive_path, &source.kind, &dest)?;
+            Ok(())
+        }
+        .await;
+
+        crate::download::cleanup_partial_download(&part);
+        let _ = std::fs::remove_file(&archive_path);
+
+        match attempt {
+            Ok(()) => return Ok(()),
+            Err(e) => {
+                log::warn!(
+                    "[interrogator] ONNX Runtime mirror '{}' ({}) failed: {}",
+                    source.mirror_name,
+                    crate::comfyui::client::redact_url_for_display(&source.url),
+                    e
+                );
+                errors.push(format!("{}: {}", source.mirror_name, e));
+            }
+        }
+    }
+
+    Err(AppError::InterrogatorError(format!(
+        "Failed to download ONNX Runtime v{}: {}",
+        ORT_VERSION,
+        errors.join("; ")
+    )))
 }
 
 /// Download the ONNX Runtime shared library if not already present.
@@ -1555,10 +1602,10 @@ where
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_else(|| "file".to_string());
-    let url_key = crate::comfyui::client::redact_url_for_display(url);
+    let shown_url = crate::comfyui::client::redact_url_for_display(url);
     let res = crate::download::download_resumable(
         &part,
-        &url_key,
+        &shown_url,
         &label,
         crate::download::STALL_TIMEOUT,
         crate::download::RESPONSE_TIMEOUT,
@@ -1579,7 +1626,8 @@ where
         |resp| {
             if !resp.status().is_success() {
                 return Err(AppError::InterrogatorError(format!(
-                    "Download returned status {}",
+                    "Download from {} returned status {}",
+                    shown_url,
                     resp.status()
                 )));
             }
@@ -1591,7 +1639,9 @@ where
     .await
     .map_err(|e| match e {
         AppError::InterrogatorError(_) => e,
-        other => AppError::InterrogatorError(other.to_string()),
+        other => {
+            AppError::InterrogatorError(format!("Download from {} failed: {}", shown_url, other))
+        }
     })?;
 
     on_progress(res.downloaded, res.expected_len.unwrap_or(0), true);
@@ -1661,14 +1711,18 @@ pub(crate) async fn download_simple(
     if let Some(parent) = dest.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    let resp = client
-        .get(url)
-        .send()
-        .await
-        .map_err(|e| AppError::InterrogatorError(format!("Download failed: {}", e)))?;
+    let shown_url = crate::comfyui::client::redact_url_for_display(url);
+    let resp = client.get(url).send().await.map_err(|e| {
+        AppError::InterrogatorError(format!(
+            "Download from {} failed: {}",
+            shown_url,
+            e.without_url()
+        ))
+    })?;
     if !resp.status().is_success() {
         return Err(AppError::InterrogatorError(format!(
-            "Download returned status {}",
+            "Download from {} returned status {}",
+            shown_url,
             resp.status()
         )));
     }
@@ -1685,141 +1739,326 @@ pub(crate) async fn download_simple(
     commit_partial_download(&part, dest, bytes.len() as u64, expected_len)
 }
 
-/// Returns (download_url, archive_filename) for the platform-specific ONNX Runtime.
-fn ort_download_info() -> (String, &'static str) {
-    #[cfg(target_os = "linux")]
-    {
-        (
-            format!(
-                "https://github.com/microsoft/onnxruntime/releases/download/v{}/onnxruntime-linux-x64-{}.tgz",
-                ORT_VERSION, ORT_VERSION
-            ),
-            "ort_runtime.tgz",
-        )
-    }
-    #[cfg(target_os = "macos")]
-    {
-        let arch = if cfg!(target_arch = "aarch64") {
-            "arm64"
-        } else {
-            "x86_64"
-        };
-        (
-            format!(
-                "https://github.com/microsoft/onnxruntime/releases/download/v{}/onnxruntime-osx-{}-{}.tgz",
-                ORT_VERSION, arch, ORT_VERSION
-            ),
-            "ort_runtime.tgz",
-        )
-    }
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum OrtArchiveKind {
     #[cfg(target_os = "windows")]
+    GitHubZip,
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    GitHubTgz,
+    NuGetNupkg {
+        entry_path: &'static str,
+    },
+}
+
+#[derive(Debug, Clone)]
+struct OrtSource {
+    mirror_name: &'static str,
+    url: String,
+    archive_name: &'static str,
+    kind: OrtArchiveKind,
+}
+
+fn ort_nuget_url() -> String {
+    format!(
+        "https://api.nuget.org/v3-flatcontainer/microsoft.ml.onnxruntime/{v}/microsoft.ml.onnxruntime.{v}.nupkg",
+        v = ORT_VERSION
+    )
+}
+
+/// Ordered mirror list (GitHub Releases primary, Microsoft NuGet fallback)
+/// for the active OS and CPU architecture.
+fn ort_download_sources() -> Result<Vec<OrtSource>, AppError> {
+    #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
     {
-        (
-            format!(
-                "https://github.com/microsoft/onnxruntime/releases/download/v{}/onnxruntime-win-x64-{}.zip",
-                ORT_VERSION, ORT_VERSION
-            ),
-            "ort_runtime.zip",
-        )
+        Ok(vec![
+            OrtSource {
+                mirror_name: "GitHub Releases",
+                url: format!(
+                    "https://github.com/microsoft/onnxruntime/releases/download/v{0}/onnxruntime-win-x64-{0}.zip",
+                    ORT_VERSION
+                ),
+                archive_name: "ort_runtime.zip",
+                kind: OrtArchiveKind::GitHubZip,
+            },
+            OrtSource {
+                mirror_name: "NuGet",
+                url: ort_nuget_url(),
+                archive_name: "ort_runtime.nupkg.zip",
+                kind: OrtArchiveKind::NuGetNupkg {
+                    entry_path: "runtimes/win-x64/native/onnxruntime.dll",
+                },
+            },
+        ])
+    }
+    #[cfg(all(target_os = "windows", target_arch = "aarch64"))]
+    {
+        Ok(vec![
+            OrtSource {
+                mirror_name: "GitHub Releases",
+                url: format!(
+                    "https://github.com/microsoft/onnxruntime/releases/download/v{0}/onnxruntime-win-arm64-{0}.zip",
+                    ORT_VERSION
+                ),
+                archive_name: "ort_runtime.zip",
+                kind: OrtArchiveKind::GitHubZip,
+            },
+            OrtSource {
+                mirror_name: "NuGet",
+                url: ort_nuget_url(),
+                archive_name: "ort_runtime.nupkg.zip",
+                kind: OrtArchiveKind::NuGetNupkg {
+                    entry_path: "runtimes/win-arm64/native/onnxruntime.dll",
+                },
+            },
+        ])
+    }
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    {
+        Ok(vec![
+            OrtSource {
+                mirror_name: "GitHub Releases",
+                url: format!(
+                    "https://github.com/microsoft/onnxruntime/releases/download/v{0}/onnxruntime-linux-x64-{0}.tgz",
+                    ORT_VERSION
+                ),
+                archive_name: "ort_runtime.tgz",
+                kind: OrtArchiveKind::GitHubTgz,
+            },
+            OrtSource {
+                mirror_name: "NuGet",
+                url: ort_nuget_url(),
+                archive_name: "ort_runtime.nupkg.zip",
+                kind: OrtArchiveKind::NuGetNupkg {
+                    entry_path: "runtimes/linux-x64/native/libonnxruntime.so",
+                },
+            },
+        ])
+    }
+    #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+    {
+        Ok(vec![
+            OrtSource {
+                mirror_name: "GitHub Releases",
+                url: format!(
+                    "https://github.com/microsoft/onnxruntime/releases/download/v{0}/onnxruntime-linux-aarch64-{0}.tgz",
+                    ORT_VERSION
+                ),
+                archive_name: "ort_runtime.tgz",
+                kind: OrtArchiveKind::GitHubTgz,
+            },
+            OrtSource {
+                mirror_name: "NuGet",
+                url: ort_nuget_url(),
+                archive_name: "ort_runtime.nupkg.zip",
+                kind: OrtArchiveKind::NuGetNupkg {
+                    entry_path: "runtimes/linux-arm64/native/libonnxruntime.so",
+                },
+            },
+        ])
+    }
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    {
+        Ok(vec![
+            OrtSource {
+                mirror_name: "GitHub Releases",
+                url: format!(
+                    "https://github.com/microsoft/onnxruntime/releases/download/v{0}/onnxruntime-osx-arm64-{0}.tgz",
+                    ORT_VERSION
+                ),
+                archive_name: "ort_runtime.tgz",
+                kind: OrtArchiveKind::GitHubTgz,
+            },
+            OrtSource {
+                mirror_name: "NuGet",
+                url: ort_nuget_url(),
+                archive_name: "ort_runtime.nupkg.zip",
+                kind: OrtArchiveKind::NuGetNupkg {
+                    entry_path: "runtimes/osx-arm64/native/libonnxruntime.dylib",
+                },
+            },
+        ])
+    }
+    #[cfg(not(any(
+        all(
+            target_os = "windows",
+            any(target_arch = "x86_64", target_arch = "aarch64")
+        ),
+        all(
+            target_os = "linux",
+            any(target_arch = "x86_64", target_arch = "aarch64")
+        ),
+        all(target_os = "macos", target_arch = "aarch64"),
+    )))]
+    {
+        Err(AppError::InterrogatorError(format!(
+            "ONNX Runtime {} does not publish pre-built binaries for {}/{} (Intel macOS x86_64 is unsupported; Apple Silicon is required for ONNX models).",
+            ORT_VERSION,
+            std::env::consts::OS,
+            std::env::consts::ARCH
+        )))
     }
 }
 
-/// Extract the ONNX Runtime shared library from a downloaded archive.
-fn extract_ort_library(
+/// Extract a single exact RID-scoped shared library entry from a `.nupkg` ZIP archive.
+fn extract_ort_library_from_nupkg(
+    archive_path: &std::path::Path,
+    entry_path: &str,
+    dest: &std::path::Path,
+) -> Result<(), AppError> {
+    let file = std::fs::File::open(archive_path)?;
+    let mut archive = zip::ZipArchive::new(file)
+        .map_err(|e| AppError::InterrogatorError(format!("Failed to read nupkg zip: {}", e)))?;
+
+    let tmp_dest = crate::comfyui::client::partial_download_path(dest);
+    for i in 0..archive.len() {
+        let mut entry = archive
+            .by_index(i)
+            .map_err(|e| AppError::InterrogatorError(format!("Failed to read zip entry: {}", e)))?;
+        if entry
+            .name()
+            .is_ok_and(|name| name.eq_ignore_ascii_case(entry_path))
+        {
+            let write_result: Result<(), AppError> = (|| {
+                use std::io::Write;
+                let mut outfile = std::fs::File::create(&tmp_dest)?;
+                std::io::copy(&mut entry, &mut outfile)?;
+                outfile.flush()?;
+                drop(outfile);
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    let _ =
+                        std::fs::set_permissions(&tmp_dest, std::fs::Permissions::from_mode(0o755));
+                }
+                std::fs::rename(&tmp_dest, dest)?;
+                Ok(())
+            })();
+            if write_result.is_err() {
+                let _ = std::fs::remove_file(&tmp_dest);
+            }
+            return write_result;
+        }
+    }
+    Err(AppError::InterrogatorError(format!(
+        "ONNX Runtime library '{}' not found in NuGet package",
+        entry_path
+    )))
+}
+
+#[cfg(target_os = "linux")]
+fn extract_ort_library_tgz(
     archive_path: &std::path::Path,
     dest: &std::path::Path,
 ) -> Result<(), AppError> {
-    #[cfg(target_os = "linux")]
+    let file = std::fs::File::open(archive_path)?;
+    let decoder = flate2::read::GzDecoder::new(file);
+    let mut archive = tar::Archive::new(decoder);
+
+    for entry in archive
+        .entries()
+        .map_err(|e| AppError::InterrogatorError(format!("Failed to read tar: {}", e)))?
     {
-        let file = std::fs::File::open(archive_path)?;
-        let decoder = flate2::read::GzDecoder::new(file);
-        let mut archive = tar::Archive::new(decoder);
+        let mut entry = entry
+            .map_err(|e| AppError::InterrogatorError(format!("Failed to read tar entry: {}", e)))?;
+        let path = entry
+            .path()
+            .map_err(|e| AppError::InterrogatorError(format!("Invalid path: {}", e)))?;
 
-        for entry in archive
-            .entries()
-            .map_err(|e| AppError::InterrogatorError(format!("Failed to read tar: {}", e)))?
-        {
-            let mut entry = entry.map_err(|e| {
-                AppError::InterrogatorError(format!("Failed to read tar entry: {}", e))
-            })?;
-            let path = entry
-                .path()
-                .map_err(|e| AppError::InterrogatorError(format!("Invalid path: {}", e)))?;
-
-            // Look for the versioned .so file (e.g., libonnxruntime.so.1.24.2)
-            if let Some(name) = path.file_name() {
-                let name = name.to_string_lossy();
-                if name.starts_with("libonnxruntime.so.1.") {
-                    entry.unpack(dest).map_err(|e| {
-                        AppError::InterrogatorError(format!("Failed to extract library: {}", e))
-                    })?;
-                    return Ok(());
-                }
-            }
-        }
-        Err(AppError::InterrogatorError(
-            "ONNX Runtime library not found in archive".into(),
-        ))
-    }
-
-    #[cfg(target_os = "macos")]
-    {
-        let file = std::fs::File::open(archive_path)?;
-        let decoder = flate2::read::GzDecoder::new(file);
-        let mut archive = tar::Archive::new(decoder);
-
-        for entry in archive
-            .entries()
-            .map_err(|e| AppError::InterrogatorError(format!("Failed to read tar: {}", e)))?
-        {
-            let mut entry = entry.map_err(|e| {
-                AppError::InterrogatorError(format!("Failed to read tar entry: {}", e))
-            })?;
-            let path = entry
-                .path()
-                .map_err(|e| AppError::InterrogatorError(format!("Invalid path: {}", e)))?;
-
-            // Look for the versioned .dylib file (e.g. libonnxruntime.1.24.2.dylib)
-            if let Some(name) = path.file_name() {
-                let name = name.to_string_lossy();
-                if name.starts_with("libonnxruntime.")
-                    && name.ends_with(".dylib")
-                    && name != "libonnxruntime.dylib"
-                {
-                    entry.unpack(dest).map_err(|e| {
-                        AppError::InterrogatorError(format!("Failed to extract library: {}", e))
-                    })?;
-                    return Ok(());
-                }
-            }
-        }
-        Err(AppError::InterrogatorError(
-            "ONNX Runtime library not found in archive".into(),
-        ))
-    }
-
-    #[cfg(target_os = "windows")]
-    {
-        let file = std::fs::File::open(archive_path)?;
-        let mut archive = zip::ZipArchive::new(file)
-            .map_err(|e| AppError::InterrogatorError(format!("Failed to read zip: {}", e)))?;
-
-        for i in 0..archive.len() {
-            let mut entry = archive.by_index(i).map_err(|e| {
-                AppError::InterrogatorError(format!("Failed to read zip entry: {}", e))
-            })?;
-            if entry
-                .name()
-                .is_ok_and(|name| name.ends_with("onnxruntime.dll"))
-            {
-                let mut outfile = std::fs::File::create(dest)?;
-                std::io::copy(&mut entry, &mut outfile)?;
+        // Look for the versioned .so file (e.g., libonnxruntime.so.1.24.2)
+        if let Some(name) = path.file_name() {
+            let name = name.to_string_lossy();
+            if name.starts_with("libonnxruntime.so.1.") {
+                entry.unpack(dest).map_err(|e| {
+                    AppError::InterrogatorError(format!("Failed to extract library: {}", e))
+                })?;
                 return Ok(());
             }
         }
-        Err(AppError::InterrogatorError(
-            "ONNX Runtime DLL not found in archive".into(),
-        ))
+    }
+    Err(AppError::InterrogatorError(
+        "ONNX Runtime library not found in archive".into(),
+    ))
+}
+
+#[cfg(target_os = "macos")]
+fn extract_ort_library_tgz(
+    archive_path: &std::path::Path,
+    dest: &std::path::Path,
+) -> Result<(), AppError> {
+    let file = std::fs::File::open(archive_path)?;
+    let decoder = flate2::read::GzDecoder::new(file);
+    let mut archive = tar::Archive::new(decoder);
+
+    for entry in archive
+        .entries()
+        .map_err(|e| AppError::InterrogatorError(format!("Failed to read tar: {}", e)))?
+    {
+        let mut entry = entry
+            .map_err(|e| AppError::InterrogatorError(format!("Failed to read tar entry: {}", e)))?;
+        let path = entry
+            .path()
+            .map_err(|e| AppError::InterrogatorError(format!("Invalid path: {}", e)))?;
+
+        // Look for the versioned .dylib file (e.g. libonnxruntime.1.24.2.dylib)
+        if let Some(name) = path.file_name() {
+            let name = name.to_string_lossy();
+            if name.starts_with("libonnxruntime.")
+                && name.ends_with(".dylib")
+                && name != "libonnxruntime.dylib"
+            {
+                entry.unpack(dest).map_err(|e| {
+                    AppError::InterrogatorError(format!("Failed to extract library: {}", e))
+                })?;
+                return Ok(());
+            }
+        }
+    }
+    Err(AppError::InterrogatorError(
+        "ONNX Runtime library not found in archive".into(),
+    ))
+}
+
+#[cfg(target_os = "windows")]
+fn extract_ort_library_zip(
+    archive_path: &std::path::Path,
+    dest: &std::path::Path,
+) -> Result<(), AppError> {
+    let file = std::fs::File::open(archive_path)?;
+    let mut archive = zip::ZipArchive::new(file)
+        .map_err(|e| AppError::InterrogatorError(format!("Failed to read zip: {}", e)))?;
+
+    for i in 0..archive.len() {
+        let mut entry = archive
+            .by_index(i)
+            .map_err(|e| AppError::InterrogatorError(format!("Failed to read zip entry: {}", e)))?;
+        if entry
+            .name()
+            .is_ok_and(|name| name.ends_with("onnxruntime.dll"))
+        {
+            let mut outfile = std::fs::File::create(dest)?;
+            std::io::copy(&mut entry, &mut outfile)?;
+            return Ok(());
+        }
+    }
+    Err(AppError::InterrogatorError(
+        "ONNX Runtime DLL not found in archive".into(),
+    ))
+}
+
+/// Extract the ONNX Runtime shared library from a downloaded archive.
+fn extract_ort_library_by_kind(
+    archive_path: &std::path::Path,
+    kind: &OrtArchiveKind,
+    dest: &std::path::Path,
+) -> Result<(), AppError> {
+    match kind {
+        #[cfg(target_os = "windows")]
+        OrtArchiveKind::GitHubZip => extract_ort_library_zip(archive_path, dest),
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        OrtArchiveKind::GitHubTgz => extract_ort_library_tgz(archive_path, dest),
+        OrtArchiveKind::NuGetNupkg { entry_path } => {
+            extract_ort_library_from_nupkg(archive_path, entry_path, dest)
+        }
     }
 }
 
@@ -2092,6 +2331,128 @@ mod tests {
         let tags = tags_path_in(&dir);
         commit_partial_download(&part, &tags, 3, None).unwrap();
         assert!(is_model_downloaded_at(&dir));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    fn build_synthetic_nupkg(target_entry: &str, payload: &[u8]) -> Vec<u8> {
+        use std::io::Write;
+        let mut buf = std::io::Cursor::new(Vec::new());
+        {
+            let mut zw = zip::ZipWriter::new(&mut buf);
+            let opts = zip::write::SimpleFileOptions::default();
+            for (name, bytes) in [
+                (
+                    "runtimes/win-x64/native/onnxruntime_providers_shared.dll",
+                    b"wrong-shared" as &[u8],
+                ),
+                (
+                    "runtimes/other-arch/native/libonnxruntime.so",
+                    b"wrong-arch",
+                ),
+                (target_entry, payload),
+            ] {
+                if name == target_entry {
+                    continue;
+                }
+                zw.start_file(name, opts).unwrap();
+                zw.write_all(bytes).unwrap();
+            }
+            zw.start_file(target_entry, opts).unwrap();
+            zw.write_all(payload).unwrap();
+            zw.finish().unwrap();
+        }
+        buf.into_inner()
+    }
+
+    #[test]
+    fn ort_download_sources_has_github_primary_and_nuget_fallback() {
+        let sources = ort_download_sources().expect("supported test target");
+        assert_eq!(sources.len(), 2);
+        assert_eq!(sources[0].mirror_name, "GitHub Releases");
+        assert!(sources[0]
+            .url
+            .starts_with("https://github.com/microsoft/onnxruntime/"));
+        assert_eq!(sources[1].mirror_name, "NuGet");
+        assert!(sources[1]
+            .url
+            .starts_with("https://api.nuget.org/v3-flatcontainer/microsoft.ml.onnxruntime/"));
+        assert!(matches!(sources[1].kind, OrtArchiveKind::NuGetNupkg { .. }));
+    }
+
+    #[test]
+    fn extract_ort_library_from_nupkg_selects_only_target_rid_binary() {
+        let dir = scratch_dir("nupkg-extract");
+        let nupkg = dir.join("ort.nupkg");
+        let dest = ort_library_path_in(&dir);
+        let entry = "runtimes/win-x64/native/onnxruntime.dll";
+        std::fs::write(&nupkg, build_synthetic_nupkg(entry, b"REAL-ORT-DLL")).unwrap();
+
+        extract_ort_library_from_nupkg(&nupkg, entry, &dest).unwrap();
+        assert_eq!(std::fs::read(&dest).unwrap(), b"REAL-ORT-DLL");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[tokio::test]
+    async fn ort_download_falls_back_to_second_source_on_404() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let dir = scratch_dir("ort-fallback");
+        let entry_path = "runtimes/test/native/libort.bin";
+        let zip_bytes = build_synthetic_nupkg(entry_path, b"FALLBACK-ORT-BYTES");
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            // Mirror 1: return 404 Not Found
+            let (mut s1, _) = listener.accept().await.unwrap();
+            let mut req1 = [0u8; 512];
+            let _ = s1.read(&mut req1).await;
+            s1.write_all(
+                b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            )
+            .await
+            .unwrap();
+
+            // Mirror 2: return 200 OK with synthetic nupkg zip
+            let (mut s2, _) = listener.accept().await.unwrap();
+            let mut req2 = [0u8; 512];
+            let _ = s2.read(&mut req2).await;
+            let hdr = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                zip_bytes.len()
+            );
+            s2.write_all(hdr.as_bytes()).await.unwrap();
+            s2.write_all(&zip_bytes).await.unwrap();
+        });
+
+        let sources = vec![
+            OrtSource {
+                mirror_name: "Primary",
+                url: format!("http://{addr}/missing.zip"),
+                archive_name: "primary.zip",
+                kind: OrtArchiveKind::NuGetNupkg { entry_path },
+            },
+            OrtSource {
+                mirror_name: "Fallback",
+                url: format!("http://{addr}/fallback.nupkg"),
+                archive_name: "fallback.nupkg.zip",
+                kind: OrtArchiveKind::NuGetNupkg { entry_path },
+            },
+        ];
+
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        ensure_ort_library_from_sources_with_progress(&client, &dir, &sources, |_, _, _| {})
+            .await
+            .unwrap();
+        server.await.unwrap();
+
+        assert_eq!(
+            std::fs::read(ort_library_path_in(&dir)).unwrap(),
+            b"FALLBACK-ORT-BYTES"
+        );
+        assert!(!dir.join("primary.zip").exists());
+        assert!(!dir.join("fallback.nupkg.zip").exists());
         std::fs::remove_dir_all(&dir).ok();
     }
 }
