@@ -58,6 +58,13 @@ pub const REQUIRED_NODES: &[&str] = &[
     "SaveGLB",
 ];
 
+/// Optional ComfyUI v0.48+ nodes used when Pixal3D surface refinement is enabled.
+pub const DIRECT3D_REQUIRED_NODES: &[&str] = &[
+    "Direct3DV3Conditioning",
+    "Direct3DV3UpsampleStage",
+    "Direct3DV3Decode",
+];
+
 /// ComfyUI output subfolder and filename prefix of the saved mesh. Only
 /// outputs that match both are read back.
 pub const OUTPUT_SUBFOLDER: &str = "3d";
@@ -91,6 +98,32 @@ impl MeshDetail {
     }
 }
 
+/// Optional Direct3D-V3 geometric surface refinement cascade run on top of
+/// Pixal3D's coarse shape mesh before remeshing.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Direct3DRefineStage {
+    #[default]
+    #[serde(rename = "off")]
+    Off,
+    #[serde(rename = "512")]
+    Res512,
+    #[serde(rename = "1024")]
+    Res1024,
+    #[serde(rename = "1536")]
+    Res1536,
+}
+
+impl Direct3DRefineStage {
+    /// Target `RemeshMesh` grid resolution: 1024 preserves the finer surface
+    /// carved by the 1024 / 1536 Direct3D-V3 stages; Off and 512 keep 768.
+    pub fn remesh_resolution(self) -> u32 {
+        match self {
+            Self::Res1024 | Self::Res1536 => 1024,
+            Self::Off | Self::Res512 => 768,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MeshParams {
     /// Pixal3D model in `diffusion_models`, e.g. `pixal3d_int8_convrot.safetensors`.
@@ -99,12 +132,23 @@ pub struct MeshParams {
     pub remove_background: bool,
     #[serde(default)]
     pub detail: MeshDetail,
+    #[serde(default)]
+    pub direct3d_refine: Direct3DRefineStage,
     #[serde(with = "crate::comfyui::types::seed_string")]
     pub seed: i64,
 }
 
 fn default_true() -> bool {
     true
+}
+
+/// Optional Direct3D-V3 models resolved for geometric refinement.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Direct3DModels {
+    pub clip_vision: String,
+    pub unet_512: String,
+    pub unet_1024: Option<String>,
+    pub unet_1536: Option<String>,
 }
 
 /// The model files one run needs, resolved from the worker's model lists.
@@ -117,6 +161,8 @@ pub struct MeshModels {
     pub moge: String,
     /// Only needed when background removal is on.
     pub bg_removal: Option<String>,
+    /// Optional Direct3D-V3 cascade when `params.direct3d_refine` is enabled.
+    pub direct3d: Option<Direct3DModels>,
     /// `RemeshMesh` offers the "solid" sign mode (ComfyUI v0.43+).
     pub solid_remesh: bool,
 }
@@ -137,9 +183,9 @@ fn base(name: &str) -> String {
 /// `RemeshMesh` inputs. The current template uses "solid" (one watertight
 /// shell: double walls removed, small holes closed, fill 20); before ComfyUI
 /// v0.43 the template used "udf" with every clean-up option off.
-fn remesh_inputs(solid: bool) -> Value {
+fn remesh_inputs(solid: bool, mesh: Value, resolution: u32) -> Value {
     let mut inputs = json!({
-        "mesh": ["25", 0], "resolution": 768, "band": 1.0, "project_back": 0.0,
+        "mesh": mesh, "resolution": resolution, "band": 1.0, "project_back": 0.0,
         "fix_poles": false, "smooth_iters": 20, "drop_small_components": 0.01,
         "precluster_max_verts": 20_000_000,
     });
@@ -169,6 +215,43 @@ pub fn is_pixal3d_unet(name: &str) -> bool {
 pub fn is_dinov3_naf(name: &str) -> bool {
     let b = base(name);
     (b.contains("dino_v3") || b.contains("dinov3")) && b.contains("naf")
+}
+
+/// DINOv3 ViT-H/16+ (no NAF upsampler), which Direct3D-V3 uses.
+pub fn is_dinov3_vith(name: &str) -> bool {
+    let b = base(name);
+    (b.contains("dino_v3") || b.contains("dinov3"))
+        && (b.contains("vit_h") || b.contains("vith"))
+        && !b.contains("naf")
+}
+
+fn contains_resolution_token(haystack: &str, token: &str) -> bool {
+    let bytes = haystack.as_bytes();
+    haystack.match_indices(token).any(|(start, _)| {
+        let before_ok = start == 0 || !bytes[start - 1].is_ascii_digit();
+        let end = start + token.len();
+        let after_ok = end == bytes.len() || !bytes[end].is_ascii_digit();
+        before_ok && after_ok
+    })
+}
+
+fn is_direct3d_v3_unet(name: &str, res: u32) -> bool {
+    let b = base(name);
+    (b.contains("direct3d_v3") || b.contains("direct3d-v3") || b.contains("direct3dv3"))
+        && b.ends_with(".safetensors")
+        && contains_resolution_token(&b, &res.to_string())
+}
+
+pub fn is_direct3d_512(name: &str) -> bool {
+    is_direct3d_v3_unet(name, 512)
+}
+
+pub fn is_direct3d_1024(name: &str) -> bool {
+    is_direct3d_v3_unet(name, 1024)
+}
+
+pub fn is_direct3d_1536(name: &str) -> bool {
+    is_direct3d_v3_unet(name, 1536)
 }
 
 pub fn is_trellis2_shape_vae(name: &str) -> bool {
@@ -367,12 +450,164 @@ pub fn build(params: &MeshParams, models: &MeshModels, image: &str, seed: i64) -
         "VaeDecodeTextureTrellis",
         json!({ "samples": ["27", 0], "vae": ["28", 0], "shape_subdivides": ["25", 1]}),
     );
+    // Optional Direct3D-V3 geometric surface refinement cascade on the coarse shape mesh.
+    let refine_active =
+        params.direct3d_refine != Direct3DRefineStage::Off && models.direct3d.is_some();
+    if let Some(d3d) = models
+        .direct3d
+        .as_ref()
+        .filter(|_| params.direct3d_refine != Direct3DRefineStage::Off)
+    {
+        let front_mask = if models.bg_removal.is_some() {
+            json!(["3", 0])
+        } else {
+            json!(["4", 0])
+        };
+        node(
+            &mut g,
+            "40",
+            "CLIPVisionLoader",
+            json!({"clip_name": d3d.clip_vision}),
+        );
+        node(
+            &mut g,
+            "41",
+            "Direct3DV3Conditioning",
+            json!({
+                "clip_vision": ["40", 0],
+                "resolution": "512",
+                "mesh": ["25", 0],
+                "front_image": ["1", 0],
+                "front_mask": front_mask,
+            }),
+        );
+        node(
+            &mut g,
+            "42",
+            "UNETLoader",
+            json!({"unet_name": d3d.unet_512, "weight_dtype": "default"}),
+        );
+        node(
+            &mut g,
+            "43",
+            "CFGOverride",
+            json!({"model": ["42", 0], "cfg": 4.0, "start_percent": 0.1, "end_percent": 0.9}),
+        );
+        node(
+            &mut g,
+            "44",
+            "KSampler",
+            json!({
+                "model": ["43", 0], "seed": pass_seed(seed, 100), "steps": 15, "cfg": 1.0,
+                "sampler_name": "lcm", "scheduler": "simple",
+                "positive": ["41", 0], "negative": ["41", 1], "latent_image": ["41", 2],
+                "denoise": 1.0,
+            }),
+        );
+        let mut latest_samples = "44";
+        let mut latest_pos = "41";
+
+        if matches!(
+            params.direct3d_refine,
+            Direct3DRefineStage::Res1024 | Direct3DRefineStage::Res1536
+        ) {
+            if let Some(unet_1024) = &d3d.unet_1024 {
+                node(
+                    &mut g,
+                    "45",
+                    "Direct3DV3UpsampleStage",
+                    json!({
+                        "positive": [latest_pos, 0],
+                        "samples": [latest_samples, 0],
+                        "resolution": "1024",
+                    }),
+                );
+                node(
+                    &mut g,
+                    "46",
+                    "UNETLoader",
+                    json!({"unet_name": unet_1024, "weight_dtype": "default"}),
+                );
+                node(
+                    &mut g,
+                    "47",
+                    "CFGOverride",
+                    json!({"model": ["46", 0], "cfg": 4.0, "start_percent": 0.1, "end_percent": 0.9}),
+                );
+                node(
+                    &mut g,
+                    "48",
+                    "KSampler",
+                    json!({
+                        "model": ["47", 0], "seed": pass_seed(seed, 101), "steps": 15, "cfg": 1.0,
+                        "sampler_name": "lcm", "scheduler": "simple",
+                        "positive": ["45", 0], "negative": ["45", 1], "latent_image": ["45", 2],
+                        "denoise": 1.0,
+                    }),
+                );
+                latest_samples = "48";
+                latest_pos = "45";
+            }
+        }
+
+        if params.direct3d_refine == Direct3DRefineStage::Res1536 {
+            if let Some(unet_1536) = &d3d.unet_1536 {
+                node(
+                    &mut g,
+                    "49",
+                    "Direct3DV3UpsampleStage",
+                    json!({
+                        "positive": [latest_pos, 0],
+                        "samples": [latest_samples, 0],
+                        "resolution": "1536",
+                    }),
+                );
+                node(
+                    &mut g,
+                    "50",
+                    "UNETLoader",
+                    json!({"unet_name": unet_1536, "weight_dtype": "default"}),
+                );
+                node(
+                    &mut g,
+                    "51",
+                    "CFGOverride",
+                    json!({"model": ["50", 0], "cfg": 4.0, "start_percent": 0.1, "end_percent": 0.9}),
+                );
+                node(
+                    &mut g,
+                    "52",
+                    "KSampler",
+                    json!({
+                        "model": ["51", 0], "seed": pass_seed(seed, 102), "steps": 15, "cfg": 1.0,
+                        "sampler_name": "lcm", "scheduler": "simple",
+                        "positive": ["49", 0], "negative": ["49", 1], "latent_image": ["49", 2],
+                        "denoise": 1.0,
+                    }),
+                );
+                latest_samples = "52";
+            }
+        }
+
+        node(
+            &mut g,
+            "53",
+            "Direct3DV3Decode",
+            json!({"samples": [latest_samples, 0]}),
+        );
+    }
+
     // Mesh clean-up and texture baking.
+    let (remesh_source, remesh_res) = if refine_active {
+        (json!(["53", 0]), params.direct3d_refine.remesh_resolution())
+    } else {
+        (json!(["25", 0]), 768)
+    };
     node(
         &mut g,
         "30",
         "RemeshMesh",
-        remesh_inputs(models.solid_remesh),
+        remesh_inputs(models.solid_remesh, remesh_source, remesh_res),
     );
     node(
         &mut g,
@@ -454,6 +689,7 @@ mod tests {
             model: "pixal3d_int8_convrot.safetensors".into(),
             remove_background: true,
             detail: MeshDetail::High,
+            direct3d_refine: Direct3DRefineStage::Off,
             seed: 42,
         }
     }
@@ -466,7 +702,17 @@ mod tests {
             texture_vae: "trellis_2_texture_vae_bf16.safetensors".into(),
             moge: "moge_2_vitl_normal_fp16.safetensors".into(),
             bg_removal: Some("birefnet.safetensors".into()),
+            direct3d: None,
             solid_remesh: true,
+        }
+    }
+
+    fn d3d_models() -> Direct3DModels {
+        Direct3DModels {
+            clip_vision: "dino_v3_vit_h_bf16.safetensors".into(),
+            unet_512: "direct3d_v3_512_int8_convrot.safetensors".into(),
+            unet_1024: Some("direct3d_v3_1024_int8_convrot.safetensors".into()),
+            unet_1536: Some("direct3d_v3_1536_int8_convrot.safetensors".into()),
         }
     }
 
@@ -643,5 +889,57 @@ mod tests {
             ..p
         })
         .is_err());
+        assert_eq!(p.direct3d_refine, Direct3DRefineStage::Off);
+    }
+
+    #[test]
+    fn direct3d_cascade_wires_stages_and_remesh_resolution() {
+        for (stage, has_1024, has_1536, expect_decode_src, expect_remesh_res) in [
+            (Direct3DRefineStage::Res512, false, false, "44", 768),
+            (Direct3DRefineStage::Res1024, true, false, "48", 1024),
+            (Direct3DRefineStage::Res1536, true, true, "52", 1024),
+        ] {
+            let mut p = params();
+            p.direct3d_refine = stage;
+            let mut m = models();
+            m.direct3d = Some(d3d_models());
+            let g = build(&p, &m, "in.png", 10);
+            for node in g.as_object().unwrap().values() {
+                let class = node["class_type"].as_str().unwrap();
+                assert!(
+                    REQUIRED_NODES.contains(&class) || DIRECT3D_REQUIRED_NODES.contains(&class),
+                    "{class} missing from required lists"
+                );
+            }
+            assert_links_resolve(&g);
+            assert_eq!(g["41"]["inputs"]["front_mask"], json!(["3", 0]));
+            assert_eq!(g.get("45").is_some(), has_1024);
+            assert_eq!(g.get("49").is_some(), has_1536);
+            assert_eq!(g["53"]["inputs"]["samples"], json!([expect_decode_src, 0]));
+            assert_eq!(g["30"]["inputs"]["mesh"], json!(["53", 0]));
+            assert_eq!(g["30"]["inputs"]["resolution"], expect_remesh_res);
+            assert_eq!(g["34"]["inputs"]["reference_mesh"], json!(["25", 0]));
+            assert_eq!(g["29"]["inputs"]["shape_subdivides"], json!(["25", 1]));
+        }
+
+        // Without background removal, Direct3D-V3 conditioning takes InvertMask ["4", 0].
+        let mut p = params();
+        p.remove_background = false;
+        p.direct3d_refine = Direct3DRefineStage::Res512;
+        let mut m = models();
+        m.bg_removal = None;
+        m.direct3d = Some(d3d_models());
+        let g = build(&p, &m, "in.png", 10);
+        assert_eq!(g["41"]["inputs"]["front_mask"], json!(["4", 0]));
+
+        // Classifiers split ViT-H vs ViT-L NAF and 512/1024/1536 UNets.
+        assert!(is_dinov3_vith("dino_v3_vit_h_bf16.safetensors"));
+        assert!(!is_dinov3_vith("dino_v3_L_naf_fp32.safetensors"));
+        assert!(is_direct3d_512("direct3d_v3_512_int8_convrot.safetensors"));
+        assert!(!is_direct3d_512(
+            "direct3d_v3_1024_int8_convrot.safetensors"
+        ));
+        assert!(is_direct3d_1024("direct3d-v3-1024-bf16.safetensors"));
+        assert!(is_direct3d_1536("direct3dv3_1536.safetensors"));
     }
 }

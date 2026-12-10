@@ -10,7 +10,7 @@ import { disposeMesh, glbFaceCount, parseGlb, type MeshData } from "../utils/glb
 import { loadOutputImageForGenerationInput } from "../utils/galleryActions.js";
 import type { OutputImage } from "../types/index.js";
 import type {
-  MeshCapabilities, MeshDetail, MeshParams, Model3DEngine, SplatCapabilities, SplatJob, SplatParams, SplatResult,
+  Direct3DRefineStage, MeshCapabilities, MeshDetail, MeshParams, Model3DEngine, SplatCapabilities, SplatJob, SplatParams, SplatResult,
 } from "../types/model3d.js";
 
 /**
@@ -24,8 +24,21 @@ const COMFY_BIREFNET = "https://huggingface.co/Comfy-Org/BiRefNet/resolve/884af7
 
 const COMFY_PIXAL3D = "https://huggingface.co/Comfy-Org/Pixal3D/resolve/f37641be376725d324c56626007cc477f1249a69";
 const COMFY_MOGE = "https://huggingface.co/Comfy-Org/MoGe/resolve/1484985258ba7ef45c314144fcf0e90924ffbf44";
+const COMFY_DIRECT3D = "https://huggingface.co/Comfy-Org/Direct3D-v3/resolve/8ee89693ed6b3cf6a11f745da03f17706e6c8119";
 
-export type Model3DPart = "model" | "encoder" | "decoder" | "vae" | "background" | "shape_vae" | "texture_vae" | "geometry";
+export type Model3DPart =
+  | "model"
+  | "encoder"
+  | "decoder"
+  | "vae"
+  | "background"
+  | "shape_vae"
+  | "texture_vae"
+  | "geometry"
+  | "direct3d_encoder"
+  | "direct3d_512"
+  | "direct3d_1024"
+  | "direct3d_1536";
 
 export interface Model3DFile {
   part: Model3DPart;
@@ -55,7 +68,16 @@ export const PIXAL_FILES: Model3DFile[] = [
   ...IDOL_FILES.filter((file) => file.part === "background"),
 ];
 
+/** Comfy-Org's Direct3D-V3 surface refinement cascade (DINOv3 ViT-H/16+ and stage UNets). */
+export const DIRECT3D_FILES: Model3DFile[] = [
+  { part: "direct3d_encoder", filename: "dino_v3_vit_h_bf16.safetensors", category: "clip_vision", url: `${COMFY_DIRECT3D}/clip_vision/dino_v3_vit_h_bf16.safetensors`, sizeBytes: 1_681_247_696, sha256: "a29ef35101a16966972a0d50732a6f3a608ff7cfffb2afa9bbe9007cb842cc53" },
+  { part: "direct3d_512", filename: "direct3d_v3_512_int8_convrot.safetensors", category: "diffusion_models", url: `${COMFY_DIRECT3D}/diffusion_models/direct3d_v3_512_int8_convrot.safetensors`, sizeBytes: 1_345_122_006, sha256: "aa727f40221e619ba06b5e31b3ed76e2b26f20667dbb5fc1087a1086cc50190c" },
+  { part: "direct3d_1024", filename: "direct3d_v3_1024_int8_convrot.safetensors", category: "diffusion_models", url: `${COMFY_DIRECT3D}/diffusion_models/direct3d_v3_1024_int8_convrot.safetensors`, sizeBytes: 1_345_122_006, sha256: "752758941e4e81896107ed84ee15239de957f76171f9843095cf61aa3e7c843f" },
+  { part: "direct3d_1536", filename: "direct3d_v3_1536_int8_convrot.safetensors", category: "diffusion_models", url: `${COMFY_DIRECT3D}/diffusion_models/direct3d_v3_1536_int8_convrot.safetensors`, sizeBytes: 1_345_122_006, sha256: "73d1f6f01545bee7bf3cfe6d2306fff0db1da9aba85bd2d3dfe5032c9bcd96da" },
+];
+
 export const ENGINES: Model3DEngine[] = ["pixal3d", "idol"];
+export const DIRECT3D_STAGES: Direct3DRefineStage[] = ["off", "512", "1024", "1536"];
 export const MESH_DETAILS: { value: MeshDetail; faces: number; texture: number }[] = [
   { value: "standard", faces: 300_000, texture: 2048 },
   { value: "high", faces: 700_000, texture: 4096 },
@@ -63,7 +85,7 @@ export const MESH_DETAILS: { value: MeshDetail; faces: number; texture: number }
 
 export const GAUSSIAN_CHOICES = [131_072, 262_144, 524_288, 1_048_576] as const;
 
-export type Model3DStage = "prepare" | "structure" | "shape" | "detail" | "decode" | "texture" | "bake" | "save" | "retrieve";
+export type Model3DStage = "prepare" | "structure" | "shape" | "detail" | "refine" | "decode" | "texture" | "bake" | "save" | "retrieve";
 
 // Node ids from templates/splat.rs.
 const splatStages: Record<string, Model3DStage> = {
@@ -77,19 +99,20 @@ const meshStages: Record<string, Model3DStage> = {
   "16": "structure", "17": "structure", "18": "structure", "19": "structure",
   "20": "shape", "21": "shape", "22": "shape",
   "23": "detail", "24": "detail", "25": "detail",
+  ...Object.fromEntries(Array.from({ length: 14 }, (_, i) => [String(i + 40), "refine" as Model3DStage])),
   "26": "texture", "27": "texture", "28": "texture", "29": "texture",
   ...Object.fromEntries(Array.from({ length: 9 }, (_, i) => [String(i + 30), "bake" as Model3DStage])),
   "39": "save",
 };
 // Both flows move forward through this order (splat: prepare, shape, decode, save).
-const stageOrder: Model3DStage[] = ["prepare", "structure", "shape", "detail", "decode", "texture", "bake", "save", "retrieve"];
+const stageOrder: Model3DStage[] = ["prepare", "structure", "shape", "detail", "refine", "decode", "texture", "bake", "save", "retrieve"];
 // Where each stage starts and ends on the progress bar (percent).
 const splatSpans: Partial<Record<Model3DStage, [number, number]>> = {
   prepare: [0, 8], shape: [8, 90], decode: [90, 96], save: [96, 98], retrieve: [98, 100],
 };
 const meshSpans: Partial<Record<Model3DStage, [number, number]>> = {
-  prepare: [0, 6], structure: [6, 16], shape: [16, 40], detail: [40, 55], texture: [55, 70],
-  bake: [70, 95], save: [95, 97], retrieve: [97, 100],
+  prepare: [0, 6], structure: [6, 15], shape: [15, 36], detail: [36, 48], refine: [48, 66], texture: [66, 78],
+  bake: [78, 95], save: [95, 97], retrieve: [97, 100],
 };
 
 // Idol's own sampler settings (idol-sdk): 50 Euler steps, guidance 3.0 and time shift 3.0. Idol writes
@@ -99,7 +122,7 @@ const defaults = (): SplatParams => ({
   model: "", remove_background: true, steps: 50, cfg: 4, num_gaussians: 262_144, seed: "-1",
 });
 // Pixal3D keeps ComfyUI's template sampling (it matches Tencent ARC's own pipeline), so only these are exposed.
-const meshDefaults = (): MeshParams => ({ model: "", remove_background: true, detail: "high", seed: "-1" });
+const meshDefaults = (): MeshParams => ({ model: "", remove_background: true, detail: "high", direct3d_refine: "off", seed: "-1" });
 /** Saved settings older than this kept ComfyUI's stock 20 steps / guidance 3, so those two are reset. */
 const SETTINGS_VERSION = 2;
 const EXPERIMENTAL_KEY = "mooshieui.experimental.model3d";
@@ -223,6 +246,10 @@ class Model3DStore {
     return this.engine === "pixal3d" ? this.meshCapabilities : this.capabilities;
   }
   get nodesReady() { const caps = this.engineCapabilities; return !!caps && caps.missing_nodes.length === 0; }
+  get direct3dNodesReady() {
+    const caps = this.meshCapabilities;
+    return !!caps && caps.direct3d_missing_nodes.length === 0;
+  }
   get models(): string[] { return this.engineCapabilities?.models ?? []; }
 
   /** Model files the reachable workers are missing for the chosen engine. */
@@ -230,7 +257,7 @@ class Model3DStore {
     if (this.engine === "pixal3d") {
       const caps = this.meshCapabilities;
       if (!caps) return [];
-      return PIXAL_FILES.filter((file) => {
+      const coreMissing = PIXAL_FILES.filter((file) => {
         switch (file.part) {
           case "model": return caps.models.length === 0;
           case "encoder": return caps.clip_visions.length === 0;
@@ -241,6 +268,19 @@ class Model3DStore {
           default: return false;
         }
       });
+      const refine = this.meshParams.direct3d_refine;
+      const refineMissing = refine === "off" || !this.direct3dNodesReady
+        ? []
+        : DIRECT3D_FILES.filter((file) => {
+            switch (file.part) {
+              case "direct3d_encoder": return caps.direct3d_clip_visions.length === 0;
+              case "direct3d_512": return caps.direct3d_512_models.length === 0;
+              case "direct3d_1024": return (refine === "1024" || refine === "1536") && caps.direct3d_1024_models.length === 0;
+              case "direct3d_1536": return refine === "1536" && caps.direct3d_1536_models.length === 0;
+              default: return false;
+            }
+          });
+      return [...coreMissing, ...refineMissing];
     }
     const caps = this.capabilities;
     if (!caps) return [];
@@ -259,9 +299,18 @@ class Model3DStore {
   get ready() {
     if (this.engine === "pixal3d") {
       const caps = this.meshCapabilities;
+      const refine = this.meshParams.direct3d_refine;
+      const refineReady = refine === "off" || (
+        !!caps && this.direct3dNodesReady
+        && caps.direct3d_clip_visions.length > 0
+        && caps.direct3d_512_models.length > 0
+        && (refine === "512" || caps.direct3d_1024_models.length > 0)
+        && (refine !== "1536" || caps.direct3d_1536_models.length > 0)
+      );
       return !!caps && this.nodesReady && caps.models.includes(this.meshParams.model)
         && caps.clip_visions.length > 0 && caps.shape_vaes.length > 0 && caps.texture_vaes.length > 0
-        && caps.moge_models.length > 0 && (!this.meshParams.remove_background || caps.bg_models.length > 0);
+        && caps.moge_models.length > 0 && (!this.meshParams.remove_background || caps.bg_models.length > 0)
+        && refineReady;
     }
     const caps = this.capabilities;
     return !!caps && this.nodesReady && caps.models.includes(this.params.model)
@@ -293,6 +342,7 @@ class Model3DStore {
       if (typeof savedMesh.model === "string") mesh.model = savedMesh.model;
       if (typeof savedMesh.remove_background === "boolean") mesh.remove_background = savedMesh.remove_background;
       if (MESH_DETAILS.some((d) => d.value === savedMesh.detail)) mesh.detail = savedMesh.detail;
+      if (DIRECT3D_STAGES.includes(savedMesh.direct3d_refine)) mesh.direct3d_refine = savedMesh.direct3d_refine;
       if (typeof savedMesh.seed === "string" && /^-?\d{1,20}$/.test(savedMesh.seed)) mesh.seed = savedMesh.seed;
       this.meshParams = mesh;
     } catch { /* keep defaults */ }

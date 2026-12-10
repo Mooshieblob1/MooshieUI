@@ -1,10 +1,11 @@
 <script lang="ts">
   import { onMount } from "svelte";
-  import { model3d, ENGINES, GAUSSIAN_CHOICES, MESH_DETAILS } from "../../stores/model3d.svelte.js";
+  import { model3d, DIRECT3D_STAGES, ENGINES, GAUSSIAN_CHOICES, MESH_DETAILS } from "../../stores/model3d.svelte.js";
   import { locale } from "../../stores/locale.svelte.js";
   import { connection } from "../../stores/connection.svelte.js";
   import GalleryPickerModal from "../gallery/GalleryPickerModal.svelte";
   import Model3DViewer from "./Model3DViewer.svelte";
+  import InfoTip from "../ui/InfoTip.svelte";
   import type { OutputImage } from "../../types/index.js";
 
   let { userRole = "admin" }: { userRole?: string } = $props();
@@ -181,6 +182,21 @@
               {/each}
             </select>
           </label>
+
+          <label class="block space-y-1.5 text-sm text-neutral-200">
+            <span class="inline-flex items-center">
+              {locale.t("model3d.direct3d_refine")}
+              <InfoTip text={locale.t("model3d.direct3d_refine_tip")} />
+            </span>
+            <select class={inputClass} bind:value={model3d.meshParams.direct3d_refine} disabled={model3d.busy}>
+              {#each DIRECT3D_STAGES as stage (stage)}
+                <option value={stage}>{locale.t(`model3d.direct3d_stage_${stage}`)}</option>
+              {/each}
+            </select>
+          </label>
+          {#if model3d.meshParams.direct3d_refine !== "off" && model3d.meshCapabilities && !model3d.direct3dNodesReady}
+            <p class="border-l-2 border-amber-500 pl-2.5 text-xs text-amber-200">{locale.t("model3d.direct3d_needs_comfyui")}</p>
+          {/if}
 
           <details class="text-sm text-neutral-300">
             <summary class="touch-target cursor-pointer content-center text-xs text-neutral-400">{locale.t("model3d.advanced")}</summary>
