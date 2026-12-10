@@ -1388,7 +1388,9 @@ export type ComfyH3Model =
   | "grok_video_1_5_lite"
   | "ltx_2_5_fast"
   | "ltx_2_5_pro"
-  | "flux_3_video";
+  | "flux_3_video"
+  | "flux_3_1_video"
+  | "flux_3_1_video_fast";
 
 export interface ComfyCreditsStatus {
   configured: boolean;

@@ -27,6 +27,7 @@ const MAX_POLL_TIME: Duration = Duration::from_secs(12 * 60);
 
 const GEMINI_NANO_BANANA_21_PATH: &str = "/proxy/vertexai/gemini/gemini-nano-banana-2.1";
 const GEMINI_NANO_BANANA_PRO_PATH: &str = "/proxy/vertexai/gemini/gemini-3-pro-image";
+const GEMINI_NANO_BANANA_3_PATH: &str = "/proxy/vertexai/gemini/gemini-nano-banana-pro-3";
 const FLUX3_IMAGE_PATH: &str = "/proxy/bfl/v1/flux-3-image";
 const OPENAI_GENERATIONS_PATH: &str = "/proxy/openai/images/generations";
 const OPENAI_EDITS_PATH: &str = "/proxy/openai/images/edits";
@@ -43,7 +44,9 @@ pub const COMFY_PARTNER_PREFIX: &str = "comfy-partner:";
 pub enum ComfyImageModel {
     NanoBanana21,
     NanoBananaPro,
+    NanoBanana3,
     Flux3Image,
+    Flux31Image,
     GptImage26,
     Seedream55,
     GrokImage20,
@@ -66,7 +69,9 @@ impl ComfyImageModel {
         match stripped.as_str() {
             "nano-banana-2.1" | "nano_banana_2_1" => Ok(Self::NanoBanana21),
             "nano-banana-pro" | "nano_banana_pro" => Ok(Self::NanoBananaPro),
+            "nano-banana-3" | "nano_banana_3" => Ok(Self::NanoBanana3),
             "flux-3-image" | "flux_3_image" => Ok(Self::Flux3Image),
+            "flux-3.1-image" | "flux_3_1_image" => Ok(Self::Flux31Image),
             "gpt-image-2.6" | "gpt_image_2_6" => Ok(Self::GptImage26),
             "seedream-5.5" | "seedream_5_5" => Ok(Self::Seedream55),
             "grok-image-2.0" | "grok_image_2_0" => Ok(Self::GrokImage20),
@@ -87,7 +92,9 @@ impl ComfyImageModel {
         match self {
             Self::NanoBanana21 => "comfy-partner:nano-banana-2.1",
             Self::NanoBananaPro => "comfy-partner:nano-banana-pro",
+            Self::NanoBanana3 => "comfy-partner:nano-banana-3",
             Self::Flux3Image => "comfy-partner:flux-3-image",
+            Self::Flux31Image => "comfy-partner:flux-3.1-image",
             Self::GptImage26 => "comfy-partner:gpt-image-2.6",
             Self::Seedream55 => "comfy-partner:seedream-5.5",
             Self::GrokImage20 => "comfy-partner:grok-image-2.0",
@@ -105,7 +112,9 @@ impl ComfyImageModel {
         match self {
             Self::NanoBanana21 => "Nano Banana 2.1",
             Self::NanoBananaPro => "Nano Banana Pro",
+            Self::NanoBanana3 => "Nano Banana 3",
             Self::Flux3Image => "FLUX 3 Image",
+            Self::Flux31Image => "FLUX 3.1 Image",
             Self::GptImage26 => "GPT Image 2.6",
             Self::Seedream55 => "Seedream 5.5",
             Self::GrokImage20 => "Grok Image 2.0",
@@ -121,8 +130,8 @@ impl ComfyImageModel {
 
     pub fn max_ref_images(self) -> usize {
         match self {
-            Self::NanoBanana21 | Self::NanoBananaPro => 14,
-            Self::Flux3Image | Self::Seedream55 => 10,
+            Self::NanoBanana21 | Self::NanoBananaPro | Self::NanoBanana3 => 14,
+            Self::Flux3Image | Self::Flux31Image | Self::Seedream55 => 10,
             Self::GptImage26 | Self::MinimaxH3Image => 16,
             Self::GrokImage20 | Self::QwenImage3Pro => 3,
             Self::Krea3Image => 8,
@@ -273,7 +282,11 @@ fn explicit_ratio(aspect: &str, default: &str) -> String {
     }
 }
 
-fn build_gemini_body(plan: &ImagePlan, ref_b64_pngs: &[String], include_thinking: bool) -> Value {
+fn build_gemini_body(
+    plan: &ImagePlan,
+    ref_b64_pngs: &[String],
+    thinking_level: Option<&str>,
+) -> Value {
     let mut parts: Vec<Value> = ref_b64_pngs
         .iter()
         .map(|b64| {
@@ -290,6 +303,7 @@ fn build_gemini_body(plan: &ImagePlan, ref_b64_pngs: &[String], include_thinking
     let image_size = match plan.resolution.as_str() {
         "2k" => "2K",
         "4k" => "4K",
+        "8k" => "8K",
         _ => "1K",
     };
     let mut image_config = json!({ "imageSize": image_size });
@@ -301,8 +315,8 @@ fn build_gemini_body(plan: &ImagePlan, ref_b64_pngs: &[String], include_thinking
         "responseModalities": ["TEXT", "IMAGE"],
         "imageConfig": image_config,
     });
-    if include_thinking {
-        gen_cfg["thinkingConfig"] = json!({ "thinkingLevel": "MINIMAL" });
+    if let Some(level) = thinking_level {
+        gen_cfg["thinkingConfig"] = json!({ "thinkingLevel": level });
     }
     json!({
         "contents": [{ "role": "user", "parts": parts }],
@@ -325,6 +339,42 @@ fn build_flux3_image_body(plan: &ImagePlan, ref_urls: &[String]) -> Value {
         "resolution": res,
         "grounding": true,
         "safety_tolerance": 4,
+    });
+    if !ref_urls.is_empty() {
+        body["images"] = json!(ref_urls);
+    }
+    body
+}
+
+fn build_flux31_image_body(plan: &ImagePlan, ref_urls: &[String]) -> Value {
+    // Strictly obeys Pydantic ConfigDict(extra="forbid") on Flux31ImageRequest: NO seed.
+    let mode = if plan.quality == "fast" {
+        "fast"
+    } else {
+        "quality"
+    };
+    let resolution = match plan.resolution.as_str() {
+        "1.5k" => "2MP",
+        "2k" => "4MP",
+        "2.5k" => "8MP",
+        "3.5k" => "12MP",
+        "4k" => "16MP",
+        _ => "1MP",
+    };
+    let aspect =
+        if plan.aspect_ratio.trim().is_empty() || plan.aspect_ratio.eq_ignore_ascii_case("auto") {
+            "auto"
+        } else {
+            plan.aspect_ratio.as_str()
+        };
+    let mut body = json!({
+        "prompt": plan.prompt,
+        "mode": mode,
+        "aspect_ratio": aspect,
+        "resolution": resolution,
+        "grounding": "auto",
+        "safety_tolerance": 4,
+        "output_format": "png",
     });
     if !ref_urls.is_empty() {
         body["images"] = json!(ref_urls);
@@ -383,21 +433,21 @@ fn seedream_dimensions(aspect: &str, resolution: &str) -> String {
     let is_4k = resolution == "4k";
     let (w, h) = match (aspect, is_4k) {
         ("16:9", false) => (2560, 1440),
-        ("16:9", true) => (4096, 2304),
+        ("16:9", true) => (3840, 2160),
         ("9:16", false) => (1440, 2560),
-        ("9:16", true) => (2304, 4096),
+        ("9:16", true) => (2160, 3840),
         ("4:3", false) => (2304, 1728),
-        ("4:3", true) => (4096, 3072),
+        ("4:3", true) => (3264, 2448),
         ("3:4", false) => (1728, 2304),
-        ("3:4", true) => (3072, 4096),
+        ("3:4", true) => (2448, 3264),
         ("3:2", false) => (2496, 1664),
-        ("3:2", true) => (4096, 2730),
+        ("3:2", true) => (3504, 2336),
         ("2:3", false) => (1664, 2496),
-        ("2:3", true) => (2730, 4096),
+        ("2:3", true) => (2336, 3504),
         ("21:9", false) => (3024, 1296),
-        ("21:9", true) => (4096, 1756),
+        ("21:9", true) => (4368, 1872),
         (_, false) => (2048, 2048),
-        (_, true) => (4096, 4096),
+        (_, true) => (2880, 2880),
     };
     format!("{w}x{h}")
 }
@@ -670,19 +720,27 @@ async fn generate_single_or_batch(
     comfy_api::emit_progress(sink, prompt_id, label, 5);
 
     match plan.model {
-        ComfyImageModel::NanoBanana21 | ComfyImageModel::NanoBananaPro => {
+        ComfyImageModel::NanoBanana21
+        | ComfyImageModel::NanoBananaPro
+        | ComfyImageModel::NanoBanana3 => {
             let mut b64_refs = Vec::with_capacity(plan.ref_filenames.len());
             for name in &plan.ref_filenames {
                 let png = read_png_bytes(state, name, plan.fallback_worker_id).await?;
                 b64_refs.push(STANDARD.encode(&png));
             }
-            let path = if plan.model == ComfyImageModel::NanoBanana21 {
-                GEMINI_NANO_BANANA_21_PATH
-            } else {
-                GEMINI_NANO_BANANA_PRO_PATH
+            let (path, thinking_level) = match plan.model {
+                ComfyImageModel::NanoBanana21 => (GEMINI_NANO_BANANA_21_PATH, Some("MINIMAL")),
+                ComfyImageModel::NanoBanana3 => (
+                    GEMINI_NANO_BANANA_3_PATH,
+                    Some(match plan.quality.as_str() {
+                        "minimal" => "MINIMAL",
+                        "high" => "HIGH",
+                        _ => "MEDIUM",
+                    }),
+                ),
+                _ => (GEMINI_NANO_BANANA_PRO_PATH, None),
             };
-            let body =
-                build_gemini_body(plan, &b64_refs, plan.model == ComfyImageModel::NanoBanana21);
+            let body = build_gemini_body(plan, &b64_refs, thinking_level);
             let mut out = Vec::with_capacity(plan.batch_size as usize);
             for i in 0..plan.batch_size {
                 if state.prompt_queue.is_cancelled(prompt_id) {
@@ -788,6 +846,47 @@ async fn generate_single_or_batch(
                 .await?;
                 let url = ready["result"]["sample"].as_str().ok_or_else(|| {
                     AppError::Other("FLUX 3 Image completed without returning a sample URL.".into())
+                })?;
+                comfy_api::emit_progress(
+                    sink,
+                    prompt_id,
+                    label,
+                    20 + (((i + 1) * 70) / plan.batch_size.max(1)),
+                );
+                out.push(download_validated_image(state, url, api_key, false).await?);
+            }
+            Ok(out)
+        }
+        ComfyImageModel::Flux31Image => {
+            let mut ref_urls = Vec::with_capacity(plan.ref_filenames.len());
+            for name in &plan.ref_filenames {
+                ref_urls.push(
+                    comfy_api::upload_input_image(state, api_key, name, plan.fallback_worker_id)
+                        .await?,
+                );
+            }
+            let body = build_flux31_image_body(plan, &ref_urls);
+            let mut out = Vec::with_capacity(plan.batch_size as usize);
+            for i in 0..plan.batch_size {
+                if state.prompt_queue.is_cancelled(prompt_id) {
+                    return Err(AppError::Other("Generation cancelled.".into()));
+                }
+                let resp = comfy_api::router_op(
+                    state,
+                    sink,
+                    prompt_id,
+                    label,
+                    "bfl/flux-3.1-image",
+                    &body,
+                    api_key,
+                    MAX_POLL_TIME,
+                    comfy_api::MAX_JSON_BYTES,
+                )
+                .await?;
+                let url = resp["result"]["sample"].as_str().ok_or_else(|| {
+                    AppError::Other(
+                        "FLUX 3.1 Image completed without returning a sample URL.".into(),
+                    )
                 })?;
                 comfy_api::emit_progress(
                     sink,
@@ -1194,11 +1293,13 @@ mod tests {
     }
 
     #[test]
-    fn parses_all_thirteen_models_and_rejects_unknown() {
+    fn parses_all_partner_models_and_rejects_unknown() {
         let ids = [
             "comfy-partner:nano-banana-2.1",
             "comfy-partner:nano-banana-pro",
+            "comfy-partner:nano-banana-3",
             "comfy-partner:flux-3-image",
+            "comfy-partner:flux-3.1-image",
             "comfy-partner:gpt-image-2.6",
             "comfy-partner:seedream-5.5",
             "comfy-partner:grok-image-2.0",
@@ -1219,7 +1320,7 @@ mod tests {
     #[test]
     fn payload_builders_match_official_partner_node_contracts() {
         let nb21 = build_plan(&image_params("comfy-partner:nano-banana-2.1"), 7).unwrap();
-        let nb21_body = build_gemini_body(&nb21, &["B64REF".into()], true);
+        let nb21_body = build_gemini_body(&nb21, &["B64REF".into()], Some("MINIMAL"));
         assert_eq!(
             nb21_body["generationConfig"]["imageConfig"]["imageSize"],
             "2K"
@@ -1230,16 +1331,43 @@ mod tests {
         );
 
         let nb_pro = build_plan(&image_params("comfy-partner:nano-banana-pro"), 7).unwrap();
-        let nb_pro_body = build_gemini_body(&nb_pro, &[], false);
+        let nb_pro_body = build_gemini_body(&nb_pro, &[], None);
         assert!(nb_pro_body["generationConfig"]
             .get("thinkingConfig")
             .is_none());
+
+        let mut nb3_p = image_params("comfy-partner:nano-banana-3");
+        nb3_p.comfy_partner_resolution = "8k".into();
+        nb3_p.comfy_partner_quality = "high".into();
+        let nb3 = build_plan(&nb3_p, 8).unwrap();
+        let nb3_body = build_gemini_body(&nb3, &["B64REF".into()], Some("HIGH"));
+        assert_eq!(
+            nb3_body["generationConfig"]["imageConfig"]["imageSize"],
+            "8K"
+        );
+        assert_eq!(
+            nb3_body["generationConfig"]["thinkingConfig"]["thinkingLevel"],
+            "HIGH"
+        );
 
         // FLUX 3 Image strictly forbids extra keys (no seed).
         let f3 = build_plan(&image_params("comfy-partner:flux-3-image"), 9).unwrap();
         let f3_body = build_flux3_image_body(&f3, &["https://c/r.png".into()]);
         assert_eq!(f3_body["resolution"], "2k");
         assert!(f3_body.get("seed").is_none());
+
+        // FLUX 3.1 Image maps MP resolutions and omits seed (`extra="forbid"`).
+        let mut f31_p = image_params("comfy-partner:flux-3.1-image");
+        f31_p.comfy_partner_quality = "fast".into();
+        f31_p.comfy_partner_resolution = "2.5k".into();
+        f31_p.comfy_partner_aspect_ratio = "auto".into();
+        let f31 = build_plan(&f31_p, 10).unwrap();
+        let f31_body = build_flux31_image_body(&f31, &["https://c/r.png".into()]);
+        assert_eq!(f31_body["mode"], "fast");
+        assert_eq!(f31_body["resolution"], "8MP");
+        assert_eq!(f31_body["aspect_ratio"], "auto");
+        assert_eq!(f31_body["grounding"], "auto");
+        assert!(f31_body.get("seed").is_none());
 
         let gpt = build_plan(&image_params("comfy-partner:gpt-image-2.6"), 11).unwrap();
         let gpt_body = build_gpt_image_json_body(&gpt);
@@ -1251,6 +1379,17 @@ mod tests {
         let sd_body = build_seedream_body(&sd, &[]);
         assert_eq!(sd_body["model"], "seedream-5-5-261028");
         assert_eq!(sd_body["output_format"], "png");
+
+        // Seedream 5.5 4K stays within BytePlus's 8,294,400 px cap across all aspect ratios.
+        for ratio in ["1:1", "16:9", "9:16", "4:3", "3:4", "3:2", "2:3", "21:9"] {
+            let dim = seedream_dimensions(ratio, "4k");
+            let (w, h) = dim.split_once('x').unwrap();
+            let px: u64 = w.parse::<u64>().unwrap() * h.parse::<u64>().unwrap();
+            assert!(
+                px <= 8_294_400,
+                "Seedream 4K {ratio} -> {dim} ({px} px) exceeds cap"
+            );
+        }
 
         let grok = build_plan(&image_params("comfy-partner:grok-image-2.0"), 15).unwrap();
         let (grok_path, grok_body) = build_grok_image_body(&grok, &[]);

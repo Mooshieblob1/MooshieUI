@@ -5,7 +5,9 @@ export const COMFY_PARTNER_PREFIX = "comfy-partner:";
 export type ComfyPartnerImageId =
   | "comfy-partner:nano-banana-2.1"
   | "comfy-partner:nano-banana-pro"
+  | "comfy-partner:nano-banana-3"
   | "comfy-partner:flux-3-image"
+  | "comfy-partner:flux-3.1-image"
   | "comfy-partner:gpt-image-2.6"
   | "comfy-partner:seedream-5.5"
   | "comfy-partner:grok-image-2.0"
@@ -97,6 +99,37 @@ export const COMFY_PARTNER_IMAGE_MODELS: readonly ComfyPartnerImageSpec[] = [
     estimateUsd: { "1k": 0.0835, "2k": 0.1217, "4k": 0.1848 },
   },
   {
+    id: "comfy-partner:nano-banana-3",
+    label: "Nano Banana 3",
+    beta: false,
+    supportsEdit: true,
+    maxRefImages: 14,
+    supportsNegative: false,
+    supportsSeed: false,
+    supportsBatch: true,
+    supportsRefTags: false,
+    qualities: ["minimal", "medium", "high"],
+    defaultQuality: "medium",
+    resolutions: ["1K", "2K", "4K", "8K"],
+    defaultResolution: "1K",
+    aspectRatios: WIDE_RATIOS_WITH_AUTO,
+    defaultAspectRatio: "auto",
+    estimateUsd: {
+      "minimal:1k": 0.048048,
+      "minimal:2k": 0.072072,
+      "minimal:4k": 0.162162,
+      "minimal:8k": 0.486486,
+      "medium:1k": 0.058773,
+      "medium:2k": 0.082797,
+      "medium:4k": 0.172887,
+      "medium:8k": 0.497211,
+      "high:1k": 0.06574425,
+      "high:2k": 0.08976825,
+      "high:4k": 0.17985825,
+      "high:8k": 0.50418225,
+    },
+  },
+  {
     id: "comfy-partner:flux-3-image",
     label: "FLUX 3 Image",
     beta: false,
@@ -113,6 +146,37 @@ export const COMFY_PARTNER_IMAGE_MODELS: readonly ComfyPartnerImageSpec[] = [
     aspectRatios: WIDE_RATIOS_WITH_AUTO,
     defaultAspectRatio: "1:1",
     estimateUsd: { "768sq": 0.03, "1k": 0.04, "1.5k": 0.06, "2k": 0.09, "4k": 0.22 },
+  },
+  {
+    id: "comfy-partner:flux-3.1-image",
+    label: "FLUX 3.1 Image",
+    beta: false,
+    supportsEdit: true,
+    maxRefImages: 10,
+    supportsNegative: false,
+    supportsSeed: false,
+    supportsBatch: true,
+    supportsRefTags: false,
+    qualities: ["fast", "quality"],
+    defaultQuality: "quality",
+    resolutions: ["1K", "1.5K", "2K", "2.5K", "3.5K", "4K"],
+    defaultResolution: "1K",
+    aspectRatios: WIDE_RATIOS_WITH_AUTO,
+    defaultAspectRatio: "auto",
+    estimateUsd: {
+      "fast:1k": 0.02145,
+      "fast:1.5k": 0.03432,
+      "fast:2k": 0.0572,
+      "fast:2.5k": 0.09438,
+      "fast:3.5k": 0.12727,
+      "fast:4k": 0.1573,
+      "quality:1k": 0.0429,
+      "quality:1.5k": 0.06006,
+      "quality:2k": 0.0858,
+      "quality:2.5k": 0.1859,
+      "quality:3.5k": 0.29029,
+      "quality:4k": 0.4004,
+    },
   },
   {
     id: "comfy-partner:gpt-image-2.6",
@@ -148,7 +212,7 @@ export const COMFY_PARTNER_IMAGE_MODELS: readonly ComfyPartnerImageSpec[] = [
     defaultResolution: "2K",
     aspectRatios: ["1:1", "16:9", "9:16", "4:3", "3:4", "3:2", "2:3", "21:9"],
     defaultAspectRatio: "1:1",
-    estimateUsd: { "2k": 0.035, "4k": 0.05 },
+    estimateUsd: { "2k": 0.05005, "4k": 0.11297 },
   },
   {
     id: "comfy-partner:grok-image-2.0",
@@ -370,9 +434,11 @@ export function estimateComfyImageUsd(
   if (typeof spec.estimateUsd === "number") return spec.estimateUsd * count;
   const keyQ = quality.trim().toLowerCase();
   const keyR = resolution.trim().toLowerCase();
+  const composite = keyQ && keyR ? `${keyQ}:${keyR}` : "";
   const unit =
-    (keyQ && spec.estimateUsd[keyQ]) ||
-    (keyR && spec.estimateUsd[keyR]) ||
+    (composite ? spec.estimateUsd[composite] : undefined) ??
+    (keyQ ? spec.estimateUsd[keyQ] : undefined) ??
+    (keyR ? spec.estimateUsd[keyR] : undefined) ??
     Object.values(spec.estimateUsd)[0];
   return typeof unit === "number" ? unit * count : null;
 }

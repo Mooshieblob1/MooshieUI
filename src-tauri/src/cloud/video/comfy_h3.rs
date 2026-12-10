@@ -9,7 +9,7 @@
 //! - Google Veo 3.1, Veo 3.1 Fast, Veo 3.1 Lite
 //! - xAI Grok Video 1.5, Grok Video 1.5 Lite
 //! - LTX 2.5 Fast, LTX 2.5 Pro
-//! - FLUX 3 Video
+//! - FLUX 3 Video, FLUX 3.1 Video, FLUX 3.1 Video Fast
 //!
 //! Zero `tauri` imports: compiles cleanly in both `desktop` and `server` builds.
 
@@ -65,6 +65,8 @@ pub enum ComfyH3Model {
     Ltx25Fast,
     Ltx25Pro,
     Flux3Video,
+    Flux31Video,
+    Flux31VideoFast,
 }
 
 impl ComfyH3Model {
@@ -83,6 +85,10 @@ impl ComfyH3Model {
             "ltx_2_5_fast" | "ltx-2-5-fast" | "ltx-2.5 (fast)" => Self::Ltx25Fast,
             "ltx_2_5_pro" | "ltx-2-5-pro" | "ltx-2.5 (pro)" => Self::Ltx25Pro,
             "flux_3_video" | "flux-3-video" | "flux 3 video" => Self::Flux3Video,
+            "flux_3_1_video" | "flux-3.1-video" | "flux 3.1 video" => Self::Flux31Video,
+            "flux_3_1_video_fast" | "flux-3.1-video-fast" | "flux 3.1 video fast" => {
+                Self::Flux31VideoFast
+            }
             _ => Self::MinimaxH3,
         }
     }
@@ -101,6 +107,8 @@ impl ComfyH3Model {
             Self::Ltx25Fast => "ltx_2_5_fast",
             Self::Ltx25Pro => "ltx_2_5_pro",
             Self::Flux3Video => "flux_3_video",
+            Self::Flux31Video => "flux_3_1_video",
+            Self::Flux31VideoFast => "flux_3_1_video_fast",
         }
     }
 
@@ -118,6 +126,8 @@ impl ComfyH3Model {
             Self::Ltx25Fast => "LTX 2.5 Fast",
             Self::Ltx25Pro => "LTX 2.5 Pro",
             Self::Flux3Video => "FLUX 3 Video",
+            Self::Flux31Video => "FLUX 3.1 Video",
+            Self::Flux31VideoFast => "FLUX 3.1 Video Fast",
         }
     }
 
@@ -128,7 +138,9 @@ impl ComfyH3Model {
             Self::MinimaxH3Max
             | Self::MinimaxH3MaxTurbo
             | Self::ComfyCloudH3
-            | Self::Flux3Video => 5,
+            | Self::Flux3Video
+            | Self::Flux31Video
+            | Self::Flux31VideoFast => 5,
             Self::Ltx25Fast | Self::Ltx25Pro => 6,
         }
     }
@@ -137,7 +149,7 @@ impl ComfyH3Model {
         match self {
             Self::Veo31 | Self::Veo31Fast | Self::Veo31Lite => 8,
             Self::Ltx25Fast | Self::Ltx25Pro => 10,
-            Self::Flux3Video => 20,
+            Self::Flux3Video | Self::Flux31Video | Self::Flux31VideoFast => 20,
             _ => 15,
         }
     }
@@ -145,13 +157,18 @@ impl ComfyH3Model {
     pub fn supports_ref2va(self) -> bool {
         matches!(
             self,
-            Self::MinimaxH3 | Self::MinimaxH3Max | Self::GrokVideo15
+            Self::MinimaxH3
+                | Self::MinimaxH3Max
+                | Self::GrokVideo15
+                | Self::Flux31Video
+                | Self::Flux31VideoFast
         )
     }
 
     pub fn max_ref_images(self) -> usize {
         match self {
             Self::GrokVideo15 => 7,
+            Self::Flux31Video | Self::Flux31VideoFast => 8,
             Self::MinimaxH3 | Self::MinimaxH3Max => 9,
             _ => 0,
         }
@@ -160,6 +177,7 @@ impl ComfyH3Model {
     pub fn ref_tag_style(self) -> RefTagStyle {
         match self {
             Self::GrokVideo15 => RefTagStyle::GrokZeroBased,
+            Self::Flux31Video | Self::Flux31VideoFast => RefTagStyle::LowerSpaceOneBased,
             _ => RefTagStyle::SpaceOneBased,
         }
     }
@@ -168,7 +186,7 @@ impl ComfyH3Model {
         match self {
             Self::MinimaxH3 => Duration::from_secs(10),
             Self::Veo31 | Self::Veo31Fast | Self::Veo31Lite => Duration::from_secs(9),
-            Self::Flux3Video => Duration::from_secs(8),
+            Self::Flux3Video | Self::Flux31Video | Self::Flux31VideoFast => Duration::from_secs(8),
             _ => Duration::from_secs(5),
         }
     }
@@ -264,7 +282,10 @@ fn normalize_resolution(model: ComfyH3Model, raw: &str) -> String {
             "1080p" => "1080p".to_string(),
             _ => "720p".to_string(),
         },
-        ComfyH3Model::Ltx25Fast | ComfyH3Model::Flux3Video => match lower.as_str() {
+        ComfyH3Model::Ltx25Fast
+        | ComfyH3Model::Flux3Video
+        | ComfyH3Model::Flux31Video
+        | ComfyH3Model::Flux31VideoFast => match lower.as_str() {
             "1080p" => "1080p".to_string(),
             "1440p" => "1440p".to_string(),
             "4k" | "2160p" => "2160p".to_string(),
@@ -310,6 +331,8 @@ fn normalize_ratio(model: ComfyH3Model, raw: &str) -> &'static str {
             | ComfyH3Model::GrokVideo15
             | ComfyH3Model::GrokVideo15Lite
             | ComfyH3Model::Flux3Video
+            | ComfyH3Model::Flux31Video
+            | ComfyH3Model::Flux31VideoFast
     );
     match raw.trim() {
         "16:9" => "16:9",
@@ -347,7 +370,7 @@ fn build_plan(params: &GenerationParams, resolved_seed: i64) -> Result<Validated
 
     if variant == "ref2va" && !model.supports_ref2va() {
         return Err(AppError::InvalidWorkflow(format!(
-            "{} only supports Text / Image / First+Last Video; switch to MiniMax H3, MiniMax H3 Max, or Grok Video 1.5 for Reference-to-Video.",
+            "{} only supports Text / Image / First+Last Video; switch to MiniMax H3, MiniMax H3 Max, Grok Video 1.5, or FLUX 3.1 Video for Reference-to-Video.",
             model.label()
         )));
     }
@@ -721,6 +744,48 @@ fn build_flux3_video_body(
     body
 }
 
+fn build_flux31_video_body(
+    plan: &ValidatedPlan,
+    first_url: Option<&str>,
+    ref_urls: &[String],
+) -> Value {
+    // Strictly obeys Pydantic ConfigDict(extra="forbid") on Flux31VideoRequest: NO seed.
+    let wire_res = match plan.resolution.as_str() {
+        "1080p" => "fhd",
+        "1440p" => "qhd",
+        "2160p" => "uhd",
+        _ => "hd",
+    };
+    let aspect = if plan.aspect_ratio.is_empty() || plan.aspect_ratio == "adaptive" {
+        "auto"
+    } else {
+        plan.aspect_ratio.as_str()
+    };
+    let mode = if plan.model == ComfyH3Model::Flux31VideoFast {
+        "fast"
+    } else {
+        "quality"
+    };
+    let mut body = json!({
+        "prompt": plan.prompt,
+        "mode": mode,
+        "aspect_ratio": aspect,
+        "duration": plan.duration,
+        "resolution": wire_res,
+        "safety_tolerance": 4,
+    });
+    if plan.variant == "ref2va" && !ref_urls.is_empty() {
+        body["references"] = ref_urls
+            .iter()
+            .map(|url| json!({ "type": "image", "url": url }))
+            .collect::<Vec<_>>()
+            .into();
+    } else if let Some(first) = first_url {
+        body["start_frame"] = json!(first);
+    }
+    body
+}
+
 async fn read_base64_png(
     state: &AppState,
     filename: &str,
@@ -959,26 +1024,39 @@ async fn submit_and_poll(
             }
         }
         _ => {
-            let first_url = match plan.first_frame.as_deref() {
-                Some(name) => Some(
+            let is_flux31 = matches!(
+                plan.model,
+                ComfyH3Model::Flux31Video | ComfyH3Model::Flux31VideoFast
+            );
+            let upload_first = !(is_flux31 && plan.variant == "ref2va");
+            let upload_last = !is_flux31;
+            let first_url = match (upload_first, plan.first_frame.as_deref()) {
+                (true, Some(name)) => Some(
                     comfy_api::upload_input_image(state, api_key, name, plan.fallback_worker_id)
                         .await?,
                 ),
-                None => None,
+                _ => None,
             };
-            let last_url = match plan.last_frame.as_deref() {
-                Some(name) => Some(
+            let last_url = match (upload_last, plan.last_frame.as_deref()) {
+                (true, Some(name)) => Some(
                     comfy_api::upload_input_image(state, api_key, name, plan.fallback_worker_id)
                         .await?,
                 ),
-                None => None,
+                _ => None,
             };
             let mut ref_urls = Vec::with_capacity(plan.ref_images.len());
-            for name in &plan.ref_images {
-                ref_urls.push(
-                    comfy_api::upload_input_image(state, api_key, name, plan.fallback_worker_id)
+            if !is_flux31 || plan.variant == "ref2va" {
+                for name in &plan.ref_images {
+                    ref_urls.push(
+                        comfy_api::upload_input_image(
+                            state,
+                            api_key,
+                            name,
+                            plan.fallback_worker_id,
+                        )
                         .await?,
-                );
+                    );
+                }
             }
 
             if state.prompt_queue.is_cancelled(prompt_id) {
@@ -1333,6 +1411,28 @@ async fn submit_and_poll(
                         AppError::Other(
                             "FLUX 3 Video completed without returning a sample URL.".into(),
                         )
+                    })?;
+                    let (url, attach_auth) = comfy_api::validate_https_cdn_url(url, "video")?;
+                    Ok(PollOutput::Url { url, attach_auth })
+                }
+                ComfyH3Model::Flux31Video | ComfyH3Model::Flux31VideoFast => {
+                    let body = build_flux31_video_body(plan, first_url.as_deref(), &ref_urls);
+                    let resp = comfy_api::router_op(
+                        state,
+                        sink,
+                        prompt_id,
+                        label,
+                        "bfl/flux-3.1-video",
+                        &body,
+                        api_key,
+                        MAX_POLL_TIME,
+                        comfy_api::MAX_JSON_BYTES,
+                    )
+                    .await?;
+                    let url = resp["result"]["sample"].as_str().ok_or_else(|| {
+                        AppError::Other(format!(
+                            "{label} completed without returning a sample URL."
+                        ))
                     })?;
                     let (url, attach_auth) = comfy_api::validate_https_cdn_url(url, "video")?;
                     Ok(PollOutput::Url { url, attach_auth })
@@ -1696,7 +1796,7 @@ mod tests {
     }
 
     #[test]
-    fn request_builders_cover_all_twelve_partner_video_models() {
+    fn request_builders_cover_all_partner_video_models() {
         let h3_plan = build_plan(&video_params("minimax_h3", "fl2va"), 99).unwrap();
         let h3_body = build_minimax_h3_body(&h3_plan, None, None, &[]);
         assert_eq!(h3_body["model"], "MiniMax-H3");
@@ -1845,6 +1945,43 @@ mod tests {
             flux_body["keyframes"],
             json!(["https://c/1.png", "https://c/2.png"])
         );
+
+        // FLUX 3.1 Video (quality & fast): I2V uses start_frame, Ref2V uses references + `image N`, NO seed.
+        let mut f31_i2v_p = video_params("flux_3_1_video", "fl2va");
+        f31_i2v_p.video_comfy_resolution = "1440p".into();
+        f31_i2v_p.video_duration_seconds = 10.0;
+        f31_i2v_p.video_aspect_ratio = "auto".into();
+        let f31_i2v = build_plan(&f31_i2v_p, 42).unwrap();
+        let f31_i2v_body = build_flux31_video_body(&f31_i2v, Some("https://c/start.png"), &[]);
+        assert_eq!(f31_i2v_body["mode"], "quality");
+        assert_eq!(f31_i2v_body["resolution"], "qhd");
+        assert_eq!(f31_i2v_body["aspect_ratio"], "auto");
+        assert_eq!(f31_i2v_body["start_frame"], "https://c/start.png");
+        assert!(f31_i2v_body.get("references").is_none());
+        assert!(f31_i2v_body.get("seed").is_none());
+
+        let mut f31_ref_p = video_params("flux_3_1_video_fast", "ref2va");
+        f31_ref_p.positive_prompt = "@Image1 enters beside @Image2".into();
+        f31_ref_p.video_ref_images = vec!["1.png".into(), "2.png".into()];
+        f31_ref_p.video_comfy_resolution = "2160p".into();
+        let f31_ref = build_plan(&f31_ref_p, 7).unwrap();
+        assert_eq!(f31_ref.prompt, "image 1 enters beside image 2");
+        let f31_ref_body = build_flux31_video_body(
+            &f31_ref,
+            None,
+            &["https://c/1.png".into(), "https://c/2.png".into()],
+        );
+        assert_eq!(f31_ref_body["mode"], "fast");
+        assert_eq!(f31_ref_body["resolution"], "uhd");
+        assert!(f31_ref_body.get("start_frame").is_none());
+        assert_eq!(
+            f31_ref_body["references"],
+            json!([
+                { "type": "image", "url": "https://c/1.png" },
+                { "type": "image", "url": "https://c/2.png" },
+            ])
+        );
+        assert!(f31_ref_body.get("seed").is_none());
     }
 
     #[test]
