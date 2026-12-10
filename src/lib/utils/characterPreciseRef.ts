@@ -10,8 +10,10 @@ import {
   clampCharacterReferenceStrength,
   computeDHashFromRgba,
   effectiveCharacterPreciseReferences,
+  matchCharacterCardsInText,
   matchDirectorRefCandidate,
   normalizeCharacterReferenceDescription,
+  outputCharacterSlotCapacity,
   patchCharacterDirectorReference,
   pruneUnrelatedCharacterReferences,
   reconcileCharacterDirectorReferences,
@@ -574,4 +576,98 @@ export async function reconcileUntaggedDirectorReferences(
     generation.updateNovelAiSettings({ director_references: next });
   }
   return updated;
+}
+
+/**
+ * Reconcile, optionally prune replaced/unrelated saved-character Precise
+ * References, and attach or clear `character`'s own Precise Reference(s) after
+ * applying a character into the scene.
+ */
+export async function syncCharacterReferencesAfterSceneApply(
+  character: SavedCharacter,
+  allCharacters: readonly SavedCharacter[],
+  currentArch: string | null,
+  opts?: { pruneUnrelated?: boolean },
+): Promise<AttachCharacterReferencesResult | null> {
+  if (!generation.isNovelAi || !generation.supportsNovelAiPreciseReference) {
+    return null;
+  }
+  if (opts?.pruneUnrelated) {
+    const hasUntaggedNonStyle = generation.novelaiSettings.director_references.some(
+      (r) =>
+        Boolean(r.image) &&
+        !r.source_character_id &&
+        novelAiReferenceBaseType(r.description) !== NAI_REF_STYLE,
+    );
+    if (hasUntaggedNonStyle && allCharacters.length > 0) {
+      await reconcileUntaggedDirectorReferences(allCharacters, currentArch);
+    }
+    const activeBoxes = generation.activeNovelAiCharacters.map((c) => c.prompt);
+    const sameArchCards = currentArch
+      ? allCharacters.filter((c) => c.architecture === currentArch)
+      : allCharacters;
+    const matchedInScene = matchCharacterCardsInText(sameArchCards, [], {
+      base: generation.positivePrompt,
+      characters: activeBoxes,
+    });
+    const keepIds = new Set<string>([character.id, ...matchedInScene.map((c) => c.id)]);
+    const slotCapacity = outputCharacterSlotCapacity({
+      base: generation.positivePrompt,
+      characters: activeBoxes,
+    });
+    pruneUnrelatedAttachedCharacterReferences(keepIds, {
+      pruneUnlinkedCharacterRefs:
+        slotCapacity === 0 || (slotCapacity !== null && slotCapacity <= keepIds.size),
+    });
+  }
+  if (!character.usePreciseReference) {
+    await removeAttachedCharacterReferences(character.id, {
+      legacySources: [character, ...(character.preciseReferences ?? [])],
+    });
+    return null;
+  }
+  if (effectiveCharacterPreciseReferences(character).length === 0) {
+    return null;
+  }
+  return await attachCharacterPreciseReferences([character], {
+    requireEnabled: true,
+    forceReplaceVibes: false,
+    autoAttached: true,
+  });
+}
+
+/** Build the i18n toast descriptor for a character Precise Reference attach result, if any. */
+export function formatCharacterReferenceToast(
+  characterName: string,
+  res: AttachCharacterReferencesResult | null,
+): { key: string; params: Record<string, string>; type: "info" | "success" } | null {
+  if (!res) return null;
+  if (res.skippedVibes) {
+    return {
+      key: "characters.toast.reference_vibes",
+      params: { name: characterName },
+      type: "info",
+    };
+  }
+  if (res.skippedFull && res.addedBase64s.length === 0 && res.replacedCount === 0) {
+    return {
+      key: "characters.toast.reference_full",
+      params: { name: characterName },
+      type: "info",
+    };
+  }
+  if (res.addedBase64s.length > 0) {
+    return res.addedBase64s.length > 1
+      ? {
+          key: "characters.references.toast_attached_use",
+          params: { name: characterName, count: String(res.addedBase64s.length) },
+          type: "success",
+        }
+      : {
+          key: "characters.toast.reference_added",
+          params: { name: characterName },
+          type: "success",
+        };
+  }
+  return null;
 }
