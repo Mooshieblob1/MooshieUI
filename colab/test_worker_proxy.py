@@ -52,7 +52,7 @@ class ValidationTests(unittest.TestCase):
         self.assertEqual(nb.get("nbformat"), 4)
         self.assertGreaterEqual(len(nb.get("cells", [])), 2)
         code = "".join(nb["cells"][1]["source"])
-        self.assertIn('COMFYUI_REF = "v0.47.0"', code)
+        self.assertIn('COMFYUI_REF = "v0.48.2"', code)
         self.assertIn("PAID_COMPUTE_UNITS_CONFIRMED", code)
         self.assertIn("MOUNT_GOOGLE_DRIVE", code)
         self.assertIn("runtime.unassign()", code)
