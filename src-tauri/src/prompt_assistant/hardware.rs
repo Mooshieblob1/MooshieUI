@@ -42,7 +42,9 @@ pub fn vendor_of(name: &str) -> &'static str {
 /// Read total system RAM in MB.
 pub fn system_ram_mb() -> u64 {
     use sysinfo::System;
-    let mut sys = System::new();
+    let Ok(mut sys) = System::new() else {
+        return 0;
+    };
     sys.refresh_memory();
     sys.total_memory() / 1024 / 1024 // bytes → MB
 }

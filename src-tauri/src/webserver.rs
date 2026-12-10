@@ -6378,101 +6378,100 @@ async fn dispatch_command(
                 .map_err(|e| e.to_string());
             }
 
-            // Download with progress broadcast
+            // Download with progress broadcast and HTTP Range resume.
             let event_tx = state.event_tx.clone();
-            let resp = if crate::comfyui::client::is_huggingface_url(&url) {
-                crate::comfyui::client::send_hf_safe_request(
-                    &state.http_client_no_redirect,
-                    reqwest::Method::GET,
-                    &url,
-                    hf_token.as_deref(),
-                    &[("User-Agent", "MooshieUI/1.3.0")],
-                    None,
-                )
+            let dl_client = state
+                .http_client_for_url(&url)
                 .await
-                .map_err(|e| e.to_string())?
-            } else {
-                let mut req = dl_client.get(&url).header("User-Agent", "MooshieUI/1.3.0");
+                .map_err(|e| e.to_string())?;
+            let civitai_key =
                 if crate::comfyui::client::is_civitai_url(&url) && !url_has_token_param(&url) {
                     // Browser clients below admin no longer hold the instance's
                     // CivitAI key to append as `?token=`, so the server adds it.
-                    // reqwest drops the header if CivitAI redirects to another host.
-                    if let Some(key) = commands::api::civitai_key_with_fallback(&state, None).await
-                    {
-                        req = req.bearer_auth(key);
-                    }
-                }
-                // reqwest errors quote the full URL, which may carry `?token=`.
-                req.send().await.map_err(|e| e.without_url().to_string())?
-            };
-            if !resp.status().is_success() {
-                let status = resp.status();
-                return Err(crate::comfyui::client::download_status_error_message(
-                    &url, status,
-                ));
-            }
-            let content_type = resp
-                .headers()
-                .get(reqwest::header::CONTENT_TYPE)
-                .and_then(|v| v.to_str().ok())
-                .unwrap_or("")
-                .to_lowercase();
-            crate::comfyui::client::reject_non_model_download_content_type(&url, &content_type)
-                .map_err(|e| e.to_string())?;
-            // Stream into `<dest>.part` and rename only once verified, so an
-            // interrupted download never leaves a truncated file at `dest`.
+                    commands::api::civitai_key_with_fallback(&state, None).await
+                } else {
+                    None
+                };
             let part = crate::comfyui::client::partial_download_path(&dest);
-            let expected_len = resp.content_length();
-            let total = expected_len.unwrap_or(0);
-            let mut downloaded: u64 = 0;
-            let mut file = std::fs::File::create(&part).map_err(|e| e.to_string())?;
-            let mut last_emit: u64 = 0;
+            let url_key = crate::comfyui::client::redact_url_for_display(&url);
 
             state.clear_download_cancel(&filename);
-            progress_event(&event_tx, &filename, 0, total, false);
-            let mut resp = resp;
-            loop {
-                let chunk = match resp.chunk().await {
-                    Ok(Some(chunk)) => chunk,
-                    Ok(None) => break,
-                    Err(e) => {
-                        // Connection dropped mid-stream: never leave the partial file.
-                        drop(file);
-                        let _ = std::fs::remove_file(&part);
-                        progress_event(&event_tx, &filename, downloaded, total, true);
-                        return Err(e.without_url().to_string());
+            let dl_result = crate::download::download_resumable(
+                &part,
+                &url_key,
+                &filename,
+                crate::download::STALL_TIMEOUT,
+                crate::download::RESPONSE_TIMEOUT,
+                crate::download::MAX_TRANSIENT_RETRIES,
+                |resume| {
+                    let dl_client = dl_client.clone();
+                    let no_redirect_client = state.http_client_no_redirect.clone();
+                    let url = url.clone();
+                    let hf_token = hf_token.clone();
+                    let civitai_key = civitai_key.clone();
+                    async move {
+                        crate::comfyui::client::send_model_download_request(
+                            &dl_client,
+                            &no_redirect_client,
+                            &url,
+                            hf_token.as_deref(),
+                            civitai_key.as_deref(),
+                            Some("MooshieUI/1.3.0"),
+                            resume,
+                        )
+                        .await
                     }
-                };
-                use std::io::Write;
-                // Abort cleanly if the user cancelled this download (#399).
-                if state.is_download_cancelled(&filename) {
-                    drop(file);
-                    let _ = std::fs::remove_file(&part);
-                    state.clear_download_cancel(&filename);
-                    progress_event(&event_tx, &filename, downloaded, total, true);
-                    return Err(format!("Download cancelled: {}", filename));
-                }
-                if let Err(e) = file.write_all(&chunk) {
-                    drop(file);
-                    let _ = std::fs::remove_file(&part);
+                },
+                |resp| {
+                    if !resp.status().is_success() {
+                        let status = resp.status();
+                        return Err(crate::error::AppError::Other(
+                            crate::comfyui::client::download_status_error_message(&url, status),
+                        ));
+                    }
+                    let content_type = resp
+                        .headers()
+                        .get(reqwest::header::CONTENT_TYPE)
+                        .and_then(|v| v.to_str().ok())
+                        .unwrap_or("")
+                        .to_lowercase();
+                    crate::comfyui::client::reject_non_model_download_content_type(
+                        &url,
+                        &content_type,
+                    )
+                },
+                |downloaded, total| {
+                    progress_event(&event_tx, &filename, downloaded, total, false);
+                },
+                || state.is_download_cancelled(&filename),
+            )
+            .await;
+
+            let res = match dl_result {
+                Ok(res) => res,
+                Err(e) => {
+                    if state.is_download_cancelled(&filename) {
+                        state.clear_download_cancel(&filename);
+                    }
+                    progress_event(&event_tx, &filename, 0, 0, true);
                     return Err(e.to_string());
                 }
-                downloaded += chunk.len() as u64;
-                if downloaded - last_emit > 256 * 1024 || downloaded == total {
-                    last_emit = downloaded;
-                    progress_event(&event_tx, &filename, downloaded, total, false);
-                }
-            }
-            drop(file);
-            progress_event(&event_tx, &filename, downloaded, total, true);
+            };
+            progress_event(
+                &event_tx,
+                &filename,
+                res.downloaded,
+                res.expected_len.unwrap_or(0),
+                true,
+            );
 
             // Length, SHA256 (if provided) and format checks, then rename into place.
             crate::comfyui::client::finalize_partial_download(
                 &part,
                 &dest,
                 &filename,
-                downloaded,
-                expected_len,
+                res.downloaded,
+                res.expected_len,
                 expected_sha256.as_deref(),
             )
             .await

@@ -75,13 +75,13 @@ tauri-plugin-deep-link = { version = "2", optional = true }
 png = "0.18"
 flate2 = "1"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
-jxl-oxide = { version = "0.12", default-features = false }
+jxl = "0.8"
 jxl-encoder = { version = "0.3", default-features = false, features = ["std", "unsafe-performance"] }
 rusqlite = { version = "0.41", features = ["bundled"] }
 ort = { version = "2.0.0-rc.15", default-features = false, features = ["std", "ndarray", "tracing", "tls-native", "api-24", "load-dynamic"], optional = true }
 csv = { version = "1", optional = true }
 axum = { version = "0.8", features = ["tokio"] }
-axum-server = { version = "0.8", features = ["tls-rustls"] }
+axum-server = { version = "0.9", features = ["tls-rustls"] }
 tower-http = { version = "0.7", features = ["fs", "cors"] }
 subtle = "2"
 mime_guess = "2"
@@ -90,7 +90,7 @@ open = "5"
 hex = "0.4"
 chrono = { version = "0.4", features = ["serde"] }
 rust-embed = { version = "8", features = ["interpolate-folder-path"] }
-sysinfo = "0.39"
+sysinfo = "0.40"
 # llama.cpp (prompt assistant) ships `.zip` assets on every platform at the
 # pinned release, so zip extraction is needed on all targets, not just Windows.
 zip = { version = "9", default-features = false, features = ["deflate"] }
@@ -101,7 +101,7 @@ trash = "5.2"
 if-addrs = "0.15"
 # UPnP router port mapping for the opt-in internet access toggle.
 igd-next = { version = "0.18", default-features = false, features = ["aio_tokio"], optional = true }
-mdns-sd = { version = "0.21", default-features = false, features = ["logging"], optional = true }
+mdns-sd = { version = "0.22", default-features = false, features = ["logging"], optional = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 webkit2gtk = { version = "=2.0.2", optional = true }

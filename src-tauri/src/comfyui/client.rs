@@ -292,6 +292,57 @@ pub fn redact_url_for_display(url: &str) -> String {
     }
 }
 
+/// Send a model download GET request, applying host-appropriate auth and optional
+/// HTTP Range / If-Range headers without leaking Hugging Face tokens across redirects.
+pub(crate) async fn send_model_download_request(
+    http_client: &reqwest::Client,
+    no_redirect_client: &reqwest::Client,
+    url: &str,
+    hf_token: Option<&str>,
+    civitai_key: Option<&str>,
+    user_agent: Option<&str>,
+    resume: Option<crate::download::ResumeRequest>,
+) -> Result<reqwest::Response, AppError> {
+    if is_huggingface_url(url) {
+        let mut headers: Vec<(&str, String)> = Vec::new();
+        if let Some(ua) = user_agent {
+            headers.push(("User-Agent", ua.to_string()));
+        }
+        if let Some(r) = resume {
+            headers.push(("Range", format!("bytes={}-", r.offset)));
+            if let Some(ir) = r.if_range {
+                headers.push(("If-Range", ir));
+            }
+        }
+        let header_refs: Vec<(&str, &str)> =
+            headers.iter().map(|(k, v)| (*k, v.as_str())).collect();
+        send_hf_safe_request(
+            no_redirect_client,
+            reqwest::Method::GET,
+            url,
+            hf_token,
+            &header_refs,
+            None,
+        )
+        .await
+    } else {
+        let mut req = http_client.get(url);
+        if let Some(ua) = user_agent {
+            req = req.header(reqwest::header::USER_AGENT, ua);
+        }
+        if let Some(key) = civitai_key {
+            req = req.bearer_auth(key);
+        }
+        if let Some(r) = resume {
+            req = r.apply_to_builder(req);
+        }
+        // reqwest errors quote the full URL, which may carry `?token=`.
+        req.send()
+            .await
+            .map_err(|e| AppError::HttpError(e.without_url()))
+    }
+}
+
 pub fn download_status_error_message(url: &str, status: reqwest::StatusCode) -> String {
     let shown = redact_url_for_display(url);
     let url = shown.as_str();
@@ -1078,7 +1129,9 @@ pub async fn finalize_partial_download(
     }
     .await;
     if result.is_err() {
-        let _ = std::fs::remove_file(part);
+        crate::download::cleanup_partial_download(part);
+    } else {
+        let _ = std::fs::remove_file(crate::download::part_meta_path(part));
     }
     result
 }
@@ -1984,148 +2037,67 @@ impl AppState {
             return Ok(true);
         }
 
-        let resp = if is_huggingface_url(url) {
-            send_hf_safe_request(
-                &self.http_client_no_redirect,
-                reqwest::Method::GET,
-                url,
-                hf_token.as_deref(),
-                &[],
-                None,
-            )
-            .await?
+        let civitai_key = if is_civitai_url(url)
+            && !reqwest::Url::parse(url).is_ok_and(|u| u.query_pairs().any(|(k, _)| k == "token"))
+        {
+            // The Model Hub appends `?token=` only when it holds the key
+            // itself; a key read from an environment variable never reaches
+            // it, so the configured key goes on here instead.
+            self.config.read().await.civitai_key()
         } else {
-            let mut req = http_client.get(url);
-            if is_civitai_url(url)
-                && !reqwest::Url::parse(url)
-                    .is_ok_and(|u| u.query_pairs().any(|(k, _)| k == "token"))
-            {
-                // The Model Hub appends `?token=` only when it holds the key
-                // itself; a key read from an environment variable never reaches
-                // it, so the configured key goes on here instead. reqwest drops
-                // the header if CivitAI redirects to another host.
-                if let Some(key) = self.config.read().await.civitai_key() {
-                    req = req.bearer_auth(key);
-                }
-            }
-            // reqwest errors quote the full URL, which may carry `?token=`.
-            req.send().await.map_err(reqwest::Error::without_url)?
+            None
         };
-        if !resp.status().is_success() {
-            let status = resp.status();
-            return Err(AppError::ApiError {
-                status: status.as_u16(),
-                message: download_status_error_message(url, status),
-            });
-        }
-
-        // Reject HTML responses — they indicate a web page URL was used instead
-        // of a direct file URL (e.g. a HuggingFace model page instead of a /resolve/ URL).
-        let content_type = resp
-            .headers()
-            .get(reqwest::header::CONTENT_TYPE)
-            .and_then(|v| v.to_str().ok())
-            .unwrap_or("")
-            .to_lowercase();
-        reject_non_model_download_content_type(url, &content_type)?;
 
         // Stream into `<dest>.part`; it is renamed over `dest` only after the
-        // size/hash/format checks pass, and deleted on every failure path.
+        // size/hash/format checks pass. Transient stalls and drops preserve
+        // `<dest>.part` so subsequent attempts resume via HTTP Range.
         let part = partial_download_path(&dest);
-        let expected_len = resp.content_length();
-        let total = expected_len.unwrap_or(0);
-        let mut downloaded: u64 = 0;
-        let mut file = std::fs::File::create(&part)?;
-        let mut last_emit: u64 = 0;
-
-        app.emit(
-            "download:progress",
-            crate::setup::DownloadProgress {
-                filename: filename.to_string(),
-                downloaded: 0,
-                total,
-                done: false,
+        let url_key = redact_url_for_display(url);
+        let dl_result = crate::download::download_resumable(
+            &part,
+            &url_key,
+            filename,
+            crate::download::STALL_TIMEOUT,
+            crate::download::RESPONSE_TIMEOUT,
+            crate::download::MAX_TRANSIENT_RETRIES,
+            |resume| {
+                let http_client = http_client.clone();
+                let no_redirect_client = self.http_client_no_redirect.clone();
+                let url = url.to_string();
+                let hf_token = hf_token.clone();
+                let civitai_key = civitai_key.clone();
+                async move {
+                    send_model_download_request(
+                        &http_client,
+                        &no_redirect_client,
+                        &url,
+                        hf_token.as_deref(),
+                        civitai_key.as_deref(),
+                        None,
+                        resume,
+                    )
+                    .await
+                }
             },
-        )
-        .ok();
-
-        // A stalled connection (server stops sending bytes without closing the
-        // socket) leaves `resp.chunk().await` pending forever — reqwest's default
-        // client has no read timeout, so nothing else would ever surface this as
-        // an error. Bound each chunk read so a stall fails loudly instead of
-        // hanging the download (and the UI's downloading state) indefinitely.
-        const STALL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
-
-        let mut resp = resp;
-        loop {
-            let chunk = match tokio::time::timeout(STALL_TIMEOUT, resp.chunk()).await {
-                Ok(Ok(chunk)) => chunk,
-                Ok(Err(e)) => {
-                    // Connection dropped mid-stream: never leave the partial file.
-                    drop(file);
-                    let _ = std::fs::remove_file(&part);
-                    app.emit(
-                        "download:progress",
-                        crate::setup::DownloadProgress {
-                            filename: filename.to_string(),
-                            downloaded,
-                            total,
-                            done: true,
-                        },
-                    )
-                    .ok();
-                    return Err(e.without_url().into());
+            |resp| {
+                if !resp.status().is_success() {
+                    let status = resp.status();
+                    return Err(AppError::ApiError {
+                        status: status.as_u16(),
+                        message: download_status_error_message(url, status),
+                    });
                 }
-                Err(_) => {
-                    drop(file);
-                    let _ = std::fs::remove_file(&part);
-                    app.emit(
-                        "download:progress",
-                        crate::setup::DownloadProgress {
-                            filename: filename.to_string(),
-                            downloaded,
-                            total,
-                            done: true,
-                        },
-                    )
-                    .ok();
-                    return Err(AppError::Other(format!(
-                        "Download stalled for '{}': no data received for {} seconds",
-                        filename,
-                        STALL_TIMEOUT.as_secs()
-                    )));
-                }
-            };
-            let Some(chunk) = chunk else {
-                break;
-            };
-            use std::io::Write;
-            // Abort cleanly if the user cancelled this download (#399).
-            if self.is_download_cancelled(filename) {
-                drop(file);
-                let _ = std::fs::remove_file(&part);
-                self.clear_download_cancel(filename);
-                app.emit(
-                    "download:progress",
-                    crate::setup::DownloadProgress {
-                        filename: filename.to_string(),
-                        downloaded,
-                        total,
-                        done: true,
-                    },
-                )
-                .ok();
-                return Err(AppError::Other(format!("Download cancelled: {}", filename)));
-            }
-            if let Err(e) = file.write_all(&chunk) {
-                drop(file);
-                let _ = std::fs::remove_file(&part);
-                return Err(e.into());
-            }
-            downloaded += chunk.len() as u64;
-
-            if downloaded - last_emit > 256 * 1024 || downloaded == total {
-                last_emit = downloaded;
+                // Reject HTML responses — they indicate a web page URL was used instead
+                // of a direct file URL (e.g. a HuggingFace model page instead of a /resolve/ URL).
+                let content_type = resp
+                    .headers()
+                    .get(reqwest::header::CONTENT_TYPE)
+                    .and_then(|v| v.to_str().ok())
+                    .unwrap_or("")
+                    .to_lowercase();
+                reject_non_model_download_content_type(url, &content_type)
+            },
+            |downloaded, total| {
                 app.emit(
                     "download:progress",
                     crate::setup::DownloadProgress {
@@ -2136,16 +2108,37 @@ impl AppState {
                     },
                 )
                 .ok();
+            },
+            || self.is_download_cancelled(filename),
+        )
+        .await;
+
+        let res = match dl_result {
+            Ok(res) => res,
+            Err(e) => {
+                if self.is_download_cancelled(filename) {
+                    self.clear_download_cancel(filename);
+                }
+                app.emit(
+                    "download:progress",
+                    crate::setup::DownloadProgress {
+                        filename: filename.to_string(),
+                        downloaded: 0,
+                        total: 0,
+                        done: true,
+                    },
+                )
+                .ok();
+                return Err(e);
             }
-        }
-        drop(file);
+        };
 
         app.emit(
             "download:progress",
             crate::setup::DownloadProgress {
                 filename: filename.to_string(),
-                downloaded,
-                total,
+                downloaded: res.downloaded,
+                total: res.expected_len.unwrap_or(0),
                 done: true,
             },
         )
@@ -2156,8 +2149,8 @@ impl AppState {
             &part,
             &dest,
             filename,
-            downloaded,
-            expected_len,
+            res.downloaded,
+            res.expected_len,
             expected_sha256,
         )
         .await?;
