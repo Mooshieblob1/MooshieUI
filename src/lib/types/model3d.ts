@@ -48,32 +48,46 @@ export type SplatStatus =
 export interface MeshWorkerCapabilities {
   worker_id: number;
   missing_nodes: string[];
+  direct3d_missing_nodes: string[];
   models: string[];
   clip_visions: string[];
   shape_vaes: string[];
   texture_vaes: string[];
   moge_models: string[];
   bg_models: string[];
+  direct3d_clip_visions: string[];
+  direct3d_512_models: string[];
+  direct3d_1024_models: string[];
+  direct3d_1536_models: string[];
 }
 
 export interface MeshCapabilities {
   missing_nodes: string[];
+  direct3d_missing_nodes: string[];
   models: string[];
   clip_visions: string[];
   shape_vaes: string[];
   texture_vaes: string[];
   moge_models: string[];
   bg_models: string[];
+  direct3d_clip_visions: string[];
+  direct3d_512_models: string[];
+  direct3d_1024_models: string[];
+  direct3d_1536_models: string[];
   workers: MeshWorkerCapabilities[];
 }
 
 /** Face and texture budget: high is 700,000 faces and 4096 px, standard 300,000 and 2048 px. */
 export type MeshDetail = "standard" | "high";
 
+/** Optional Direct3D-V3 surface detail refinement stage for Pixal3D meshes. */
+export type Direct3DRefineStage = "off" | "512" | "1024" | "1536";
+
 export interface MeshParams {
   model: string;
   remove_background: boolean;
   detail: MeshDetail;
+  direct3d_refine: Direct3DRefineStage;
   /** "-1" for random. */
   seed: string;
 }

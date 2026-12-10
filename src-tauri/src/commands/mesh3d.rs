@@ -14,7 +14,7 @@ use crate::{
     commands::{music::model_names, splat},
     error::AppError,
     state::AppState,
-    templates::mesh3d::{self, MeshModels, MeshParams},
+    templates::mesh3d::{self, Direct3DModels, Direct3DRefineStage, MeshModels, MeshParams},
 };
 
 /// One worker's view of the Pixal3D stack.
@@ -22,12 +22,17 @@ use crate::{
 pub struct MeshWorkerCapabilities {
     pub worker_id: u32,
     pub missing_nodes: Vec<String>,
+    pub direct3d_missing_nodes: Vec<String>,
     pub models: Vec<String>,
     pub clip_visions: Vec<String>,
     pub shape_vaes: Vec<String>,
     pub texture_vaes: Vec<String>,
     pub moge_models: Vec<String>,
     pub bg_models: Vec<String>,
+    pub direct3d_clip_visions: Vec<String>,
+    pub direct3d_512_models: Vec<String>,
+    pub direct3d_1024_models: Vec<String>,
+    pub direct3d_1536_models: Vec<String>,
     /// `RemeshMesh` has the "solid" sign mode (ComfyUI v0.43+).
     pub solid_remesh: bool,
 }
@@ -36,6 +41,8 @@ pub struct MeshWorkerCapabilities {
 pub struct MeshCapabilities {
     /// Empty when at least one worker has every node.
     pub missing_nodes: Vec<String>,
+    /// Missing Direct3D-V3 nodes across workers with Pixal3D nodes (ComfyUI v0.48+).
+    pub direct3d_missing_nodes: Vec<String>,
     /// Union over workers that have every node.
     pub models: Vec<String>,
     pub clip_visions: Vec<String>,
@@ -43,6 +50,10 @@ pub struct MeshCapabilities {
     pub texture_vaes: Vec<String>,
     pub moge_models: Vec<String>,
     pub bg_models: Vec<String>,
+    pub direct3d_clip_visions: Vec<String>,
+    pub direct3d_512_models: Vec<String>,
+    pub direct3d_1024_models: Vec<String>,
+    pub direct3d_1536_models: Vec<String>,
     pub workers: Vec<MeshWorkerCapabilities>,
 }
 
@@ -65,6 +76,11 @@ pub(crate) fn worker_capabilities_from_info(
             .filter(|name| !info[**name].is_object())
             .map(|name| name.to_string())
             .collect(),
+        direct3d_missing_nodes: mesh3d::DIRECT3D_REQUIRED_NODES
+            .iter()
+            .filter(|name| !info[**name].is_object())
+            .map(|name| name.to_string())
+            .collect(),
         models: filtered("UNETLoader", "unet_name", mesh3d::is_pixal3d_unet),
         clip_visions: filtered("CLIPVisionLoader", "clip_name", mesh3d::is_dinov3_naf),
         shape_vaes: filtered("VAELoader", "vae_name", mesh3d::is_trellis2_shape_vae),
@@ -75,6 +91,10 @@ pub(crate) fn worker_capabilities_from_info(
             "bg_removal_name",
             crate::templates::splat::is_birefnet,
         ),
+        direct3d_clip_visions: filtered("CLIPVisionLoader", "clip_name", mesh3d::is_dinov3_vith),
+        direct3d_512_models: filtered("UNETLoader", "unet_name", mesh3d::is_direct3d_512),
+        direct3d_1024_models: filtered("UNETLoader", "unet_name", mesh3d::is_direct3d_1024),
+        direct3d_1536_models: filtered("UNETLoader", "unet_name", mesh3d::is_direct3d_1536),
         solid_remesh: mesh3d::has_solid_remesh(info),
     }
 }
@@ -86,6 +106,17 @@ pub(crate) fn merge_capabilities(workers: Vec<MeshWorkerCapabilities>) -> MeshCa
         .collect();
     let union = |pick: fn(&MeshWorkerCapabilities) -> &Vec<String>| -> Vec<String> {
         let mut all: Vec<String> = complete.iter().flat_map(|w| pick(w).clone()).collect();
+        all.sort();
+        all.dedup();
+        all
+    };
+    let d3d_complete: Vec<&MeshWorkerCapabilities> = complete
+        .iter()
+        .copied()
+        .filter(|w| w.direct3d_missing_nodes.is_empty())
+        .collect();
+    let d3d_union = |pick: fn(&MeshWorkerCapabilities) -> &Vec<String>| -> Vec<String> {
+        let mut all: Vec<String> = d3d_complete.iter().flat_map(|w| pick(w).clone()).collect();
         all.sort();
         all.dedup();
         all
@@ -104,12 +135,31 @@ pub(crate) fn merge_capabilities(workers: Vec<MeshWorkerCapabilities>) -> MeshCa
         } else {
             Vec::new()
         },
+        direct3d_missing_nodes: if !d3d_complete.is_empty() {
+            Vec::new()
+        } else {
+            complete
+                .first()
+                .copied()
+                .or_else(|| workers.first())
+                .map(|w| w.direct3d_missing_nodes.clone())
+                .unwrap_or_else(|| {
+                    mesh3d::DIRECT3D_REQUIRED_NODES
+                        .iter()
+                        .map(|s| s.to_string())
+                        .collect()
+                })
+        },
         models: union(|w| &w.models),
         clip_visions: union(|w| &w.clip_visions),
         shape_vaes: union(|w| &w.shape_vaes),
         texture_vaes: union(|w| &w.texture_vaes),
         moge_models: union(|w| &w.moge_models),
         bg_models: union(|w| &w.bg_models),
+        direct3d_clip_visions: d3d_union(|w| &w.direct3d_clip_visions),
+        direct3d_512_models: d3d_union(|w| &w.direct3d_512_models),
+        direct3d_1024_models: d3d_union(|w| &w.direct3d_1024_models),
+        direct3d_1536_models: d3d_union(|w| &w.direct3d_1536_models),
         workers,
     }
 }
@@ -141,6 +191,49 @@ pub(crate) fn resolve_models(
     } else {
         None
     };
+    let direct3d = if params.direct3d_refine != Direct3DRefineStage::Off {
+        if !worker.direct3d_missing_nodes.is_empty() {
+            return Err(format!(
+                "Direct3D-V3 refinement needs ComfyUI v0.48+ (missing {}).",
+                worker.direct3d_missing_nodes.join(", ")
+            ));
+        }
+        let clip_vision = first(
+            &worker.direct3d_clip_visions,
+            "The DINOv3 ViT-H/16+ encoder for Direct3D-V3 in models/clip_vision",
+        )?;
+        let unet_512 = first(
+            &worker.direct3d_512_models,
+            "The Direct3D-V3 512 model in models/diffusion_models",
+        )?;
+        let unet_1024 = if matches!(
+            params.direct3d_refine,
+            Direct3DRefineStage::Res1024 | Direct3DRefineStage::Res1536
+        ) {
+            Some(first(
+                &worker.direct3d_1024_models,
+                "The Direct3D-V3 1024 model in models/diffusion_models",
+            )?)
+        } else {
+            None
+        };
+        let unet_1536 = if params.direct3d_refine == Direct3DRefineStage::Res1536 {
+            Some(first(
+                &worker.direct3d_1536_models,
+                "The Direct3D-V3 1536 model in models/diffusion_models",
+            )?)
+        } else {
+            None
+        };
+        Some(Direct3DModels {
+            clip_vision,
+            unet_512,
+            unet_1024,
+            unet_1536,
+        })
+    } else {
+        None
+    };
     Ok(MeshModels {
         unet: params.model.clone(),
         clip_vision: first(
@@ -156,6 +249,7 @@ pub(crate) fn resolve_models(
             .cloned()
             .ok_or("MoGe in models/geometry_estimation is missing.")?,
         bg_removal,
+        direct3d,
         solid_remesh: worker.solid_remesh,
     })
 }
@@ -386,14 +480,20 @@ mod tests {
 
     fn object_info() -> Value {
         let mut info = json!({});
-        for node in mesh3d::REQUIRED_NODES {
+        for node in mesh3d::REQUIRED_NODES
+            .iter()
+            .chain(mesh3d::DIRECT3D_REQUIRED_NODES.iter())
+        {
             info[*node] = json!({"input": {"required": {}}});
         }
         info["UNETLoader"]["input"]["required"]["unet_name"] = json!([
             [
                 "idol_fp16.safetensors",
                 "pixal3d_int8_convrot.safetensors",
-                "pixal3d_multiview_int8_convrot.safetensors"
+                "pixal3d_multiview_int8_convrot.safetensors",
+                "direct3d_v3_512_int8_convrot.safetensors",
+                "direct3d_v3_1024_int8_convrot.safetensors",
+                "direct3d_v3_1536_int8_convrot.safetensors"
             ],
             {}
         ]);
@@ -424,6 +524,7 @@ mod tests {
             model: "pixal3d_int8_convrot.safetensors".into(),
             remove_background: true,
             detail: MeshDetail::High,
+            direct3d_refine: Direct3DRefineStage::Off,
             seed: -1,
         }
     }
@@ -470,6 +571,59 @@ mod tests {
             ..params()
         };
         assert!(resolve_models(&w, &p).unwrap().bg_removal.is_none());
+    }
+
+    #[test]
+    fn direct3d_models_resolve_per_stage_and_stay_optional_on_older_comfyui() {
+        let mut info = object_info();
+        info.as_object_mut()
+            .unwrap()
+            .remove("Direct3DV3Conditioning");
+        let older = worker_capabilities_from_info(&info, 0);
+        assert!(older.missing_nodes.is_empty());
+        assert_eq!(older.direct3d_missing_nodes, vec!["Direct3DV3Conditioning"]);
+        // Off still works on ComfyUI < v0.48.
+        assert!(resolve_models(&older, &params())
+            .unwrap()
+            .direct3d
+            .is_none());
+        // Refinement enabled rejects with actionable error.
+        let mut p1024 = MeshParams {
+            direct3d_refine: Direct3DRefineStage::Res1024,
+            ..params()
+        };
+        assert!(resolve_models(&older, &p1024)
+            .unwrap_err()
+            .contains("Direct3DV3Conditioning"));
+
+        // With ComfyUI v0.48 nodes present, resolve stages cleanly and report missing UNet files.
+        let ready_worker = worker_capabilities_from_info(&object_info(), 0);
+        let d3d = resolve_models(&ready_worker, &p1024)
+            .unwrap()
+            .direct3d
+            .unwrap();
+        assert_eq!(d3d.unet_512, "direct3d_v3_512_int8_convrot.safetensors");
+        assert_eq!(
+            d3d.unet_1024.as_deref(),
+            Some("direct3d_v3_1024_int8_convrot.safetensors")
+        );
+        assert!(d3d.unet_1536.is_none());
+
+        p1024.direct3d_refine = Direct3DRefineStage::Res1536;
+        let d3d_1536 = resolve_models(&ready_worker, &p1024)
+            .unwrap()
+            .direct3d
+            .unwrap();
+        assert_eq!(
+            d3d_1536.unet_1536.as_deref(),
+            Some("direct3d_v3_1536_int8_convrot.safetensors")
+        );
+
+        let mut missing_1536 = ready_worker;
+        missing_1536.direct3d_1536_models.clear();
+        assert!(resolve_models(&missing_1536, &p1024)
+            .unwrap_err()
+            .contains("Direct3D-V3 1536"));
     }
 
     #[test]
