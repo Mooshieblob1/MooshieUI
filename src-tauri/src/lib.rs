@@ -12,6 +12,7 @@ pub mod commands;
 pub mod config;
 #[cfg(any(feature = "desktop", test))]
 pub mod deep_link;
+pub mod download;
 pub mod eagle;
 pub mod error;
 pub mod gallery_index;

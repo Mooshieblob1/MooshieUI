@@ -341,55 +341,58 @@ async fn download_to(
     label: &str,
     progress: &(dyn Fn(&str, u64, u64, bool) + Sync),
 ) -> Result<(), AppError> {
-    use tokio::io::AsyncWriteExt;
-    let resp = tokio::time::timeout(std::time::Duration::from_secs(30), client.get(url).send())
-        .await
-        .map_err(|_| AppError::LlmError("Download timed out while connecting".into()))?
-        .map_err(|e| AppError::LlmError(format!("Download failed: {e}")))?;
-    if !resp.status().is_success() {
-        return Err(AppError::LlmError(format!(
-            "Download returned {}",
-            resp.status()
-        )));
-    }
-    let total = resp.content_length().unwrap_or(0);
-    let mut file = tokio::fs::File::create(dest).await?;
-    progress(label, 0, total, false);
-    // Stream to disk; on any error remove the partial file so a retry starts clean.
-    let stream_result: Result<u64, AppError> = async {
-        let mut downloaded = 0u64;
-        let mut last_emit = 0u64;
-        let mut resp = resp;
-        // A stalled connection (no bytes for 60s) errors out rather than hanging
-        // forever — the shared http_client has no read timeout of its own.
-        loop {
-            let chunk = tokio::time::timeout(std::time::Duration::from_secs(60), resp.chunk())
-                .await
-                .map_err(|_| AppError::LlmError("Download stalled (no data for 60s)".into()))?
-                .map_err(|e| AppError::LlmError(format!("Download read error: {e}")))?;
-            let Some(chunk) = chunk else { break };
-            file.write_all(&chunk).await?;
-            downloaded += chunk.len() as u64;
-            if downloaded - last_emit > 1024 * 1024 || downloaded == total {
-                last_emit = downloaded;
-                progress(label, downloaded, total, false);
+    let part = crate::comfyui::client::partial_download_path(dest);
+    let url_key = crate::comfyui::client::redact_url_for_display(url);
+    let res = crate::download::download_resumable(
+        &part,
+        &url_key,
+        label,
+        crate::download::STALL_TIMEOUT,
+        crate::download::RESPONSE_TIMEOUT,
+        crate::download::MAX_TRANSIENT_RETRIES,
+        |resume| {
+            let client = client.clone();
+            let url = url.to_string();
+            async move {
+                let mut req = client.get(&url);
+                if let Some(r) = resume {
+                    req = r.apply_to_builder(req);
+                }
+                req.send()
+                    .await
+                    .map_err(|e| AppError::HttpError(e.without_url()))
             }
-        }
-        file.flush().await?;
-        Ok(downloaded)
-    }
-    .await;
-    match stream_result {
-        Ok(downloaded) => {
-            progress(label, downloaded, total, true);
+        },
+        |resp| {
+            if !resp.status().is_success() {
+                return Err(AppError::LlmError(format!(
+                    "Download returned {}",
+                    resp.status()
+                )));
+            }
             Ok(())
-        }
-        Err(e) => {
-            drop(file);
-            let _ = tokio::fs::remove_file(dest).await;
-            Err(e)
-        }
+        },
+        |downloaded, total| progress(label, downloaded, total, false),
+        || false,
+    )
+    .await
+    .map_err(|e| match e {
+        AppError::LlmError(_) => e,
+        other => AppError::LlmError(other.to_string()),
+    })?;
+
+    if let Err(e) =
+        crate::comfyui::client::check_download_length(label, res.downloaded, res.expected_len)
+    {
+        crate::download::cleanup_partial_download(&part);
+        return Err(AppError::LlmError(e.to_string()));
     }
+    if let Err(e) = std::fs::rename(&part, dest) {
+        crate::download::cleanup_partial_download(&part);
+        return Err(e.into());
+    }
+    progress(label, res.downloaded, res.expected_len.unwrap_or(0), true);
+    Ok(())
 }
 
 pub use catalog::{LlmCatalogEntry, LlmVariant};

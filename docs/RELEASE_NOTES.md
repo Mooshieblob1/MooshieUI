@@ -1,3 +1,14 @@
+## What's New in v2.4.27
+
+### ComfyUI Updater, Startup Recovery & Shutdown Reliability
+- **ComfyUI update lock race fixed**: separated explicit ComfyUI setup, update, and rollback runs from background Python tooling refreshes so starting an update right after launch waits cleanly instead of failing with an "already running" error, and added command timeouts and shared CUDA probe reuse to avoid stalled refreshes.
+- **No false startup crash modal during updates**: tracked ComfyUI server launch generations so intentionally stopping or restarting ComfyUI during an update no longer triggers a stale **ComfyUI failed to start** modal.
+- **Incomplete update status & live updater progress**: distinguished interrupted ComfyUI updates (**Incomplete ComfyUI update** / **Finish update**) from version upgrades in both the sidebar version badge and **Settings > Performance**, routed **Settings > Performance** updates through the shared updater store, and surfaced live update logs and dismissible progress across the badge, Settings, and crash modal.
+- **Startup crash dialog & banner UX**: added **Copy diagnostics** (under **Technical details**) and **Report this error** to the **ComfyUI failed to start** dialog, removed duplicate technical detail sections, added Escape-to-close, and compacted the startup error banner with a **Details** button.
+- **Window close shutdown hang fixed**: bounded media tool and exit shutdown cleanup with timeouts and non-blocking process-stop lock acquisition so closing the app window no longer stalls when background tasks are busy.
+
+---
+
 ## What's New in v2.4.26
 
 ### Native INT8 & INT8-ConvRot Loading
