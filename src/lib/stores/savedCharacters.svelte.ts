@@ -38,6 +38,12 @@ import {
   syncAttachedCharacterReferences,
   type AttachCharacterReferencesResult,
 } from "../utils/characterPreciseRef.js";
+import {
+  applyPlainCharacterInsert,
+  normalizeBoxCharacterPrompt,
+  type CharacterGender,
+  type CharacterSceneActionMode,
+} from "../utils/characterSceneInsert.js";
 
 const STORAGE_KEY = "mooshieui.savedCharacters.v1";
 /** Per-device view setting, kept out of the synced cards. */
@@ -953,26 +959,37 @@ class SavedCharactersStore {
     return { added: added.length, skipped };
   }
 
-  /** True when the character's text is already in the prompt or a character box. */
+  /** True when the character's text is already in the prompt or an enabled character box. */
   isInPrompt(character: SavedCharacter): boolean {
     const lower = character.prompt.trim().toLowerCase();
+    if (!lower) return false;
     if (generation.positivePrompt.toLowerCase().includes(lower)) return true;
     if (!generation.isNovelAi || !generation.novelAiModel?.v4Prompt) return false;
-    return generation.novelaiSettings.characters.some(
-      (b) => b.prompt.trim().toLowerCase() === lower,
-    );
+    const boxLower = normalizeBoxCharacterPrompt(character.prompt).toLowerCase();
+    return generation.novelaiSettings.characters.some((b) => {
+      if (!b.enabled) return false;
+      const t = b.prompt.trim().toLowerCase();
+      return t === lower || (boxLower !== "" && t === boxLower);
+    });
   }
 
   /**
-   * Where a NovelAI V4+ character box can take the character: the index of an
-   * empty box to fill, or -1 for a new one. Null when the character goes into
-   * the positive prompt instead (not NovelAI, an older model, or every slot
-   * taken).
+   * Where a NovelAI V4+ character box can take the character: `replaceBoxIndex`
+   * when replacing an explicit box, otherwise the index of an empty box to
+   * fill or `-1` for a new one. Null when the character goes into the positive
+   * prompt instead (not NovelAI, an older model, or every slot taken).
    */
-  boxTarget(): { index: number; boxNegative: boolean } | null {
+  boxTarget(replaceBoxIndex?: number | null): { index: number; boxNegative: boolean } | null {
     if (!generation.isNovelAi || !generation.novelAiModel?.v4Prompt) return null;
     const boxes = generation.novelaiSettings.characters;
     const boxNegative = generation.novelAiModel.characterNegatives;
+    if (
+      replaceBoxIndex != null &&
+      replaceBoxIndex >= 0 &&
+      replaceBoxIndex < boxes.length
+    ) {
+      return { index: replaceBoxIndex, boxNegative };
+    }
     const empty = boxes.findIndex((b) => b.prompt.trim() === "");
     if (empty !== -1) return { index: empty, boxNegative };
     if (boxes.length < novelAiMaxCharacters(generation.checkpoint)) {
@@ -982,40 +999,91 @@ class SavedCharactersStore {
   }
 
   /**
-   * Put a saved character into the current prompt as it is. NovelAI models
-   * with character prompts get it as its own character box while there is
-   * room, with its UC in that box's undesired content; everything else
-   * appends it to the positive prompt and its UC to the negative prompt.
+   * Put a saved character into the current prompt as it is. Defaults to `"add"`
+   * for multi-character callers; UI scene actions pass `"replace"` or `"add"`
+   * explicitly (with optional box/gender targets).
    */
-  insert(character: SavedCharacter): CharacterInsertResult {
+  insert(
+    character: SavedCharacter,
+    options?: {
+      mode?: CharacterSceneActionMode;
+      targetBoxIndex?: number | null;
+      replaceGender?: CharacterGender | null;
+    },
+  ): CharacterInsertResult {
     if (this.isInPrompt(character)) return "duplicate";
-    const text = character.prompt.trim();
-    const negative = character.negative.trim();
-    const target = this.boxTarget();
-    if (target) {
-      this.writeBox(target.index, text, target.boxNegative ? negative : "");
-      if (!target.boxNegative) this.appendNegative(negative);
-      return "novelai_character";
+    const usesBoxes = Boolean(generation.isNovelAi && generation.novelAiModel?.v4Prompt);
+    const boxNegative = Boolean(generation.novelAiModel?.characterNegatives);
+    const boxes = generation.novelaiSettings.characters.map((c, index) => ({
+      index,
+      prompt: c.prompt,
+      enabled: c.enabled,
+    }));
+    const applied = applyPlainCharacterInsert({
+      prompt: generation.positivePrompt,
+      negative: generation.negativePrompt,
+      usesBoxes,
+      boxNegative,
+      boxes,
+      maxBoxes: usesBoxes ? novelAiMaxCharacters(generation.checkpoint) : 0,
+      character: { prompt: character.prompt, negative: character.negative },
+      mode: options?.mode ?? "add",
+      targetBoxIndex: options?.targetBoxIndex,
+      replaceGender: options?.replaceGender,
+      otherSavedCards: this.currentCharacters
+        .filter((c) => c.id !== character.id)
+        .map((c) => ({ id: c.id, prompt: c.prompt, negative: c.negative })),
+    });
+    generation.positivePrompt = applied.prompt;
+    generation.negativePrompt = applied.negative;
+    if (applied.boxWrite) {
+      this.writeBox(applied.boxWrite.index, applied.boxWrite.prompt, applied.boxWrite.negative);
     }
-    generation.positivePrompt = joinPrompt(generation.positivePrompt, text);
-    this.appendNegative(negative);
     generation.saveSettings();
-    return "prompt";
+    return applied.boxWrite ? "novelai_character" : "prompt";
   }
 
   /**
    * Write a reviewed LLM merge. Only the fields passed are written, so a row
-   * the user unticked keeps what is there now. `character` (box mode) goes
-   * into the box `boxTarget` picks at apply time.
+   * the user unticked keeps what is there now. When `opts.replaceBoxIndex` is
+   * given, that NovelAI box is updated in place (keeping untouched fields and
+   * allowing `characterNegative: ""` to clear the old UC).
    */
-  applyMerge(fields: {
-    prompt?: string;
-    negative?: string;
-    character?: string;
-    characterNegative?: string;
-  }): void {
+  applyMerge(
+    fields: {
+      prompt?: string;
+      negative?: string;
+      character?: string;
+      characterNegative?: string;
+    },
+    opts?: { replaceBoxIndex?: number | null },
+  ): void {
     if (fields.prompt !== undefined) generation.positivePrompt = fields.prompt;
     if (fields.negative !== undefined) generation.negativePrompt = fields.negative;
+
+    const replaceIdx = opts?.replaceBoxIndex;
+    const boxes = generation.novelaiSettings.characters;
+    if (
+      generation.isNovelAi &&
+      generation.novelAiModel?.v4Prompt &&
+      replaceIdx != null &&
+      replaceIdx >= 0 &&
+      replaceIdx < boxes.length
+    ) {
+      const boxNegative = generation.novelAiModel.characterNegatives;
+      const existing = boxes[replaceIdx];
+      const nextPrompt = fields.character !== undefined ? fields.character : existing.prompt;
+      const nextNeg =
+        boxNegative && fields.characterNegative !== undefined
+          ? fields.characterNegative
+          : existing.negative_prompt;
+      if (fields.character !== undefined || (boxNegative && fields.characterNegative !== undefined)) {
+        this.writeBox(replaceIdx, nextPrompt, nextNeg);
+      }
+      generation.saveSettings();
+      return;
+    }
+
     const target = fields.character ? this.boxTarget() : null;
     if (target && fields.character) {
       this.writeBox(target.index, fields.character, target.boxNegative ? (fields.characterNegative ?? "") : "");
@@ -1036,14 +1104,6 @@ class SavedCharactersStore {
         characters: [...generation.novelaiSettings.characters, { ...createNovelAiCharacter(), ...box }],
       });
     }
-  }
-
-  /** Add to the main negative prompt unless it is empty or already there. */
-  private appendNegative(negative: string): void {
-    if (!negative) return;
-    if (generation.negativePrompt.toLowerCase().includes(negative.toLowerCase())) return;
-    generation.negativePrompt = joinPrompt(generation.negativePrompt, negative);
-    generation.saveSettings();
   }
 
   loadSettings(): void {

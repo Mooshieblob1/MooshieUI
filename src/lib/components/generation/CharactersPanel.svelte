@@ -21,12 +21,12 @@
   } from "../../stores/savedCharacters.svelte.js";
   import {
     attachCharacterPreciseReferences,
-    pruneUnrelatedAttachedCharacterReferences,
-    removeAttachedCharacterReferences,
+    formatCharacterReferenceToast,
+    syncCharacterReferencesAfterSceneApply,
   } from "../../utils/characterPreciseRef.js";
   import { effectiveCharacterPreciseReferences } from "../../utils/characterPreciseRefLogic.js";
   import { PRECISE_REFERENCE_COST } from "../../utils/novelaiCost.js";
-  import { NOVELAI_MAX_DIRECTOR_REFERENCES } from "../../utils/novelaiModels.js";
+  import { NOVELAI_MAX_DIRECTOR_REFERENCES, novelAiMaxCharacters } from "../../utils/novelaiModels.js";
   import {
     interrogateGalleryImage,
     interrogateImage,
@@ -41,7 +41,13 @@
   import { imageBytesToBase64, loadOutputImageForGenerationInput } from "../../utils/galleryActions.js";
   import { portal } from "../../utils/portal.js";
   import { mapLlmError } from "../../utils/llmError.js";
-  import type { CharacterMergeResult } from "../../utils/characterMerge.js";
+  import type { CharacterMergeMode, CharacterMergeResult } from "../../utils/characterMerge.js";
+  import {
+    analyzeSceneForCharacter,
+    type CharacterGender,
+    type CharacterSceneActionMode,
+  } from "../../utils/characterSceneInsert.js";
+  import ContextMenu, { type ContextMenuItem } from "../ui/ContextMenu.svelte";
   import CharacterMergeModal from "./CharacterMergeModal.svelte";
   import CharacterPortraitModal from "./CharacterPortraitModal.svelte";
   import CharacterEditModal from "./CharacterEditModal.svelte";
@@ -132,18 +138,218 @@
   let copyingId = $state<string | null>(null);
   let importInput = $state<HTMLInputElement | null>(null);
 
+  interface UseCharacterIntent {
+    mode: CharacterSceneActionMode;
+    targetBoxIndex: number | null;
+    replaceGender?: CharacterGender | null;
+    targetLabel?: string;
+  }
+
   /** Character being refreshed from the prompt right now. */
   let updatingId = $state<string | null>(null);
+  let remerging = $state(false);
+  let useMenu = $state<{ character: SavedCharacter; x: number; y: number } | null>(null);
+  let lastClosedMenuCharId: string | null = null;
   let review = $state<{
+    revision: number;
     character: SavedCharacter;
+    mode: CharacterMergeMode;
+    targetBoxIndex: number | null;
+    replaceBoxNumber: number | null;
+    targetLabel: string;
+    replaceGender: CharacterGender | null;
     before: { prompt: string; negative: string };
+    beforeBox: { prompt: string; negative: string } | null;
     result: CharacterMergeResult;
     boxMode: boolean;
     boxNegative: boolean;
+    wasBlankPrompt: boolean;
   } | null>(null);
 
   const architecture = $derived(savedCharacters.currentArchitecture);
   const archLabel = $derived(architecture ? architectureLabel(architecture) : "");
+
+  const sceneState = $derived.by(() => {
+    const usesBoxes = Boolean(generation.isNovelAi && generation.novelAiModel?.v4Prompt);
+    const boxes = usesBoxes
+      ? generation.novelaiSettings.characters.map((c, index) => ({
+          index,
+          prompt: c.prompt,
+          enabled: c.enabled,
+        }))
+      : [];
+    return analyzeSceneForCharacter({
+      prompt: generation.positivePrompt,
+      usesBoxes,
+      boxes,
+      maxBoxes: usesBoxes ? novelAiMaxCharacters(generation.checkpoint) : 0,
+      savedCards: savedCharacters.currentCharacters,
+    });
+  });
+
+  const canSmartMerge = $derived(promptAssistant.isAvailable && Boolean(generation.positivePrompt.trim()));
+
+  const useMenuItems = $derived.by((): ContextMenuItem[] => {
+    const menu = useMenu;
+    if (!menu) return [];
+    const char = menu.character;
+    const items: ContextMenuItem[] = [];
+    const nextAddSlot = (() => {
+      if (!sceneState.usesBoxes) return null;
+      const boxes = generation.novelaiSettings.characters;
+      const empty = boxes.findIndex((b) => b.prompt.trim() === "");
+      return empty !== -1 ? empty + 1 : boxes.length + 1;
+    })();
+    const addDisabled = sceneState.usesBoxes && !sceneState.canAddBox;
+    const addHint = addDisabled ? locale.t("characters.menu.slots_full") : undefined;
+    const addLabel =
+      sceneState.usesBoxes && sceneState.filledBoxes.length >= 1 && nextAddSlot
+        ? locale.t("characters.menu.add_slot", { n: String(nextAddSlot) })
+        : locale.t("characters.menu.add_extra");
+
+    if (sceneState.kind === "single") {
+      const box =
+        sceneState.singleBoxIndex !== null
+          ? sceneState.filledBoxes.find((b) => b.index === sceneState.singleBoxIndex)
+          : undefined;
+      const targetLabel = box
+        ? box.label || locale.t("generation.novelai.characters.label", { index: String(box.displayNumber) })
+        : sceneState.singleTargetLabel;
+      const replaceLabel = targetLabel
+        ? locale.t("characters.menu.replace_target", { target: targetLabel })
+        : locale.t("characters.menu.replace_generic");
+      const replaceIntent: UseCharacterIntent = {
+        mode: "replace",
+        targetBoxIndex: sceneState.singleBoxIndex,
+        targetLabel,
+      };
+      const addIntent: UseCharacterIntent = { mode: "add", targetBoxIndex: null };
+      items.push({
+        label: replaceLabel,
+        hint: box ? locale.t("generation.novelai.characters.label", { index: String(box.displayNumber) }) : undefined,
+        action: () => void useWithIntent(char, replaceIntent),
+      });
+      items.push({
+        label: addLabel,
+        hint: addHint,
+        disabled: addDisabled,
+        action: () => void useWithIntent(char, addIntent),
+      });
+      if (canSmartMerge) {
+        items.push({
+          label: locale.t("characters.menu.insert_plain_replace"),
+          separator: true,
+          action: () => insertPlainWithIntent(char, replaceIntent),
+        });
+        items.push({
+          label: locale.t("characters.menu.insert_plain_add"),
+          hint: addHint,
+          disabled: addDisabled,
+          action: () => insertPlainWithIntent(char, addIntent),
+        });
+      }
+      return items;
+    }
+
+    if (sceneState.kind === "multi") {
+      const replaceTargets: Array<{ label: string; hint?: string; intent: UseCharacterIntent }> = [];
+      if (sceneState.usesBoxes && sceneState.filledBoxes.length > 0) {
+        for (const box of sceneState.filledBoxes) {
+          replaceTargets.push({
+            label: locale.t("characters.menu.replace_slot", { n: String(box.displayNumber) }),
+            hint: box.label,
+            intent: {
+              mode: "replace",
+              targetBoxIndex: box.index,
+              targetLabel: locale.t("generation.novelai.characters.label", { index: String(box.displayNumber) }),
+            },
+          });
+        }
+      } else {
+        const seenGenders = new Set<CharacterGender>();
+        const distinctTags = sceneState.baseCountTags.filter((t) => {
+          if (seenGenders.has(t.kind)) return false;
+          seenGenders.add(t.kind);
+          return true;
+        });
+        if (distinctTags.length >= 2) {
+          for (const tag of distinctTags) {
+            replaceTargets.push({
+              label: locale.t("characters.menu.replace_target", { target: tag.raw }),
+              intent: {
+                mode: "replace",
+                targetBoxIndex: null,
+                replaceGender: tag.kind,
+                targetLabel: tag.raw,
+              },
+            });
+          }
+        } else {
+          replaceTargets.push({
+            label: locale.t("characters.menu.replace_generic"),
+            intent: {
+              mode: "replace",
+              targetBoxIndex: null,
+              replaceGender: distinctTags[0]?.kind ?? null,
+              targetLabel: distinctTags[0]?.raw ?? "",
+            },
+          });
+        }
+      }
+
+      for (const target of replaceTargets) {
+        items.push({
+          label: target.label,
+          hint: target.hint,
+          action: () => void useWithIntent(char, target.intent),
+        });
+      }
+      const addIntent: UseCharacterIntent = { mode: "add", targetBoxIndex: null };
+      items.push({
+        label: addLabel,
+        hint: addHint,
+        disabled: addDisabled,
+        separator: true,
+        action: () => void useWithIntent(char, addIntent),
+      });
+      if (canSmartMerge) {
+        const plainChildren: ContextMenuItem[] = [
+          ...replaceTargets.map((target) => ({
+            label: target.label,
+            hint: target.hint,
+            action: () => insertPlainWithIntent(char, target.intent),
+          })),
+          {
+            label: addLabel,
+            hint: addHint,
+            disabled: addDisabled,
+            separator: true,
+            action: () => insertPlainWithIntent(char, addIntent),
+          },
+        ];
+        items.push({
+          label: locale.t("characters.insert_plain"),
+          separator: true,
+          children: plainChildren,
+        });
+      }
+      return items;
+    }
+
+    const addIntent: UseCharacterIntent = { mode: "add", targetBoxIndex: null };
+    items.push({
+      label: locale.t("characters.use"),
+      action: () => void useWithIntent(char, addIntent),
+    });
+    if (canSmartMerge) {
+      items.push({
+        label: locale.t("characters.insert_plain"),
+        separator: true,
+        action: () => insertPlainWithIntent(char, addIntent),
+      });
+    }
+    return items;
+  });
 
   /**
    * Top-level cards with their variants. While searching, a group shows when
@@ -200,46 +406,19 @@
   );
 
   /**
-   * After Use, attach the character's Precise Reference image(s) when opted in
-   * on models that take one. Vibe Transfer and Precise Reference cannot go
-   * together, so active vibes stay intact.
+   * After Use or Replace, prune unrelated saved-character Precise References
+   * when replacing/starting fresh, then attach the character's own Precise
+   * Reference image(s) when opted in. Vibe Transfer stays intact.
    */
-  async function attachReference(character: SavedCharacter, opts?: { pruneUnrelated?: boolean }) {
-    if (!canReference) return;
-    if (opts?.pruneUnrelated) {
-      pruneUnrelatedAttachedCharacterReferences(new Set([character.id]));
-    }
-    if (!character.usePreciseReference) {
-      void removeAttachedCharacterReferences(character.id, {
-        legacySources: [character, ...(character.preciseReferences ?? [])],
-      });
-      return;
-    }
-    if (effectiveCharacterPreciseReferences(character).length === 0) return;
-    const res = await attachCharacterPreciseReferences([character], {
-      requireEnabled: true,
-      forceReplaceVibes: false,
-      autoAttached: true,
-    });
-    if (res.skippedVibes) {
-      gallery.showToast(locale.t("characters.toast.reference_vibes", { name: character.name }), "info");
-      return;
-    }
-    if (res.skippedFull && res.addedBase64s.length === 0 && res.replacedCount === 0) {
-      gallery.showToast(locale.t("characters.toast.reference_full", { name: character.name }), "info");
-      return;
-    }
-    if (res.addedBase64s.length > 0) {
-      gallery.showToast(
-        res.addedBase64s.length > 1
-          ? locale.t("characters.references.toast_attached_use", {
-              name: character.name,
-              count: String(res.addedBase64s.length),
-            })
-          : locale.t("characters.toast.reference_added", { name: character.name }),
-        "success",
-      );
-    }
+  async function syncReferencesAfterUse(character: SavedCharacter, opts?: { pruneUnrelated?: boolean }) {
+    const res = await syncCharacterReferencesAfterSceneApply(
+      character,
+      savedCharacters.characters,
+      savedCharacters.currentArchitecture,
+      opts,
+    );
+    const toast = formatCharacterReferenceToast(character.name, res);
+    if (toast) gallery.showToast(locale.t(toast.key, toast.params), toast.type);
   }
 
   /** Attach the card's Precise Reference image(s) directly without altering the prompt. */
@@ -1043,43 +1222,138 @@
     });
   }
 
+  function openUseMenu(character: SavedCharacter, anchorEl: HTMLElement) {
+    if (lastClosedMenuCharId === character.id) {
+      lastClosedMenuCharId = null;
+      return;
+    }
+    lastClosedMenuCharId = null;
+    const wrapper = anchorEl.parentElement ?? anchorEl;
+    const rect = wrapper.getBoundingClientRect();
+    useMenu = { character, x: rect.left, y: rect.bottom + 4 };
+  }
+
+  function onPrimaryUseClick(character: SavedCharacter, anchorEl: HTMLElement) {
+    if (sceneState.kind === "multi") {
+      openUseMenu(character, anchorEl);
+      return;
+    }
+    if (sceneState.kind === "single") {
+      void useWithIntent(character, {
+        mode: "replace",
+        targetBoxIndex: sceneState.singleBoxIndex,
+        targetLabel: sceneState.singleTargetLabel,
+      });
+      return;
+    }
+    void useWithIntent(character, { mode: "add", targetBoxIndex: null });
+  }
+
+  function primaryUseTooltip(): string {
+    if (sceneState.kind === "single") {
+      return locale.t(canSmartMerge ? "characters.replace_smart_tip" : "characters.replace_tip");
+    }
+    if (sceneState.kind === "multi") {
+      return locale.t("characters.use_multi_tip");
+    }
+    return locale.t(canSmartMerge ? "characters.use_smart_tip" : "characters.use_tip");
+  }
+
+  async function runCharacterMerge(
+    character: SavedCharacter,
+    intent: UseCharacterIntent,
+    before: { prompt: string; negative: string },
+  ) {
+    const boxTargetIndex = intent.mode === "replace" ? intent.targetBoxIndex : null;
+    const target = savedCharacters.boxTarget(boxTargetIndex);
+    const activeEntries = generation.novelaiSettings.characters
+      .map((c, index) => ({
+        index,
+        prompt: c.prompt,
+        negative: c.negative_prompt,
+        enabled: c.enabled,
+      }))
+      .filter((c) => c.enabled && c.prompt.trim() !== "");
+    const llmReplaceIdx =
+      intent.mode === "replace" && boxTargetIndex != null
+        ? activeEntries.findIndex((e) => e.index === boxTargetIndex)
+        : -1;
+    const beforeBox =
+      intent.mode === "replace" &&
+      boxTargetIndex != null &&
+      generation.novelaiSettings.characters[boxTargetIndex]
+        ? {
+            prompt: generation.novelaiSettings.characters[boxTargetIndex].prompt,
+            negative: generation.novelaiSettings.characters[boxTargetIndex].negative_prompt,
+          }
+        : null;
+    const replaceBoxNumber = target
+      ? boxTargetIndex != null
+        ? boxTargetIndex + 1
+        : target.index >= 0
+          ? target.index + 1
+          : generation.novelaiSettings.characters.length + 1
+      : null;
+
+    const result = await promptAssistant.mergeCharacter({
+      prompt: before.prompt,
+      negative: before.negative,
+      character,
+      mode: intent.mode,
+      ...(intent.replaceGender ? { replaceTargetHint: `1${intent.replaceGender}` } : {}),
+      box: target
+        ? {
+            boxes: activeEntries.map((c) => c.prompt),
+            boxNegative: target.boxNegative,
+            replaceBoxIndex: llmReplaceIdx >= 0 ? llmReplaceIdx : null,
+          }
+        : null,
+      memory: memoryContext(savedCharacters.memoryOf(character)),
+    });
+
+    return {
+      result,
+      targetBoxIndex: intent.mode === "replace" ? boxTargetIndex : null,
+      replaceBoxNumber,
+      beforeBox,
+      boxMode: target !== null,
+      boxNegative: target?.boxNegative ?? false,
+    };
+  }
+
   /**
    * Have the prompt assistant work the character into the prompt, then review
-   * it. Without an assistant, or with nothing in the prompt to merge into,
-   * there is nothing to resolve, so it inserts the saved text as is.
+   * it. Without an assistant, or with nothing in the base prompt to merge into,
+   * there is nothing to resolve, so it applies the plain insert directly.
    */
-  async function use(character: SavedCharacter) {
-    if (mergingId) return;
+  async function useWithIntent(character: SavedCharacter, intent: UseCharacterIntent) {
+    if (mergingId || updatingId || remerging) return;
     if (savedCharacters.isInPrompt(character)) {
       gallery.showToast(locale.t("characters.toast.already_in_prompt", { name: character.name }), "info");
       return;
     }
     if (!promptAssistant.isAvailable || !generation.positivePrompt.trim()) {
-      insertPlain(character);
+      insertPlainWithIntent(character, intent);
       return;
     }
-    const target = savedCharacters.boxTarget();
     const before = { prompt: generation.positivePrompt, negative: generation.negativePrompt };
     mergingId = character.id;
     try {
-      const result = await promptAssistant.mergeCharacter({
-        prompt: before.prompt,
-        negative: before.negative,
-        character,
-        box: target
-          ? {
-              boxes: generation.activeNovelAiCharacters.map((c) => c.prompt),
-              boxNegative: target.boxNegative,
-            }
-          : null,
-        memory: memoryContext(savedCharacters.memoryOf(character)),
-      });
+      const merged = await runCharacterMerge(character, intent, before);
       review = {
+        revision: 1,
         character,
+        mode: intent.mode,
+        targetBoxIndex: merged.targetBoxIndex,
+        replaceBoxNumber: merged.replaceBoxNumber,
+        targetLabel: intent.targetLabel ?? (intent.mode === "replace" ? sceneState.singleTargetLabel : ""),
+        replaceGender: intent.replaceGender ?? null,
         before,
-        result,
-        boxMode: target !== null,
-        boxNegative: target?.boxNegative ?? false,
+        beforeBox: merged.beforeBox,
+        result: merged.result,
+        boxMode: merged.boxMode,
+        boxNegative: merged.boxNegative,
+        wasBlankPrompt: false,
       };
     } catch (e) {
       console.error("Character merge failed:", e);
@@ -1095,44 +1369,130 @@
     }
   }
 
+  async function switchReviewMode(nextMode: CharacterMergeMode) {
+    const current = review;
+    if (!current || remerging || current.mode === nextMode) return;
+    const nextBoxIndex =
+      nextMode === "replace"
+        ? current.targetBoxIndex ?? sceneState.singleBoxIndex ?? sceneState.filledBoxes[0]?.index ?? null
+        : null;
+    const nextBox =
+      nextBoxIndex !== null
+        ? sceneState.filledBoxes.find((b) => b.index === nextBoxIndex)
+        : undefined;
+    const nextTargetLabel =
+      nextMode === "replace"
+        ? nextBox
+          ? nextBox.label || locale.t("generation.novelai.characters.label", { index: String(nextBox.displayNumber) })
+          : current.targetLabel || sceneState.singleTargetLabel
+        : "";
+    remerging = true;
+    try {
+      const merged = await runCharacterMerge(
+        current.character,
+        {
+          mode: nextMode,
+          targetBoxIndex: nextBoxIndex,
+          replaceGender: current.replaceGender,
+          targetLabel: nextTargetLabel,
+        },
+        current.before,
+      );
+      if (review !== current) return;
+      review = {
+        ...current,
+        revision: current.revision + 1,
+        mode: nextMode,
+        targetBoxIndex: merged.targetBoxIndex,
+        replaceBoxNumber: merged.replaceBoxNumber,
+        targetLabel: nextTargetLabel,
+        beforeBox: merged.beforeBox,
+        result: merged.result,
+        boxMode: merged.boxMode,
+        boxNegative: merged.boxNegative,
+      };
+    } catch (e) {
+      console.error("Character merge mode switch failed:", e);
+      const msg = String(e);
+      gallery.showToast(
+        msg.includes("invalid_character_merge")
+          ? locale.t("characters.toast.merge_invalid")
+          : mapLlmError(msg),
+        "error",
+      );
+    } finally {
+      remerging = false;
+    }
+  }
+
   function applyReview(fields: { prompt?: string; negative?: string; character?: string; characterNegative?: string }) {
     const r = review;
-    if (!r) return;
-    review = null;
-    // The merge was written against the prompt as it was; applying it over
-    // edits made since would silently undo them.
-    if (generation.positivePrompt !== r.before.prompt || generation.negativePrompt !== r.before.negative) {
+    if (!r || remerging) return;
+    const currentBox =
+      r.mode === "replace" && r.targetBoxIndex !== null
+        ? generation.novelaiSettings.characters[r.targetBoxIndex]
+        : null;
+    // The merge was written against the prompt and target box as they were;
+    // applying it over edits made since would silently undo them.
+    if (
+      generation.positivePrompt !== r.before.prompt ||
+      generation.negativePrompt !== r.before.negative ||
+      (r.beforeBox !== null &&
+        (!currentBox ||
+          currentBox.prompt !== r.beforeBox.prompt ||
+          currentBox.negative_prompt !== r.beforeBox.negative))
+    ) {
+      review = null;
       gallery.showToast(locale.t("characters.toast.prompt_changed", { name: r.character.name }), "error");
       return;
     }
-    savedCharacters.applyMerge(fields);
+    review = null;
+    savedCharacters.applyMerge(fields, {
+      replaceBoxIndex: r.mode === "replace" ? r.targetBoxIndex : null,
+    });
+    const isReplace = r.mode === "replace";
+    const key = isReplace
+      ? r.boxMode && (fields.character !== undefined || fields.characterNegative !== undefined)
+        ? "characters.toast.replaced_box"
+        : "characters.toast.replaced_prompt"
+      : r.boxMode && fields.character
+        ? "characters.toast.added_character_box"
+        : "characters.toast.added_prompt";
     gallery.showToast(
-      locale.t(
-        r.boxMode && fields.character ? "characters.toast.added_character_box" : "characters.toast.added_prompt",
-        { name: r.character.name },
-      ),
+      locale.t(key, { name: r.character.name, n: String(r.replaceBoxNumber ?? 1) }),
       "success",
     );
-    void attachReference(r.character);
+    void syncReferencesAfterUse(r.character, { pruneUnrelated: isReplace || r.wasBlankPrompt });
   }
 
-  function insertPlain(character: SavedCharacter) {
+  function insertPlainWithIntent(character: SavedCharacter, intent: UseCharacterIntent) {
     review = null;
     const wasBlankPrompt =
       !generation.positivePrompt.trim() &&
       !generation.novelaiSettings.characters.some((c) => c.prompt.trim() !== "");
-    const result = savedCharacters.insert(character);
+    const result = savedCharacters.insert(character, {
+      mode: intent.mode,
+      targetBoxIndex: intent.mode === "replace" ? intent.targetBoxIndex : null,
+      replaceGender: intent.replaceGender,
+    });
+    const boxNum = intent.targetBoxIndex != null ? intent.targetBoxIndex + 1 : 1;
     const key =
       result === "duplicate"
         ? "characters.toast.already_in_prompt"
-        : result === "novelai_character"
-          ? "characters.toast.added_character_box"
-          : "characters.toast.added_prompt";
+        : intent.mode === "replace"
+          ? result === "novelai_character"
+            ? "characters.toast.replaced_box"
+            : "characters.toast.replaced_prompt"
+          : result === "novelai_character"
+            ? "characters.toast.added_character_box"
+            : "characters.toast.added_prompt";
     gallery.showToast(
-      locale.t(key, { name: character.name }),
+      locale.t(key, { name: character.name, n: String(boxNum) }),
       result === "duplicate" ? "info" : "success",
     );
-    void attachReference(character, { pruneUnrelated: wasBlankPrompt });
+    void syncReferencesAfterUse(character, {
+      pruneUnrelated: intent.mode === "replace" || wasBlankPrompt,
+    });
   }
 
   /**
@@ -1354,29 +1714,36 @@
     </div>
     </div>
     <div class="flex items-center gap-1 min-w-0">
-      <button
-        type="button"
-        class="shrink-0 h-5 px-2 text-[11px] rounded bg-indigo-600/80 hover:bg-indigo-500 text-white disabled:opacity-40 disabled:cursor-not-allowed flex items-center gap-1"
-        title={locale.t(promptAssistant.isAvailable ? "characters.use_smart_tip" : "characters.use_tip")}
-        disabled={mergingId !== null || updatingId !== null}
-        onclick={() => use(character)}
-      >
-        {#if mergingId === character.id}
-          <svg class="w-3 h-3 animate-spin" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M21 12a9 9 0 1 1-6.22-8.56" stroke-linecap="round"/></svg>
-          {locale.t("characters.merging")}
-        {:else}
-          {locale.t("characters.use")}
-        {/if}
-      </button>
-      <button
-        type="button"
-        class="shrink-0 w-5 h-5 flex items-center justify-center rounded text-neutral-500 hover:text-neutral-200 hover:bg-neutral-800"
-        title={locale.t("characters.insert_plain_tip")}
-        aria-label={locale.t("characters.insert_plain")}
-        onclick={() => insertPlain(character)}
-      >
-        <svg xmlns="http://www.w3.org/2000/svg" class="w-3 h-3" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
-      </button>
+      <div class="inline-flex items-stretch shrink-0">
+        <button
+          type="button"
+          class="h-5 px-2 text-[11px] rounded-l bg-indigo-600/80 hover:bg-indigo-500 text-white disabled:opacity-40 disabled:cursor-not-allowed flex items-center gap-1"
+          title={primaryUseTooltip()}
+          disabled={mergingId !== null || updatingId !== null || remerging}
+          onclick={(e) => onPrimaryUseClick(character, e.currentTarget)}
+        >
+          {#if mergingId === character.id}
+            <svg class="w-3 h-3 animate-spin" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M21 12a9 9 0 1 1-6.22-8.56" stroke-linecap="round"/></svg>
+            {locale.t("characters.merging")}
+          {:else if sceneState.kind === "single"}
+            {locale.t("characters.replace")}
+          {:else}
+            {locale.t("characters.use")}
+          {/if}
+        </button>
+        <button
+          type="button"
+          class="h-5 px-1 rounded-r bg-indigo-600/80 hover:bg-indigo-500 border-l border-indigo-400/40 text-white disabled:opacity-40 disabled:cursor-not-allowed flex items-center justify-center"
+          title={locale.t("characters.use_more")}
+          aria-label={locale.t("characters.use_more")}
+          aria-haspopup="menu"
+          aria-expanded={useMenu?.character.id === character.id}
+          disabled={mergingId !== null || updatingId !== null || remerging}
+          onclick={(e) => openUseMenu(character, e.currentTarget)}
+        >
+          <svg xmlns="http://www.w3.org/2000/svg" class="w-3 h-3" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>
+        </button>
+      </div>
       <button
         type="button"
         class="shrink-0 w-5 h-5 flex items-center justify-center rounded text-neutral-500 hover:text-neutral-200 hover:bg-neutral-800 disabled:opacity-40 disabled:cursor-not-allowed"
@@ -1786,17 +2153,51 @@
 {/if}
 
 {#if review}
-  <CharacterMergeModal
-    name={review.character.name}
-    before={review.before}
-    result={review.result}
-    boxMode={review.boxMode}
-    boxNegative={review.boxNegative}
-    onapply={applyReview}
-    oninsertplain={() => { if (review) insertPlain(review.character); }}
-    onclose={() => { review = null; }}
-  />
+  {#key review.revision}
+    <CharacterMergeModal
+      name={review.character.name}
+      mode={review.mode}
+      targetLabel={review.targetLabel}
+      replaceBoxNumber={review.replaceBoxNumber}
+      before={review.before}
+      beforeCharacter={review.beforeBox}
+      result={review.result}
+      boxMode={review.boxMode}
+      boxNegative={review.boxNegative}
+      {remerging}
+      onchangemode={sceneState.usesBoxes && !sceneState.canAddBox && review.mode === "replace"
+        ? undefined
+        : (nextMode) => void switchReviewMode(nextMode)}
+      onapply={applyReview}
+      oninsertplain={() => {
+        if (!review || remerging) return;
+        insertPlainWithIntent(review.character, {
+          mode: review.mode,
+          targetBoxIndex: review.targetBoxIndex,
+          replaceGender: review.replaceGender,
+        });
+      }}
+      onclose={() => { review = null; }}
+    />
+  {/key}
 {/if}
+
+<ContextMenu
+  items={useMenuItems}
+  x={useMenu?.x ?? 0}
+  y={useMenu?.y ?? 0}
+  visible={useMenu !== null}
+  onclose={() => {
+    const closingId = useMenu?.character.id ?? null;
+    useMenu = null;
+    lastClosedMenuCharId = closingId;
+    if (closingId) {
+      queueMicrotask(() => {
+        if (lastClosedMenuCharId === closingId) lastClosedMenuCharId = null;
+      });
+    }
+  }}
+/>
 
 <input
   bind:this={thumbFileInput}

@@ -95,6 +95,10 @@ jobs:
         run: |
           npx esbuild scripts/tests/characterExtract.test.ts --bundle --platform=node --format=esm --outfile="$RUNNER_TEMP/characterExtract.test.mjs" --log-level=warning
           node --test "$RUNNER_TEMP/characterExtract.test.mjs"
+      - name: Character scene insert tests
+        run: |
+          npx esbuild scripts/tests/characterSceneInsert.test.ts --bundle --platform=node --format=esm --outfile="$RUNNER_TEMP/characterSceneInsert.test.mjs" --log-level=warning
+          node --test "$RUNNER_TEMP/characterSceneInsert.test.mjs"
       - name: Character chat helpers tests
         run: |
           npx esbuild scripts/tests/characterChat.test.ts --bundle --platform=node --format=esm --outfile="$RUNNER_TEMP/characterChat.test.mjs" --log-level=warning

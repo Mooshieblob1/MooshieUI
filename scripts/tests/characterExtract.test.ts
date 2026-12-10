@@ -150,7 +150,7 @@ import {
   parseCharacterUpdate,
   parseExtractedCharacters,
 } from "../../src/lib/utils/characterExtract.ts";
-import { parseCharacterMerge } from "../../src/lib/utils/characterMerge.ts";
+import { characterMergeRequest, parseCharacterMerge } from "../../src/lib/utils/characterMerge.ts";
 
 test("characterUpdateRequest assumes a confirmed match when assumeMatch is enabled", () => {
   const saved = { name: "Ani", prompt: "girl, blonde hair", negative: "" };
@@ -187,4 +187,65 @@ test("character extract, update, and merge strip empty placeholders", () => {
     ),
     { prompt: "2girls, park", negative: "", character: "girl, red hair", characterNegative: "" },
   );
+});
+
+test("characterMergeRequest adapts instructions for replace vs add in box and non-box modes", () => {
+  const char = { name: "Ren", prompt: "boy, black hair, jacket", negative: "glasses" };
+
+  // Box replace with target slot index
+  const boxReplaceSlot = characterMergeRequest({
+    prompt: "1girl, 1boy, cafe",
+    negative: "",
+    character: char,
+    mode: "replace",
+    box: { boxes: ["girl, blonde hair", "boy, red hair"], boxNegative: true, replaceBoxIndex: 1 },
+  });
+  assert.match(boxReplaceSlot.system, /replace Character #2/i);
+  assert.match(boxReplaceSlot.system, /total headcount UNCHANGED/i);
+  assert.match(boxReplaceSlot.prompt, /2\. boy, red hair\s+<-- REPLACE THIS CHARACTER/);
+
+  // Box replace with 0 filled boxes (unnamed 1girl in base)
+  const boxReplaceBase = characterMergeRequest({
+    prompt: "1girl, solo, cafe",
+    negative: "",
+    character: char,
+    mode: "replace",
+    box: { boxes: [], boxNegative: true, replaceBoxIndex: null },
+  });
+  assert.match(boxReplaceBase.system, /do NOT bump 1girl to 2girls/i);
+  assert.match(boxReplaceBase.system, /do NOT drop "solo"/i);
+
+  // Box add
+  const boxAdd = characterMergeRequest({
+    prompt: "1girl, solo, cafe",
+    negative: "",
+    character: char,
+    mode: "add",
+    box: { boxes: ["girl, blonde hair"], boxNegative: true },
+  });
+  assert.match(boxAdd.system, /additional character/i);
+  assert.match(boxAdd.system, /drop "solo"/i);
+
+  // Non-box replace with gender target hint
+  const nonBoxReplace = characterMergeRequest({
+    prompt: "1girl, 1boy, cafe",
+    negative: "",
+    character: char,
+    mode: "replace",
+    replaceTargetHint: "1girl",
+    box: null,
+  });
+  assert.match(nonBoxReplace.system, /REPLACING the "1girl" subject/i);
+  assert.match(nonBoxReplace.system, /do NOT bump 1girl to 2girls/i);
+
+  // Non-box add
+  const nonBoxAdd = characterMergeRequest({
+    prompt: "1girl, solo, cafe",
+    negative: "",
+    character: char,
+    mode: "add",
+    box: null,
+  });
+  assert.match(nonBoxAdd.system, /ADDING the saved character as an additional character/i);
+  assert.match(nonBoxAdd.system, /drop "solo"/i);
 });

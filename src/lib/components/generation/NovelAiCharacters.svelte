@@ -15,7 +15,11 @@
   import { novelai } from "../../stores/novelai.svelte.js";
   import { enhanceChat } from "../../stores/enhanceChat.svelte.js";
   import { gallery } from "../../stores/gallery.svelte.js";
-  import { savedCharacters } from "../../stores/savedCharacters.svelte.js";
+  import { savedCharacters, type SavedCharacter } from "../../stores/savedCharacters.svelte.js";
+  import {
+    formatCharacterReferenceToast,
+    syncCharacterReferencesAfterSceneApply,
+  } from "../../utils/characterPreciseRef.js";
   import {
     describeActiveNovelAiDirectorReferences,
     matchCharacterCardsInText,
@@ -24,6 +28,7 @@
   import { novelAiBase64ToSrc } from "../../utils/novelaiImage.js";
   import { naiV5Variant, novelAiMaxCharacters } from "../../utils/novelaiModels.js";
   import InfoTip from "../ui/InfoTip.svelte";
+  import CharacterPickerModal from "./CharacterPickerModal.svelte";
   import NovelAiCharacterPrompt from "./NovelAiCharacterPrompt.svelte";
   import PreciseRefHoverTooltip from "./PreciseRefHoverTooltip.svelte";
 
@@ -92,6 +97,29 @@
   function clearBoxPrHover() {
     hoveredBoxPrAnchor = null;
     hoveredBoxPrCharId = null;
+  }
+
+  let swapIndex = $state<number | null>(null);
+
+  async function swapBoxCharacter(index: number, card: SavedCharacter) {
+    swapIndex = null;
+    const result = savedCharacters.insert(card, { mode: "replace", targetBoxIndex: index });
+    if (result === "duplicate") {
+      gallery.showToast(locale.t("characters.toast.already_in_prompt", { name: card.name }), "info");
+      return;
+    }
+    gallery.showToast(
+      locale.t("characters.toast.replaced_box", { name: card.name, n: String(index + 1) }),
+      "success",
+    );
+    const refRes = await syncCharacterReferencesAfterSceneApply(
+      card,
+      savedCharacters.characters,
+      savedCharacters.currentArchitecture,
+      { pruneUnrelated: true },
+    );
+    const toast = formatCharacterReferenceToast(card.name, refRes);
+    if (toast) gallery.showToast(locale.t(toast.key, toast.params), toast.type);
   }
 
   function isolateOutfits() {
@@ -173,13 +201,25 @@
               {/if}
             {/each}
           </div>
-          <button
-            class="px-2 py-0.5 text-[11px] rounded-md text-neutral-400 hover:text-red-400 hover:bg-neutral-800"
-            title={locale.t("generation.novelai.characters.remove")}
-            onclick={() => generation.removeNovelAiCharacter(index)}
-          >
-            {locale.t("generation.novelai.characters.remove")}
-          </button>
+          <div class="flex items-center gap-1">
+            {#if savedCharacters.currentCharacters.length > 0}
+              <button
+                type="button"
+                class="px-2 py-0.5 text-[11px] rounded-md text-neutral-400 hover:text-indigo-300 hover:bg-neutral-800"
+                title={locale.t("generation.novelai.characters.swap_tip")}
+                onclick={() => (swapIndex = index)}
+              >
+                {locale.t("generation.novelai.characters.swap")}
+              </button>
+            {/if}
+            <button
+              class="px-2 py-0.5 text-[11px] rounded-md text-neutral-400 hover:text-red-400 hover:bg-neutral-800"
+              title={locale.t("generation.novelai.characters.remove")}
+              onclick={() => generation.removeNovelAiCharacter(index)}
+            >
+              {locale.t("generation.novelai.characters.remove")}
+            </button>
+          </div>
         </div>
 
         <NovelAiCharacterPrompt
@@ -250,3 +290,20 @@
   items={hoveredBoxPrItems}
   onDismiss={clearBoxPrHover}
 />
+
+{#if swapIndex !== null}
+  {@const targetBox = characters[swapIndex]}
+  {@const currentCard = targetBox?.prompt.trim()
+    ? matchCharacterCardsInText(savedCharacters.currentCharacters, [], {
+        base: "",
+        characters: [targetBox.prompt],
+      })[0] ?? null
+    : null}
+  <CharacterPickerModal
+    characters={savedCharacters.currentCharacters}
+    selectedId={currentCard?.id ?? null}
+    title={locale.t("generation.novelai.characters.swap_title", { n: String(swapIndex + 1) })}
+    onselect={(card) => void swapBoxCharacter(swapIndex!, card)}
+    onclose={() => { swapIndex = null; }}
+  />
+{/if}
