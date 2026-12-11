@@ -106,7 +106,7 @@ pub struct Protected {
 }
 
 impl Protected {
-    fn untouched(bytes: &[u8]) -> Self {
+    pub fn untouched(bytes: &[u8]) -> Self {
         Self {
             bytes: bytes.to_vec(),
             watermark_id: None,
@@ -163,20 +163,41 @@ pub fn index_saved(path: &Path, bytes: &[u8], protected: &Protected) {
     });
 }
 
+/// Recovered gallery match including the matched file path when found locally.
+pub struct RecoveredMatch {
+    pub path: Option<PathBuf>,
+    pub source: &'static str,
+    pub watermark_id: Option<u64>,
+    pub metadata: HashMap<String, String>,
+}
+
 /// Find the gallery record of an image whose own metadata is gone: by its
 /// watermark first, then by fingerprint. Only rows directly inside `dir` are
-/// considered. The returned map carries [`RECOVERED_KEY`]. Blocking.
-pub fn recover(bytes: &[u8], dir: &Path) -> Option<HashMap<String, String>> {
+/// considered. Returns the matched path (when local) plus the metadata map
+/// carrying [`RECOVERED_KEY`]. Blocking.
+pub fn recover_with_path(bytes: &[u8], dir: &Path) -> Option<RecoveredMatch> {
     let img = decode_pixels(bytes)?;
 
     #[cfg(any(feature = "desktop", feature = "server"))]
     match engine::read_id(&img) {
         Ok(Some(id)) => {
-            let meta = crate::gallery_index::path_for_watermark(id, dir)
-                .and_then(|p| crate::metadata::read_file_metadata(&p));
+            let found_path = crate::gallery_index::path_for_watermark(id, dir);
+            let meta = found_path
+                .as_ref()
+                .and_then(|p| crate::metadata::read_file_metadata(p));
             return Some(match meta {
-                Some(m) => tagged(m, "watermark"),
-                None => tagged(HashMap::new(), "watermark_foreign"),
+                Some(m) => RecoveredMatch {
+                    path: found_path,
+                    source: "watermark",
+                    watermark_id: Some(id),
+                    metadata: tagged(m, "watermark"),
+                },
+                None => RecoveredMatch {
+                    path: None,
+                    source: "watermark_foreign",
+                    watermark_id: Some(id),
+                    metadata: tagged(HashMap::new(), "watermark_foreign"),
+                },
             });
         }
         Ok(None) => {}
@@ -186,7 +207,19 @@ pub fn recover(bytes: &[u8], dir: &Path) -> Option<HashMap<String, String>> {
     let fp = fingerprint::fingerprint(&img);
     let path = crate::gallery_index::nearest_fingerprint(fp, dir, fingerprint::MATCH_DISTANCE)?;
     let meta = crate::metadata::read_file_metadata(&path)?;
-    Some(tagged(meta, "fingerprint"))
+    Some(RecoveredMatch {
+        path: Some(path),
+        source: "fingerprint",
+        watermark_id: None,
+        metadata: tagged(meta, "fingerprint"),
+    })
+}
+
+/// Find the gallery record of an image whose own metadata is gone: by its
+/// watermark first, then by fingerprint. Only rows directly inside `dir` are
+/// considered. The returned map carries [`RECOVERED_KEY`]. Blocking.
+pub fn recover(bytes: &[u8], dir: &Path) -> Option<HashMap<String, String>> {
+    recover_with_path(bytes, dir).map(|m| m.metadata)
 }
 
 /// The file's own metadata, or, when it has none, what [`recover`] finds in

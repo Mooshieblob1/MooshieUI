@@ -182,6 +182,7 @@ import type {
   LlmStatus,
   PromptRagResult,
   McpStatus,
+  ExtensionBridgeStatus,
   NovelAiSubscription,
   OutputImage,
   PromptAssistantOpts,
@@ -1116,6 +1117,21 @@ export async function setMcpSettings(
 
 export async function regenerateMcpToken(): Promise<McpStatus> {
   return ipcInvoke("regenerate_mcp_token");
+}
+
+export async function getExtensionBridgeStatus(): Promise<ExtensionBridgeStatus> {
+  return ipcInvoke("get_extension_bridge_status");
+}
+
+export async function setExtensionBridgeSettings(
+  enabled: boolean,
+  port: number,
+): Promise<ExtensionBridgeStatus> {
+  return ipcInvoke("set_extension_bridge_settings", { enabled, port });
+}
+
+export async function regenerateExtensionBridgeToken(): Promise<ExtensionBridgeStatus> {
+  return ipcInvoke("regenerate_extension_bridge_token");
 }
 
 export async function saveToGalleryTemp(

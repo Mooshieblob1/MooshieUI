@@ -2587,9 +2587,7 @@ pub async fn list_gallery_images() -> Result<Vec<String>, AppError> {
     Ok(files.into_iter().map(|(_, name)| name).collect())
 }
 
-#[cfg(feature = "desktop")]
-#[tauri::command]
-pub async fn list_gallery_image_entries() -> Result<Vec<GalleryImageEntry>, AppError> {
+pub(crate) async fn list_gallery_image_entries_core() -> Result<Vec<GalleryImageEntry>, AppError> {
     let dir = crate::config::gallery_dir()
         .ok_or_else(|| AppError::Other("Cannot find gallery directory".into()))?;
     if !dir.exists() {
@@ -2628,22 +2626,31 @@ pub async fn list_gallery_image_entries() -> Result<Vec<GalleryImageEntry>, AppE
         })
         .collect();
 
-    // Linked folders can be large; walk them off the async runtime.
-    let linked = tokio::task::spawn_blocking(crate::linked_folders::list)
-        .await
-        .map_err(|e| AppError::Other(format!("Task panicked: {}", e)))?;
-    files.extend(linked.into_iter().map(|entry| GalleryImageEntry {
-        filename: entry.token,
-        size_bytes: entry.size_bytes,
-        modified_ms: entry.modified_ms,
-        duration_seconds: None,
-        fps: None,
-        linked_folder: Some(entry.folder),
-        display_name: Some(entry.display_name),
-    }));
+    #[cfg(feature = "desktop")]
+    {
+        // Linked folders can be large; walk them off the async runtime.
+        let linked = tokio::task::spawn_blocking(crate::linked_folders::list)
+            .await
+            .map_err(|e| AppError::Other(format!("Task panicked: {}", e)))?;
+        files.extend(linked.into_iter().map(|entry| GalleryImageEntry {
+            filename: entry.token,
+            size_bytes: entry.size_bytes,
+            modified_ms: entry.modified_ms,
+            duration_seconds: None,
+            fps: None,
+            linked_folder: Some(entry.folder),
+            display_name: Some(entry.display_name),
+        }));
+    }
 
     files.sort_by(|a, b| b.modified_ms.cmp(&a.modified_ms));
     Ok(files)
+}
+
+#[cfg(feature = "desktop")]
+#[tauri::command]
+pub async fn list_gallery_image_entries() -> Result<Vec<GalleryImageEntry>, AppError> {
+    list_gallery_image_entries_core().await
 }
 
 #[cfg(feature = "desktop")]
@@ -4895,7 +4902,10 @@ pub async fn civitai_lookup_hash(
     civitai_lookup_hash_value(state.inner(), &hash).await
 }
 
-fn sidecar_metadata_path(path: &std::path::Path, suffix: &str) -> Option<std::path::PathBuf> {
+pub(crate) fn sidecar_metadata_path(
+    path: &std::path::Path,
+    suffix: &str,
+) -> Option<std::path::PathBuf> {
     let parent = path.parent()?;
     let stem = path.file_stem()?.to_str()?;
     Some(parent.join(format!("{}{}", stem, suffix)))
@@ -6359,7 +6369,7 @@ mod split_model_pairing_tests {
     }
 }
 
-fn read_json_sidecar(path: &std::path::Path) -> Result<Option<Value>, AppError> {
+pub(crate) fn read_json_sidecar(path: &std::path::Path) -> Result<Option<Value>, AppError> {
     if !path.is_file() {
         return Ok(None);
     }

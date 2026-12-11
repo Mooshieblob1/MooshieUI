@@ -83,7 +83,7 @@
   import { accessibility } from "./lib/stores/accessibility.svelte.js";
   import { locale } from "./lib/stores/locale.svelte.js";
   import { prefsSync } from "./lib/stores/prefsSync.svelte.js";
-  import type { GenerationMode, GenerationParams, OutputImage, InterrogationResult } from "./lib/types/index.js";
+  import type { ExtensionActionPayload, GenerationMode, GenerationParams, OutputImage, InterrogationResult } from "./lib/types/index.js";
   import UpdateNotification from "./lib/components/updater/UpdateNotification.svelte";
   import WhatsNewModal from "./lib/components/updater/WhatsNewModal.svelte";
   import ComfyUiVersionBadge from "./lib/components/updater/ComfyUiVersionBadge.svelte";
@@ -159,6 +159,14 @@
   import { animeScene } from "./lib/stores/animeScene.svelte.js";
   import { submitGeneration } from "./lib/utils/generationSubmit.js";
   import InterrogateQuickModal from "./lib/components/generation/InterrogateQuickModal.svelte";
+  import ExtensionImportModal from "./lib/components/ui/ExtensionImportModal.svelte";
+  import {
+    dispatchExtensionImageTarget,
+    handleExtensionAction,
+    type ExtensionPickerRequest,
+    type ExtensionPrimaryPage,
+  } from "./lib/utils/extensionBridge.js";
+  import type { ExtensionImageTarget } from "./lib/utils/extensionBridgeLogic.js";
   import {
     fetchModelPreviewImageBytes,
     uploadModelPreviewImage,
@@ -3168,7 +3176,50 @@
   let appDestroyed = false;
   let deepLinksInitialized = false;
   let unlistenDeepLink: (() => void) | null = null;
+  let unlistenExtensionAction: (() => void) | null = null;
+  let extensionPicker = $state<ExtensionPickerRequest | null>(null);
+  let extensionPickerBusy = $state(false);
   let startupUnlockTimer: ReturnType<typeof setTimeout> | null = null;
+
+  function closeExtensionPicker() {
+    if (extensionPicker?.previewUrl.startsWith("blob:")) {
+      URL.revokeObjectURL(extensionPicker.previewUrl);
+    }
+    extensionPicker = null;
+  }
+
+  function extensionRouterCallbacks() {
+    return {
+      navigate: (page: ExtensionPrimaryPage) => {
+        currentPage = page;
+      },
+      openPicker: (req: ExtensionPickerRequest) => {
+        closeExtensionPicker();
+        extensionPicker = req;
+      },
+    };
+  }
+
+  async function pickExtensionTarget(target: ExtensionImageTarget) {
+    const req = extensionPicker;
+    if (!req || extensionPickerBusy) return;
+    extensionPickerBusy = true;
+    try {
+      await dispatchExtensionImageTarget(
+        target,
+        req.bytes,
+        req.filename,
+        req.mimeType,
+        extensionRouterCallbacks(),
+      );
+    } catch (err) {
+      console.error("[extension-bridge] Picker action failed:", err);
+      gallery.showToast(locale.t("extension_import.action_failed"), "error");
+    } finally {
+      extensionPickerBusy = false;
+      closeExtensionPicker();
+    }
+  }
 
   function clearStartupUnlockFailsafe() {
     if (startupUnlockTimer) {
@@ -3465,6 +3516,15 @@
       ipcListen("mcp:image_saved", (event: any) => {
         const filename = event.payload?.filename;
         if (typeof filename === "string" && filename) void gallery.addPersistedImage(filename);
+      }),
+      ipcListen("mooshieui:extension-action", (event: { payload: ExtensionActionPayload }) => {
+        void handleExtensionAction(event.payload, extensionRouterCallbacks());
+      }).then((unlisten) => {
+        if (appDestroyed) {
+          unlisten();
+        } else {
+          unlistenExtensionAction = unlisten;
+        }
       }),
       ipcListen("comfyui:preview", async (event: any) => {
         const data = event.payload;
@@ -4188,6 +4248,11 @@
       unlistenDeepLink();
       unlistenDeepLink = null;
     }
+    if (unlistenExtensionAction) {
+      unlistenExtensionAction();
+      unlistenExtensionAction = null;
+    }
+    closeExtensionPicker();
     if (reconcileIntervalId) clearInterval(reconcileIntervalId);
     if (sseReconnectHandler) window.removeEventListener("mooshie:sse-reconnected", sseReconnectHandler);
     if (modelPreviewActionHandler) {
@@ -5885,3 +5950,10 @@
 {#if modelCategories.modalOpen}
   <ModelCategoriesModal onclose={() => modelCategories.closeModal()} />
 {/if}
+
+<ExtensionImportModal
+  request={extensionPicker}
+  busy={extensionPickerBusy}
+  onpick={(target) => { void pickExtensionTarget(target); }}
+  onclose={closeExtensionPicker}
+/>

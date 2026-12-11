@@ -87,6 +87,8 @@ async fn main() {
     comfyui_desktop_lib::comfyui::idle_unload::spawn(state.clone());
     // Opt-in local MCP server; a no-op unless mcp.json enables it.
     comfyui_desktop_lib::mcp::sync(state.clone()).await;
+    // Opt-in local browser extension bridge; a no-op unless extension_bridge.json enables it.
+    comfyui_desktop_lib::extension_bridge::sync(state.clone()).await;
 
     // Start the web server (always LAN-enabled in server mode)
     let server_state = state.clone();

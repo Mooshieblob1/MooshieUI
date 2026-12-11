@@ -66,6 +66,7 @@ class MusicStore {
   editingComposition = $state<string | null>(null);
   reviewingSong = $state<string | null>(null);
   reviewSource = $state.raw<File | null>(null);
+  pendingExtensionLink = $state<string | null>(null);
   private jobOwner: string | null = null;
   private preparing = $state(false);
   private cancelRequested = false;

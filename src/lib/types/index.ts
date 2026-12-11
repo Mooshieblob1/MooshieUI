@@ -1476,3 +1476,48 @@ export interface SemanticImageMap {
   points: SemanticMapPoint[];
   clusters: SemanticCluster[];
 }
+
+/** Local loopback bridge for the MooshieUI browser extension (`get_extension_bridge_status`). */
+export interface ExtensionBridgeStatus {
+  enabled: boolean;
+  running: boolean;
+  port: number;
+  url: string;
+  token: string;
+  error: string | null;
+  setups: number;
+}
+
+export type ExtensionActionPayload =
+  | {
+      kind: "image";
+      target: string;
+      temp_filename?: string | null;
+      gallery_filename?: string | null;
+      filename?: string;
+      mime_type?: string;
+      source_url?: string | null;
+      page_title?: string | null;
+    }
+  | {
+      kind: "text";
+      target: string;
+      text: string;
+      negative?: string | null;
+      name?: string | null;
+      tags?: string[] | null;
+      source_url?: string | null;
+    }
+  | {
+      kind: "media";
+      media_kind: "audio" | "video";
+      target: "music_style" | "music_link" | "video_scene";
+      url?: string | null;
+      temp_filename?: string | null;
+      filename?: string | null;
+      source_url?: string | null;
+    }
+  | {
+      kind: "reveal_gallery";
+      filename: string;
+    };

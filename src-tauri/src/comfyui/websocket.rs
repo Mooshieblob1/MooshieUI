@@ -859,6 +859,7 @@ pub async fn connect_websocket(
     let task = tokio::spawn(async move {
         // Helper to emit to both Tauri and SSE broadcast
         let emit = |event: &str, payload: serde_json::Value| {
+            ws_state.record_progress_event(event, &payload);
             let _ = app.emit(event, with_resolved_alias(&ws_state, payload.clone()));
             let _ = tx.send(crate::state::BroadcastEvent {
                 event: event.to_string(),
@@ -1374,6 +1375,7 @@ pub async fn connect_websocket_headless(
 
     let task = tokio::spawn(async move {
         let emit = |event: &str, payload: serde_json::Value| {
+            ws_state.record_progress_event(event, &payload);
             if let Some(prompt_id) = payload.get("prompt_id").and_then(|v| v.as_str()) {
                 cache_temp_event(&ws_state, event, prompt_id, &payload);
             }
@@ -1711,6 +1713,7 @@ async fn connect_websocket_for_worker_inner(
 
     let task = tokio::spawn(async move {
         let emit = |event: &str, payload: serde_json::Value| {
+            ws_state.record_progress_event(event, &payload);
             #[cfg(feature = "desktop")]
             if let Some(app) = &app {
                 let _ = app.emit(event, with_resolved_alias(&ws_state, payload.clone()));
