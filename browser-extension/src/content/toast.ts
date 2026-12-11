@@ -242,3 +242,49 @@ export function showGalleryMatchToast(
   card.appendChild(el("div", { className: "actions" }, [revealBtn]));
   stack.appendChild(card);
 }
+
+export function showTrustMarkResultToast(
+  payload: Extract<ContentMessage, { type: "SHOW_TRUSTMARK_RESULT" }>,
+): void {
+  const { result, galleryFilename } = payload;
+  if (result.status === "none") {
+    showToast("info", "No invisible TrustMark watermark found");
+    return;
+  }
+
+  const stack = ensureStack();
+  const card = el("div", { className: "card success" });
+  const closeBtn = el("button", { className: "close", type: "button", text: "x" });
+  closeBtn.onclick = () => card.remove();
+
+  const title =
+    result.status === "mooshieui"
+      ? "MooshieUI Invisible Watermark Detected"
+      : "Adobe TrustMark Watermark Detected";
+  card.appendChild(el("div", { className: "head" }, [el("span", { text: title }), closeBtn]));
+
+  const parts: string[] = [];
+  if (result.mooshieIdHex) parts.push(`ID ${result.mooshieIdHex}`);
+  if (result.version) parts.push(result.version);
+  if (galleryFilename) parts.push(`In Gallery: ${galleryFilename}`);
+  if (parts.length > 0) {
+    card.appendChild(el("div", { className: "detail", text: parts.join(" | ") }));
+  }
+
+  if (galleryFilename) {
+    const revealBtn = el("button", {
+      className: "btn",
+      type: "button",
+      text: "Open in MooshieUI Gallery",
+    });
+    revealBtn.onclick = async () => {
+      await ext.runtime.sendMessage({
+        type: "REVEAL_GALLERY",
+        filename: galleryFilename,
+      } satisfies BgMessage);
+      card.remove();
+    };
+    card.appendChild(el("div", { className: "actions" }, [revealBtn]));
+  }
+  stack.appendChild(card);
+}

@@ -50,7 +50,7 @@ export function createManifest(target, version) {
       },
     },
     content_security_policy: {
-      extension_pages: "script-src 'self'; object-src 'self'",
+      extension_pages: "script-src 'self' 'wasm-unsafe-eval'; object-src 'self'",
     },
   };
 
@@ -71,6 +71,7 @@ export function createManifest(target, version) {
 
   return {
     ...base,
+    permissions: [...base.permissions, "offscreen"],
     minimum_chrome_version: "114",
     background: {
       service_worker: "background.js",

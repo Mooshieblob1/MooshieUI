@@ -1,3 +1,4 @@
+import { classifyMediaUrl } from "../parsers/media.ts";
 import { bridgeClient } from "../shared/bridge.ts";
 import { base64ToBytes, bytesToBase64, inferFilenameFromUrl } from "../shared/bytes.ts";
 import { loadSettings, saveSettings } from "../shared/storage.ts";
@@ -5,16 +6,20 @@ import type {
   BgMessage,
   ContentMessage,
   ExtensionImageTarget,
+  ExtensionMediaTarget,
   ExtensionSettings,
   ExtensionTextTarget,
   ImageInspectResult,
+  TrustMarkInspectSummary,
 } from "../shared/types.ts";
 import { ext, type ContextMenuClickInfo, type WebExtTab } from "../shared/webext.ts";
 import { verifyBytes } from "../verify/index.ts";
 import { detectFormat } from "../verify/containers.ts";
 import { summarizeReport } from "../verify/summarize.ts";
+import { runTrustMarkDecoder } from "./trustmarkRunner.ts";
 
 const MAX_FETCH_BYTES = 25 * 1024 * 1024;
+const MAX_MEDIA_BYTES = 32 * 1024 * 1024;
 const MAX_INSPECT_CACHE = 250;
 const QUEUE_ALARM_NAME = "mooshieui-queue-poll";
 
@@ -52,12 +57,54 @@ const MENU_PARENT_IMAGE = "mooshieui-send-image";
 const MENU_PARENT_TEXT = "mooshieui-send-text";
 const MENU_TAG_IMAGE = "mooshieui-tag-image";
 const MENU_FIND_GALLERY = "mooshieui-find-gallery";
+const MENU_SCAN_TRUSTMARK = "mooshieui-scan-trustmark";
+const MENU_MEDIA_AUDIO = "mooshieui-media-audio";
+const MENU_MEDIA_VIDEO = "mooshieui-media-video";
+const MENU_MEDIA_LINK = "mooshieui-media-link";
 const MENU_REGION_SNIP = "mooshieui-region-snip";
+
+const MEDIA_LINK_PATTERNS = [
+  "*://*.suno.com/*",
+  "*://app.suno.ai/*",
+  "*://*.udio.com/*",
+  "*://*.youtube.com/*",
+  "*://youtu.be/*",
+  "*://*.soundcloud.com/*",
+  "*://*.bandcamp.com/*",
+  "*://*.spotify.com/*",
+  "*://*/*.mp3*",
+  "*://*/*.wav*",
+  "*://*/*.flac*",
+  "*://*/*.ogg*",
+  "*://*/*.opus*",
+  "*://*/*.m4a*",
+  "*://*/*.aac*",
+  "*://*/*.mp4*",
+  "*://*/*.webm*",
+  "*://*/*.mov*",
+];
+
+interface CachedTrustMarkEntry {
+  summary: TrustMarkInspectSummary;
+  galleryFilename: string | null;
+}
 
 const inspectCache = new Map<string, ImageInspectResult>();
 const inFlightInspect = new Map<string, Promise<ImageInspectResult | null>>();
+const trustmarkCache = new Map<string, CachedTrustMarkEntry>();
+const inFlightTrustMark = new Map<string, Promise<CachedTrustMarkEntry>>();
 
 let activeQueuePollTimer: ReturnType<typeof setTimeout> | null = null;
+
+function rememberTrustMarkResult(url: string, entry: CachedTrustMarkEntry): void {
+  if (trustmarkCache.has(url)) trustmarkCache.delete(url);
+  trustmarkCache.set(url, entry);
+  while (trustmarkCache.size > MAX_INSPECT_CACHE) {
+    const oldest = trustmarkCache.keys().next().value;
+    if (!oldest) break;
+    trustmarkCache.delete(oldest);
+  }
+}
 
 function rememberInspectResult(url: string, result: ImageInspectResult): void {
   if (inspectCache.has(url)) inspectCache.delete(url);
@@ -155,6 +202,73 @@ async function fetchImageBytes(
   };
 }
 
+function applyTrustMarkToInspectResult(
+  summary: ImageInspectResult,
+  entry: CachedTrustMarkEntry,
+): ImageInspectResult {
+  const next: ImageInspectResult = {
+    ...summary,
+    trustmark: entry.summary,
+    galleryFilename: entry.galleryFilename,
+  };
+  if (entry.summary.status === "mooshieui" && !next.isMooshieUi) {
+    next.isMooshieUi = true;
+    next.isAi = true;
+    next.badgeLabel = "MooshieUI (TrustMark)";
+  } else if (entry.summary.status === "third_party" && !next.isAi) {
+    next.isAi = true;
+    next.badgeLabel = "TrustMark AI";
+  }
+  return next;
+}
+
+async function scanAndMatchTrustMark(
+  url: string,
+  prefetched?: { bytes: Uint8Array; mimeType: string },
+): Promise<CachedTrustMarkEntry> {
+  const cached = trustmarkCache.get(url);
+  if (cached) return cached;
+
+  const existing = inFlightTrustMark.get(url);
+  if (existing) return existing;
+
+  const task = (async (): Promise<CachedTrustMarkEntry> => {
+    const loaded = prefetched ?? (await fetchImageBytes(url));
+    const decoded = await runTrustMarkDecoder(loaded.bytes, loaded.mimeType);
+    const summary: TrustMarkInspectSummary = {
+      status: decoded.status,
+      mooshieIdHex: decoded.mooshieIdHex,
+      version: decoded.version,
+    };
+
+    let galleryFilename: string | null = null;
+    if (summary.status === "mooshieui" && summary.mooshieIdHex) {
+      const settings = await loadSettings();
+      if (settings.bridgeToken) {
+        const lookup = await bridgeClient.lookupGallery(settings, {
+          watermarkIdHex: summary.mooshieIdHex,
+        });
+        if (lookup.ok && lookup.data.found && lookup.data.filename) {
+          galleryFilename = lookup.data.filename;
+        }
+      }
+    }
+
+    const entry: CachedTrustMarkEntry = { summary, galleryFilename };
+    rememberTrustMarkResult(url, entry);
+    const prevInspect = inspectCache.get(url);
+    if (prevInspect) {
+      rememberInspectResult(url, applyTrustMarkToInspectResult(prevInspect, entry));
+    }
+    return entry;
+  })().finally(() => {
+    inFlightTrustMark.delete(url);
+  });
+
+  inFlightTrustMark.set(url, task);
+  return task;
+}
+
 async function inspectImageUrl(url: string): Promise<ImageInspectResult | null> {
   const cached = inspectCache.get(url);
   if (cached) return cached;
@@ -164,9 +278,25 @@ async function inspectImageUrl(url: string): Promise<ImageInspectResult | null> 
 
   const task = (async (): Promise<ImageInspectResult | null> => {
     try {
-      const { bytes } = await fetchImageBytes(url);
+      const { bytes, mimeType } = await fetchImageBytes(url);
       const report = await verifyBytes(bytes);
-      const summary = summarizeReport(url, report);
+      let summary = summarizeReport(url, report);
+
+      const tmCached = trustmarkCache.get(url);
+      if (tmCached) {
+        summary = applyTrustMarkToInspectResult(summary, tmCached);
+      } else if (!summary.isMooshieUi && !summary.stealthFound) {
+        const settings = await loadSettings();
+        if (settings.trustmarkAutoScan) {
+          try {
+            const tmEntry = await scanAndMatchTrustMark(url, { bytes, mimeType });
+            summary = applyTrustMarkToInspectResult(summary, tmEntry);
+          } catch {
+            // Leave metadata result intact if TrustMark decoder fails.
+          }
+        }
+      }
+
       rememberInspectResult(url, summary);
       return summary;
     } catch {
@@ -322,6 +452,115 @@ async function lookupGalleryForTab(url: string, tabId?: number): Promise<{ ok: b
   }
 }
 
+async function scanTrustMarkForTab(
+  url: string,
+  tabId?: number,
+): Promise<{
+  ok: boolean;
+  result?: TrustMarkInspectSummary;
+  galleryFilename?: string | null;
+  error?: string;
+}> {
+  try {
+    await notifyTab(tabId, {
+      type: "SHOW_TOAST",
+      level: "info",
+      title: "Scanning invisible TrustMark watermark...",
+    });
+    const entry = await scanAndMatchTrustMark(url);
+    await notifyTab(tabId, {
+      type: "SHOW_TRUSTMARK_RESULT",
+      imageUrl: url,
+      result: entry.summary,
+      galleryFilename: entry.galleryFilename,
+    });
+    return {
+      ok: true,
+      result: entry.summary,
+      galleryFilename: entry.galleryFilename,
+    };
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    await notifyTab(tabId, {
+      type: "SHOW_TOAST",
+      level: "error",
+      title: "TrustMark scan failed",
+      detail: message,
+    });
+    return { ok: false, error: message };
+  }
+}
+
+async function fetchMediaBytesIfPossible(
+  rawUrl: string,
+  mediaKind: "audio" | "video",
+): Promise<{ bytes: Uint8Array; filename: string } | null> {
+  let resp: Response;
+  try {
+    resp = await fetch(rawUrl, { credentials: "omit", cache: "force-cache" });
+    if (!resp.ok) {
+      resp = await fetch(rawUrl, { credentials: "include", cache: "force-cache" });
+    }
+    if (!resp.ok) return null;
+    const len = Number(resp.headers.get("content-length") ?? 0);
+    if (len > MAX_MEDIA_BYTES) return null;
+    const buf = await resp.arrayBuffer();
+    if (buf.byteLength === 0 || buf.byteLength > MAX_MEDIA_BYTES) return null;
+
+    const fallback = mediaKind === "audio" ? "audio_reference.mp3" : "video_clip.mp4";
+    const filename = inferFilenameFromUrl(rawUrl, fallback);
+    const hasValidExt =
+      mediaKind === "audio"
+        ? /\.(mp3|wav|flac|ogg|opus|m4a|aac|wma)$/i.test(filename)
+        : /\.(mp4|webm|mov|m4v|mkv|avi)$/i.test(filename);
+    return {
+      bytes: new Uint8Array(buf),
+      filename: hasValidExt ? filename : fallback,
+    };
+  } catch {
+    return null;
+  }
+}
+
+async function sendMediaUrlToMooshieUi(
+  url: string,
+  mediaKind: "audio" | "video",
+  target: ExtensionMediaTarget,
+  tab?: WebExtTab,
+  focus?: boolean,
+): Promise<{ ok: boolean; error?: string }> {
+  const settings = await loadSettings();
+  let mediaBase64: string | undefined;
+  let filename: string | undefined;
+
+  if (target !== "music_link") {
+    const fetched = await fetchMediaBytesIfPossible(url, mediaKind);
+    if (fetched) {
+      mediaBase64 = bytesToBase64(fetched.bytes);
+      filename = fetched.filename;
+    }
+  }
+
+  const res = await bridgeClient.importMedia(settings, {
+    url,
+    mediaBase64,
+    filename,
+    mediaKind,
+    target,
+    sourceUrl: tab?.url,
+    focus,
+  });
+
+  await notifyTab(tab?.id, {
+    type: "SHOW_TOAST",
+    level: res.ok ? "success" : "error",
+    title: res.ok ? "Sent media to MooshieUI" : "Media import failed",
+    detail: res.ok ? (filename ?? target) : res.error,
+  });
+
+  return res.ok ? { ok: true } : { ok: false, error: res.error };
+}
+
 async function beginRegionSnip(tab?: WebExtTab): Promise<{ ok: boolean; error?: string }> {
   const targetTab = tab ?? (await ext.tabs.queryActive())[0];
   if (!targetTab?.id) {
@@ -371,6 +610,28 @@ async function buildContextMenus(): Promise<void> {
       id: MENU_FIND_GALLERY,
       title: "Find Original in MooshieUI Gallery",
       contexts: ["image"],
+    });
+    create({
+      id: MENU_SCAN_TRUSTMARK,
+      title: "Scan Invisible Watermark (TrustMark)",
+      contexts: ["image"],
+    });
+
+    create({
+      id: MENU_MEDIA_AUDIO,
+      title: "Send Audio to MooshieUI Music Style",
+      contexts: ["audio"],
+    });
+    create({
+      id: MENU_MEDIA_VIDEO,
+      title: "Send Video to MooshieUI Scene",
+      contexts: ["video"],
+    });
+    create({
+      id: MENU_MEDIA_LINK,
+      title: "Send Music / Media Link to MooshieUI",
+      contexts: ["link"],
+      targetUrlPatterns: MEDIA_LINK_PATTERNS,
     });
 
     create({
@@ -496,6 +757,42 @@ ext.contextMenus.onClicked((info: ContextMenuClickInfo, tab?: WebExtTab) => {
     return;
   }
 
+  if (id === MENU_SCAN_TRUSTMARK) {
+    if (!info.srcUrl) return;
+    void scanTrustMarkForTab(info.srcUrl, tab?.id);
+    return;
+  }
+
+  if (id === MENU_MEDIA_AUDIO && info.srcUrl) {
+    const classified = classifyMediaUrl(info.srcUrl, "audio");
+    void sendMediaUrlToMooshieUi(
+      info.srcUrl,
+      "audio",
+      classified?.defaultTarget ?? "music_style",
+      tab,
+    );
+    return;
+  }
+
+  if (id === MENU_MEDIA_VIDEO && info.srcUrl) {
+    void sendMediaUrlToMooshieUi(info.srcUrl, "video", "video_scene", tab);
+    return;
+  }
+
+  if (id === MENU_MEDIA_LINK) {
+    const candidate = info.linkUrl || info.srcUrl;
+    if (!candidate) return;
+    const classified = classifyMediaUrl(candidate, info.mediaType);
+    if (!classified) return;
+    void sendMediaUrlToMooshieUi(
+      candidate,
+      classified.mediaKind,
+      classified.defaultTarget,
+      tab,
+    );
+    return;
+  }
+
   if (id.startsWith("txt:")) {
     const selection = info.selectionText?.trim();
     if (!selection) return;
@@ -518,7 +815,10 @@ ext.contextMenus.onClicked((info: ContextMenuClickInfo, tab?: WebExtTab) => {
   }
 });
 
-ext.runtime.onMessage(async (rawMsg, sender) => {
+async function handleBgMessage(
+  rawMsg: unknown,
+  sender: { tab?: WebExtTab },
+): Promise<unknown> {
   const msg = rawMsg as BgMessage;
   if (!msg || typeof msg.type !== "string") {
     return { ok: false, error: "Invalid extension message" };
@@ -685,5 +985,71 @@ ext.runtime.onMessage(async (rawMsg, sender) => {
     case "START_REGION_SNIP": {
       return beginRegionSnip();
     }
+
+    case "SCAN_TRUSTMARK_URL": {
+      try {
+        const entry = await scanAndMatchTrustMark(msg.url);
+        return {
+          ok: true,
+          result: entry.summary,
+          galleryFilename: entry.galleryFilename,
+        };
+      } catch (err) {
+        return {
+          ok: false,
+          error: err instanceof Error ? err.message : String(err),
+        };
+      }
+    }
+
+    case "LIST_SETUPS": {
+      const settings = await loadSettings();
+      return bridgeClient.listSetups(settings);
+    }
+
+    case "QUICK_GENERATE": {
+      const settings = await loadSettings();
+      const res = await bridgeClient.generate(settings, {
+        prompt: msg.prompt,
+        negativePrompt: msg.negativePrompt,
+        model: msg.model,
+        width: msg.width,
+        height: msg.height,
+        steps: msg.steps,
+        cfg: msg.cfg,
+        seed: msg.seed,
+      });
+      if (res.ok) {
+        void pollQueueBadge();
+      }
+      return res;
+    }
+
+    case "GET_JOB_STATUS": {
+      const settings = await loadSettings();
+      return bridgeClient.getJob(settings, msg.jobId);
+    }
+
+    case "SEND_MEDIA": {
+      return sendMediaUrlToMooshieUi(
+        msg.url,
+        msg.mediaKind,
+        msg.target,
+        sender.tab,
+        msg.focus,
+      );
+    }
   }
+}
+
+ext.runtime.onMessage((rawMsg, sender) => {
+  if (
+    rawMsg &&
+    typeof rawMsg === "object" &&
+    "type" in rawMsg &&
+    (rawMsg as { type?: string }).type === "OFFSCREEN_SCAN_TRUSTMARK"
+  ) {
+    return undefined;
+  }
+  return handleBgMessage(rawMsg, sender);
 });

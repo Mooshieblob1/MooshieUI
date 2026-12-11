@@ -90,3 +90,7 @@ new_keys.txt
 
 # Local LLM-agent NovelAI V5 prompting spec (not shipped)
 docs/NAI_V5_PROMPTING_AGENTS.md
+
+# Packaged extension release artifacts
+browser-extension/release/
+

@@ -7,3 +7,7 @@ declare module "node:assert/strict" {
 declare module "node:test" {
   export default function test(name: string, fn: () => void | Promise<void>): void;
 }
+
+declare module "node:zlib" {
+  export function inflateRawSync(buf: Uint8Array): Uint8Array;
+}

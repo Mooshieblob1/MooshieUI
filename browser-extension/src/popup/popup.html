@@ -21,6 +21,7 @@
 
       <nav class="tabs" role="tablist">
         <button type="button" class="tab active" data-tab="queue">Queue</button>
+        <button type="button" class="tab" data-tab="generate">Generate</button>
         <button type="button" class="tab" data-tab="gallery">Gallery</button>
         <button type="button" class="tab" data-tab="settings">Settings</button>
       </nav>
@@ -52,6 +53,65 @@
           <div id="downloads-card" class="card hidden">
             <div class="label">Model Downloads</div>
             <div id="downloads-list" class="list"></div>
+          </div>
+        </section>
+
+        <section id="panel-generate" class="panel">
+          <div class="card">
+            <div class="row-between">
+              <span class="label">Setup Preset</span>
+              <button id="refresh-setups-btn" type="button" class="btn secondary small">
+                Refresh
+              </button>
+            </div>
+            <select id="gen-model"></select>
+            <div id="gen-setup-meta" class="muted">Loading saved setups...</div>
+          </div>
+
+          <div class="card">
+            <label class="field">
+              <span>Prompt</span>
+              <textarea
+                id="gen-prompt"
+                rows="3"
+                placeholder="Describe what to generate..."
+              ></textarea>
+            </label>
+            <label class="field">
+              <span>Negative Prompt (optional)</span>
+              <textarea
+                id="gen-negative"
+                rows="2"
+                placeholder="Leave blank to reuse setup default"
+              ></textarea>
+            </label>
+            <div class="grid-3">
+              <label class="field">
+                <span>Steps</span>
+                <input id="gen-steps" type="number" min="1" max="150" placeholder="Auto" />
+              </label>
+              <label class="field">
+                <span>CFG</span>
+                <input id="gen-cfg" type="number" min="0" max="30" step="0.5" placeholder="Auto" />
+              </label>
+              <label class="field">
+                <span>Seed</span>
+                <input id="gen-seed" type="number" placeholder="-1 random" />
+              </label>
+            </div>
+            <button id="quick-gen-btn" type="button" class="btn primary full">
+              Generate in MooshieUI
+            </button>
+            <div id="gen-status" class="feedback"></div>
+          </div>
+
+          <div id="gen-result-card" class="card hidden">
+            <div class="label">Quick Result</div>
+            <img id="gen-result-img" alt="Quick generation output" class="preview-img" />
+            <div class="row-gap">
+              <button id="gen-copy-png-btn" type="button" class="btn secondary">Copy PNG</button>
+              <button id="gen-open-btn" type="button" class="btn primary">Open in Gallery</button>
+            </div>
           </div>
         </section>
 
@@ -113,6 +173,14 @@
             <label class="check">
               <input id="opt-booru" type="checkbox" />
               <span>Booru post tag bar (Danbooru, Gelbooru, Safebooru)</span>
+            </label>
+            <label class="check">
+              <input id="opt-drag-dock" type="checkbox" />
+              <span>Floating edge drag-to-send dock</span>
+            </label>
+            <label class="check">
+              <input id="opt-trustmark-auto" type="checkbox" />
+              <span>Auto-scan images with invisible TrustMark (WASM)</span>
             </label>
           </div>
 

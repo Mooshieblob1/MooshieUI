@@ -4,8 +4,10 @@ import type {
   BgMessage,
   BridgeDownloadStatus,
   BridgeGalleryRecentItem,
+  BridgeJobStatus,
   BridgeOutcome,
   BridgeQueueResponse,
+  BridgeSetupEntry,
   BridgeStatusResponse,
   ExtensionSettings,
 } from "../shared/types.ts";
@@ -14,7 +16,10 @@ import { ext } from "../shared/webext.ts";
 let currentSettings: ExtensionSettings | null = null;
 let currentHost: string | null = null;
 let queueTimer: ReturnType<typeof setInterval> | null = null;
+let jobPollTimer: ReturnType<typeof setTimeout> | null = null;
 let lastPreviewPromptId: string | null = null;
+let cachedSetups: BridgeSetupEntry[] = [];
+let setupsLoaded = false;
 
 function byId<T extends HTMLElement>(id: string): T {
   const node = document.getElementById(id);
@@ -39,6 +44,7 @@ function setupTabs(): void {
   const tabButtons = Array.from(document.querySelectorAll<HTMLButtonElement>(".tab"));
   const panels: Record<string, HTMLElement> = {
     queue: byId("panel-queue"),
+    generate: byId("panel-generate"),
     gallery: byId("panel-gallery"),
     settings: byId("panel-settings"),
   };
@@ -50,6 +56,7 @@ function setupTabs(): void {
       Object.entries(panels).forEach(([k, panel]) => {
         panel.classList.toggle("active", k === target);
       });
+      if (target === "generate" && !setupsLoaded) void refreshSetups();
       if (target === "gallery") void refreshGallery();
       if (target === "queue") void refreshQueue();
     };
@@ -282,6 +289,191 @@ async function refreshGallery(): Promise<void> {
   }
 }
 
+function setGenStatus(kind: "ok" | "err" | "", text: string): void {
+  const el = byId<HTMLDivElement>("gen-status");
+  el.className = `feedback ${kind}`;
+  el.textContent = text;
+}
+
+function updateSelectedSetupMeta(): void {
+  const select = byId<HTMLSelectElement>("gen-model");
+  const meta = byId<HTMLDivElement>("gen-setup-meta");
+  const match = cachedSetups.find((s) => s.model === select.value);
+  if (!match) {
+    meta.textContent =
+      cachedSetups.length === 0
+        ? "Generate at least once in MooshieUI to unlock quick presets."
+        : "";
+    return;
+  }
+  const backend = match.is_novelai ? "NovelAI" : "ComfyUI";
+  meta.textContent = `${backend} | ${match.mode} | ${match.width}x${match.height}`;
+}
+
+async function refreshSetups(): Promise<void> {
+  const select = byId<HTMLSelectElement>("gen-model");
+  const meta = byId<HTMLDivElement>("gen-setup-meta");
+  const btn = byId<HTMLButtonElement>("quick-gen-btn");
+  select.replaceChildren();
+
+  if (!currentSettings?.bridgeToken) {
+    meta.textContent = "Pair extension in Settings to load model setups.";
+    btn.disabled = true;
+    return;
+  }
+
+  meta.textContent = "Loading saved setups...";
+  const res = await sendBg<BridgeOutcome<{ ok: boolean; setups: BridgeSetupEntry[] }>>({
+    type: "LIST_SETUPS",
+  });
+  if (!res.ok) {
+    meta.textContent = res.error;
+    btn.disabled = true;
+    return;
+  }
+
+  cachedSetups = res.data.setups;
+  setupsLoaded = true;
+  if (cachedSetups.length === 0) {
+    meta.textContent = "Generate once inside MooshieUI to save a reusable model setup.";
+    btn.disabled = true;
+    return;
+  }
+
+  for (const setup of cachedSetups) {
+    const opt = document.createElement("option");
+    opt.value = setup.model;
+    opt.textContent = setup.model;
+    select.appendChild(opt);
+  }
+  btn.disabled = false;
+  updateSelectedSetupMeta();
+}
+
+function stopJobPolling(): void {
+  if (jobPollTimer) {
+    clearTimeout(jobPollTimer);
+    jobPollTimer = null;
+  }
+}
+
+async function copyFilePngByName(filename: string, btn: HTMLButtonElement): Promise<void> {
+  const orig = btn.textContent || "Copy PNG";
+  btn.disabled = true;
+  btn.textContent = "...";
+  try {
+    const asset = await sendBg<BridgeOutcome<{ dataUrl: string; mimeType: string }>>({
+      type: "FETCH_BRIDGE_IMAGE",
+      path: `/api/v1/gallery/file/${encodeURIComponent(filename)}?format=png`,
+    });
+    if (!asset.ok) throw new Error(asset.error);
+    const bytes = base64ToBytes(asset.data.dataUrl);
+    const blob = new Blob([new Uint8Array(bytes)], { type: "image/png" });
+    await navigator.clipboard.write([new ClipboardItem({ "image/png": blob })]);
+    btn.textContent = "Copied";
+  } catch {
+    btn.textContent = "Failed";
+  } finally {
+    setTimeout(() => {
+      btn.textContent = orig;
+      btn.disabled = false;
+    }, 1500);
+  }
+}
+
+function renderCompletedJob(job: BridgeJobStatus): void {
+  const first = job.images[0];
+  if (!first) return;
+  const card = byId<HTMLDivElement>("gen-result-card");
+  const img = byId<HTMLImageElement>("gen-result-img");
+  const copyBtn = byId<HTMLButtonElement>("gen-copy-png-btn");
+  const openBtn = byId<HTMLButtonElement>("gen-open-btn");
+
+  card.classList.remove("hidden");
+  void sendBg<BridgeOutcome<{ dataUrl: string; mimeType: string }>>({
+    type: "FETCH_BRIDGE_IMAGE",
+    path: `/api/v1/gallery/thumbnail/${encodeURIComponent(first.filename)}`,
+  }).then((res) => {
+    if (res.ok) img.src = res.data.dataUrl;
+  });
+
+  copyBtn.onclick = () => void copyFilePngByName(first.filename, copyBtn);
+  openBtn.onclick = async () => {
+    await sendBg({ type: "REVEAL_GALLERY", filename: first.filename });
+  };
+}
+
+function scheduleJobPoll(jobId: string): void {
+  stopJobPolling();
+  jobPollTimer = setTimeout(async () => {
+    const res = await sendBg<BridgeOutcome<{ ok: boolean; job: BridgeJobStatus }>>({
+      type: "GET_JOB_STATUS",
+      jobId,
+    });
+    if (!res.ok) {
+      setGenStatus("err", res.error);
+      byId<HTMLButtonElement>("quick-gen-btn").disabled = false;
+      return;
+    }
+
+    const job = res.data.job;
+    if (job.status === "queued" || job.status === "running") {
+      setGenStatus("", `${job.status === "running" ? "Generating" : "Queued"} (${job.model})...`);
+      scheduleJobPoll(jobId);
+      return;
+    }
+
+    byId<HTMLButtonElement>("quick-gen-btn").disabled = false;
+    if (job.status === "done") {
+      setGenStatus("ok", `Finished (${job.model}, seed ${job.seed})`);
+      renderCompletedJob(job);
+      void refreshQueue();
+    } else if (job.status === "cancelled") {
+      setGenStatus("err", "Generation cancelled.");
+    } else {
+      setGenStatus("err", job.error || "Generation failed.");
+    }
+  }, 1200);
+}
+
+async function startQuickGenerate(): Promise<void> {
+  const prompt = byId<HTMLTextAreaElement>("gen-prompt").value.trim();
+  if (!prompt) {
+    setGenStatus("err", "Enter a prompt first.");
+    return;
+  }
+  const model = byId<HTMLSelectElement>("gen-model").value || undefined;
+  const negativePrompt = byId<HTMLTextAreaElement>("gen-negative").value.trim() || undefined;
+  const stepsRaw = byId<HTMLInputElement>("gen-steps").value.trim();
+  const cfgRaw = byId<HTMLInputElement>("gen-cfg").value.trim();
+  const seedRaw = byId<HTMLInputElement>("gen-seed").value.trim();
+
+  const btn = byId<HTMLButtonElement>("quick-gen-btn");
+  btn.disabled = true;
+  byId<HTMLDivElement>("gen-result-card").classList.add("hidden");
+  setGenStatus("", "Queueing generation...");
+
+  const res = await sendBg<BridgeOutcome<{ ok: boolean; job: BridgeJobStatus }>>({
+    type: "QUICK_GENERATE",
+    prompt,
+    negativePrompt,
+    model,
+    steps: stepsRaw ? Number(stepsRaw) : undefined,
+    cfg: cfgRaw ? Number(cfgRaw) : undefined,
+    seed: seedRaw ? Number(seedRaw) : undefined,
+  });
+
+  if (!res.ok) {
+    setGenStatus("err", res.error);
+    btn.disabled = false;
+    return;
+  }
+
+  const job = res.data.job;
+  setGenStatus("", `Queued job (${job.model})...`);
+  scheduleJobPoll(job.job_id);
+}
+
 function hydrateSettingsForm(s: ExtensionSettings): void {
   byId<HTMLInputElement>("bridge-url").value = s.bridgeUrl;
   byId<HTMLInputElement>("bridge-token").value = s.bridgeToken;
@@ -289,6 +481,8 @@ function hydrateSettingsForm(s: ExtensionSettings): void {
   byId<HTMLInputElement>("opt-badges-all").checked = s.badgeShowAllAi;
   byId<HTMLInputElement>("opt-civitai").checked = s.civitaiButtonsEnabled;
   byId<HTMLInputElement>("opt-booru").checked = s.booruBarEnabled;
+  byId<HTMLInputElement>("opt-drag-dock").checked = s.dragDockEnabled;
+  byId<HTMLInputElement>("opt-trustmark-auto").checked = s.trustmarkAutoScan;
 }
 
 async function saveFeatureOptions(): Promise<void> {
@@ -299,6 +493,8 @@ async function saveFeatureOptions(): Promise<void> {
       badgeShowAllAi: byId<HTMLInputElement>("opt-badges-all").checked,
       civitaiButtonsEnabled: byId<HTMLInputElement>("opt-civitai").checked,
       booruBarEnabled: byId<HTMLInputElement>("opt-booru").checked,
+      dragDockEnabled: byId<HTMLInputElement>("opt-drag-dock").checked,
+      trustmarkAutoScan: byId<HTMLInputElement>("opt-trustmark-auto").checked,
     },
   });
   if (resp?.settings) currentSettings = resp.settings;
@@ -352,6 +548,9 @@ async function init(): Promise<void> {
   };
 
   byId<HTMLButtonElement>("refresh-gallery-btn").onclick = () => void refreshGallery();
+  byId<HTMLButtonElement>("refresh-setups-btn").onclick = () => void refreshSetups();
+  byId<HTMLSelectElement>("gen-model").onchange = () => updateSelectedSetupMeta();
+  byId<HTMLButtonElement>("quick-gen-btn").onclick = () => void startQuickGenerate();
 
   byId<HTMLButtonElement>("apply-pairing-btn").onclick = async () => {
     const raw = byId<HTMLTextAreaElement>("pairing-paste").value;
@@ -368,7 +567,14 @@ async function init(): Promise<void> {
   byId<HTMLButtonElement>("save-conn-btn").onclick = () => void saveAndTestConnection();
   byId<HTMLButtonElement>("test-conn-btn").onclick = () => void saveAndTestConnection();
 
-  for (const id of ["opt-badges", "opt-badges-all", "opt-civitai", "opt-booru"]) {
+  for (const id of [
+    "opt-badges",
+    "opt-badges-all",
+    "opt-civitai",
+    "opt-booru",
+    "opt-drag-dock",
+    "opt-trustmark-auto",
+  ]) {
     byId<HTMLInputElement>(id).onchange = () => void saveFeatureOptions();
   }
 
@@ -377,6 +583,7 @@ async function init(): Promise<void> {
   queueTimer = setInterval(() => void refreshQueue(), 2500);
   window.addEventListener("unload", () => {
     if (queueTimer) clearInterval(queueTimer);
+    stopJobPolling();
   });
 }
 

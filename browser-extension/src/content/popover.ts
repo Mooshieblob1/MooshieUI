@@ -1,4 +1,4 @@
-import type { BgMessage, ImageInspectResult } from "../shared/types.ts";
+import type { BgMessage, ImageInspectResult, TrustMarkInspectSummary } from "../shared/types.ts";
 import { ext } from "../shared/webext.ts";
 import { createShadowHost, el } from "./dom.ts";
 import { showToast } from "./toast.ts";
@@ -113,6 +113,18 @@ const POPOVER_CSS = `
     color: #e4e4e7;
   }
   .btn.sec:hover { background: #3f3f46; }
+  .banner {
+    background: rgba(16, 185, 129, 0.14);
+    border: 1px solid rgba(52, 211, 153, 0.42);
+    border-radius: 10px;
+    padding: 8px 10px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    color: #d1fae5;
+    font-size: 11px;
+  }
 `;
 
 export function openInspectPopover(info: ImageInspectResult): void {
@@ -161,7 +173,54 @@ export function openInspectPopover(info: ImageInspectResult): void {
   if (info.c2paPresent) {
     pills.appendChild(el("span", { className: "pill", text: "C2PA" }));
   }
+  const tmSlot = el("span");
+  const renderTmPill = (tm?: TrustMarkInspectSummary | null) => {
+    tmSlot.replaceChildren();
+    if (!tm) return;
+    if (tm.status === "mooshieui") {
+      tmSlot.appendChild(
+        el("span", {
+          className: "pill green",
+          text: tm.mooshieIdHex ? `TrustMark: MooshieUI (${tm.mooshieIdHex})` : "TrustMark: MooshieUI",
+        }),
+      );
+    } else if (tm.status === "third_party") {
+      tmSlot.appendChild(
+        el("span", {
+          className: "pill",
+          text: tm.version ? `TrustMark (${tm.version})` : "Adobe TrustMark",
+        }),
+      );
+    } else {
+      tmSlot.appendChild(el("span", { className: "pill", text: "No TrustMark" }));
+    }
+  };
+  renderTmPill(info.trustmark);
+  pills.appendChild(tmSlot);
   body.appendChild(pills);
+
+  const gallerySlot = el("div");
+  const renderGalleryBanner = (filename?: string | null) => {
+    gallerySlot.replaceChildren();
+    if (!filename) return;
+    const openBtn = el("button", { className: "btn", type: "button", text: "Open in Gallery" });
+    openBtn.onclick = async () => {
+      openBtn.disabled = true;
+      await ext.runtime.sendMessage({
+        type: "REVEAL_GALLERY",
+        filename,
+      } satisfies BgMessage);
+      close();
+    };
+    gallerySlot.appendChild(
+      el("div", { className: "banner" }, [
+        el("span", { text: `In your MooshieUI Gallery: ${filename}` }),
+        openBtn,
+      ]),
+    );
+  };
+  renderGalleryBanner(info.galleryFilename);
+  body.appendChild(gallerySlot);
 
   const rec = info.recipe;
   if (rec?.positivePrompt) {
@@ -259,6 +318,38 @@ export function openInspectPopover(info: ImageInspectResult): void {
     close();
   };
   actions.appendChild(galleryBtn);
+
+  const scanTmBtn = el("button", {
+    className: "btn sec",
+    type: "button",
+    text: info.trustmark ? "Rescan Watermark" : "Scan Watermark",
+  });
+  scanTmBtn.onclick = async () => {
+    scanTmBtn.disabled = true;
+    scanTmBtn.textContent = "Scanning...";
+    try {
+      const resp = (await ext.runtime.sendMessage({
+        type: "SCAN_TRUSTMARK_URL",
+        url: info.url,
+      } satisfies BgMessage)) as {
+        ok?: boolean;
+        result?: TrustMarkInspectSummary;
+        galleryFilename?: string | null;
+        error?: string;
+      };
+      if (resp?.ok && resp.result) {
+        renderTmPill(resp.result);
+        renderGalleryBanner(resp.galleryFilename ?? null);
+        scanTmBtn.textContent = "Rescan Watermark";
+      } else {
+        showToast("error", "TrustMark scan failed", resp?.error);
+        scanTmBtn.textContent = "Scan Watermark";
+      }
+    } finally {
+      scanTmBtn.disabled = false;
+    }
+  };
+  actions.appendChild(scanTmBtn);
 
   const verifyLink = el("a", {
     className: "btn sec",

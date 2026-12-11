@@ -2,14 +2,21 @@ import { DEFAULT_SETTINGS } from "../shared/storage.ts";
 import type { BgMessage, ContentMessage, ExtensionSettings } from "../shared/types.ts";
 import { ext } from "../shared/webext.ts";
 import { BadgeController } from "./badges.ts";
+import { DragDockController } from "./dock.ts";
 import { BooruBarController } from "./sites/booruBar.ts";
 import { ModelSitesController } from "./sites/modelSites.ts";
 import { openRegionSnip } from "./snip.ts";
-import { showGalleryMatchToast, showTagResultToast, showToast } from "./toast.ts";
+import {
+  showGalleryMatchToast,
+  showTagResultToast,
+  showToast,
+  showTrustMarkResultToast,
+} from "./toast.ts";
 
 let badgeCtrl: BadgeController | null = null;
 let modelSitesCtrl: ModelSitesController | null = null;
 let booruCtrl: BooruBarController | null = null;
+let dragDockCtrl: DragDockController | null = null;
 
 async function bootstrap(): Promise<void> {
   let settings: ExtensionSettings = DEFAULT_SETTINGS;
@@ -26,10 +33,12 @@ async function bootstrap(): Promise<void> {
   badgeCtrl = new BadgeController(settings);
   modelSitesCtrl = new ModelSitesController(settings);
   booruCtrl = new BooruBarController(settings);
+  dragDockCtrl = new DragDockController(settings);
 
   badgeCtrl.start();
   modelSitesCtrl.start();
   booruCtrl.start();
+  dragDockCtrl.start();
 }
 
 ext.runtime.onMessage((rawMsg) => {
@@ -41,6 +50,7 @@ ext.runtime.onMessage((rawMsg) => {
       badgeCtrl?.updateSettings(msg.settings);
       modelSitesCtrl?.updateSettings(msg.settings);
       booruCtrl?.updateSettings(msg.settings);
+      dragDockCtrl?.updateSettings(msg.settings);
       return { ok: true };
     }
     case "SHOW_TOAST": {
@@ -53,6 +63,10 @@ ext.runtime.onMessage((rawMsg) => {
     }
     case "SHOW_GALLERY_MATCH": {
       showGalleryMatchToast(msg);
+      return { ok: true };
+    }
+    case "SHOW_TRUSTMARK_RESULT": {
+      showTrustMarkResultToast(msg);
       return { ok: true };
     }
     case "OPEN_REGION_SNIP": {
