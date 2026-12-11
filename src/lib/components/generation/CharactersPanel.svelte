@@ -136,6 +136,8 @@
   let moreMenuId = $state<string | null>(null);
   /** Card being copied to another architecture right now. */
   let copyingId = $state<string | null>(null);
+  let selectMode = $state(false);
+  let selectedIds = $state<Set<string>>(new Set());
   let importInput = $state<HTMLInputElement | null>(null);
 
   interface UseCharacterIntent {
@@ -1674,22 +1676,106 @@
   }
 
   function remove(character: SavedCharacter) {
-    if (!confirm(locale.t("characters.delete_confirm", { name: character.name }))) return;
+    const prev = savedCharacters.snapshot();
+    if (moreMenuId === character.id) moreMenuId = null;
+    if (thumbMenuId === character.id) thumbMenuId = null;
+    if (editor?.character.id === character.id) editor = null;
+    if (selectedIds.has(character.id)) {
+      const next = new Set(selectedIds);
+      next.delete(character.id);
+      selectedIds = next;
+    }
     savedCharacters.remove(character.id);
+    gallery.showToast(locale.t("characters.toast.deleted", { name: character.name }), "info", {
+      durationMs: 8000,
+      actionLabel: locale.t("characters.undo"),
+      onAction: () => savedCharacters.restore(prev),
+    });
   }
+
+  function toggleSelected(id: string) {
+    const next = new Set(selectedIds);
+    if (next.has(id)) next.delete(id);
+    else next.add(id);
+    selectedIds = next;
+  }
+
+  function selectAllVisible() {
+    const next = new Set(selectedIds);
+    for (const g of groups) {
+      next.add(g.top.id);
+      for (const v of g.variants) next.add(v.id);
+    }
+    selectedIds = next;
+  }
+
+  function clearSelection() {
+    selectedIds = new Set();
+  }
+
+  function removeSelected() {
+    if (selectedIds.size === 0) return;
+    const ids = [...selectedIds];
+    const idSet = new Set(ids);
+    const prev = savedCharacters.snapshot();
+    if (moreMenuId && idSet.has(moreMenuId)) moreMenuId = null;
+    if (thumbMenuId && idSet.has(thumbMenuId)) thumbMenuId = null;
+    if (editor && idSet.has(editor.character.id)) editor = null;
+    const removed = savedCharacters.removeMany(ids);
+    selectedIds = new Set();
+    selectMode = false;
+    if (removed === 0) return;
+    gallery.showToast(
+      locale.t("characters.toast.deleted_many", { count: String(removed) }),
+      "info",
+      {
+        durationMs: 8000,
+        actionLabel: locale.t("characters.undo"),
+        onAction: () => savedCharacters.restore(prev),
+      },
+    );
+  }
+
+  $effect(() => {
+    void architecture;
+    const count = savedCharacters.currentCharacters.length;
+    if (count === 0) {
+      selectMode = false;
+      selectedIds = new Set();
+    }
+  });
+
+  $effect(() => {
+    const queued = savedCharacters.pendingImageExtract;
+    if (!queued || extracting) return;
+    const item = savedCharacters.takePendingImageExtract();
+    if (!item) return;
+    if (!architecture) {
+      gallery.showToast(locale.t("characters.no_architecture"), "info");
+      return;
+    }
+    void extractFromBlobBuffer(item.bytes);
+  });
 </script>
 
 {#snippet card(character: SavedCharacter)}
-  <div class="rounded-lg border border-neutral-800 bg-neutral-900/60 p-1.5 flex flex-col gap-1 min-w-0">
+  {@const isSelected = selectMode && selectedIds.has(character.id)}
+  <div class="rounded-lg border p-1.5 flex flex-col gap-1 min-w-0 transition-colors {isSelected ? 'border-red-500/60 bg-red-500/5' : 'border-neutral-800 bg-neutral-900/60'}">
     <div class="flex gap-2 min-w-0">
     <button
       type="button"
       style="width: {savedCharacters.cardSize}px; height: {savedCharacters.cardSize}px;"
       class="shrink-0 rounded-md overflow-hidden border flex items-center justify-center transition-colors {thumbMenuId === character.id ? 'border-indigo-500' : 'border-neutral-700 hover:border-neutral-500'} bg-neutral-800 text-neutral-500"
-      title={locale.t("characters.thumbnail.change")}
-      aria-label={locale.t("characters.thumbnail.change")}
-      aria-expanded={thumbMenuId === character.id}
-      onclick={() => { thumbMenuId = thumbMenuId === character.id ? null : character.id; }}
+      title={selectMode ? locale.t("characters.select") : locale.t("characters.thumbnail.change")}
+      aria-label={selectMode ? locale.t("characters.select") : locale.t("characters.thumbnail.change")}
+      aria-expanded={!selectMode && thumbMenuId === character.id}
+      onclick={() => {
+        if (selectMode) {
+          toggleSelected(character.id);
+        } else {
+          thumbMenuId = thumbMenuId === character.id ? null : character.id;
+        }
+      }}
     >
       {#if thumbBusyId === character.id || portraitBusy(character.id)}
         <svg class="w-4 h-4 animate-spin" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M21 12a9 9 0 1 1-6.22-8.56" stroke-linecap="round"/></svg>
@@ -1704,7 +1790,30 @@
       {/if}
     </button>
     <div class="flex-1 min-w-0 flex flex-col gap-0.5">
-      <span class="truncate text-xs font-medium text-neutral-100" title={character.name}>{character.name}</span>
+      <div class="flex items-center justify-between gap-1 min-w-0">
+        {#if selectMode}
+          <label class="flex items-center gap-1.5 min-w-0 flex-1 cursor-pointer">
+            <input
+              type="checkbox"
+              class="accent-red-500 shrink-0"
+              checked={isSelected}
+              onchange={() => toggleSelected(character.id)}
+            />
+            <span class="truncate text-xs font-medium text-neutral-100" title={character.name}>{character.name}</span>
+          </label>
+        {:else}
+          <span class="truncate text-xs font-medium text-neutral-100" title={character.name}>{character.name}</span>
+          <button
+            type="button"
+            class="shrink-0 w-5 h-5 flex items-center justify-center rounded text-neutral-400 hover:text-red-400 hover:bg-red-500/15 transition-colors"
+            title={locale.t("characters.delete")}
+            aria-label={locale.t("characters.delete")}
+            onclick={() => remove(character)}
+          >
+            <svg xmlns="http://www.w3.org/2000/svg" class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>
+          </button>
+        {/if}
+      </div>
       <p class="text-[11px] leading-snug text-neutral-400 {promptClamp} break-words" title={character.prompt}>{character.prompt}</p>
       {#if character.negative}
         <p class="text-[11px] leading-snug text-red-300/70 {negativeClamp} break-words" title={character.negative}>
@@ -1852,16 +1961,6 @@
           <svg xmlns="http://www.w3.org/2000/svg" class="w-3 h-3" viewBox="0 0 24 24" fill="currentColor"><circle cx="5" cy="12" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="19" cy="12" r="1.8"/></svg>
         {/if}
       </button>
-      <span class="flex-1"></span>
-      <button
-        type="button"
-        class="shrink-0 w-5 h-5 flex items-center justify-center rounded text-neutral-500 hover:text-red-300 hover:bg-red-600/10"
-        title={locale.t("characters.delete")}
-        aria-label={locale.t("characters.delete")}
-        onclick={() => remove(character)}
-      >
-        <svg xmlns="http://www.w3.org/2000/svg" class="w-3 h-3" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>
-      </button>
     </div>
     {#if moreMenuId === character.id}
       <div class="flex flex-wrap items-center gap-1.5 text-[11px]">
@@ -1919,6 +2018,11 @@
             {/each}
           </select>
         </label>
+        <button
+          type="button"
+          class="px-2 py-0.5 rounded border border-red-500/40 text-red-400 hover:bg-red-500/15 hover:text-red-300 transition-colors"
+          onclick={() => remove(character)}
+        >{locale.t("characters.delete")}</button>
       </div>
     {/if}
     {#if thumbMenuId === character.id}
@@ -2029,6 +2133,17 @@
     >
       <svg xmlns="http://www.w3.org/2000/svg" class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
     </button>
+    {#if architecture && savedCharacters.currentCharacters.length > 0}
+      <button
+        type="button"
+        class="shrink-0 px-2 py-1 text-[11px] rounded border transition-colors {selectMode ? 'border-indigo-500 bg-indigo-500/15 text-indigo-300' : 'border-neutral-700 text-neutral-300 hover:bg-neutral-800'}"
+        aria-pressed={selectMode}
+        onclick={() => {
+          selectMode = !selectMode;
+          if (!selectMode) selectedIds = new Set();
+        }}
+      >{selectMode ? locale.t("characters.select_done") : locale.t("characters.select")}</button>
+    {/if}
     <div class="inline-flex items-stretch shrink-0">
       <button
         type="button"
@@ -2061,6 +2176,34 @@
       </button>
     </div>
   </div>
+
+  {#if selectMode && architecture && savedCharacters.currentCharacters.length > 0}
+    <div class="px-2 py-1 border-y border-neutral-800/80 bg-neutral-900/50 shrink-0 flex items-center gap-1.5 text-[11px]">
+      <button
+        type="button"
+        class="px-2 py-0.5 rounded border border-neutral-700 text-neutral-300 hover:bg-neutral-800"
+        onclick={selectAllVisible}
+      >{locale.t("characters.select_all")}</button>
+      {#if selectedIds.size > 0}
+        <button
+          type="button"
+          class="px-2 py-0.5 rounded border border-neutral-700 text-neutral-400 hover:bg-neutral-800 hover:text-neutral-200"
+          onclick={clearSelection}
+        >{locale.t("characters.select_none")}</button>
+        <button
+          type="button"
+          class="px-2 py-0.5 rounded border border-red-500/40 bg-red-500/15 text-red-300 hover:bg-red-500/25 font-medium"
+          onclick={removeSelected}
+        >{locale.t("characters.delete_selected", { count: String(selectedIds.size) })}</button>
+      {/if}
+      <span class="flex-1"></span>
+      <button
+        type="button"
+        class="px-2 py-0.5 rounded text-neutral-400 hover:text-neutral-200 hover:bg-neutral-800"
+        onclick={() => { selectMode = false; selectedIds = new Set(); }}
+      >{locale.t("characters.select_done")}</button>
+    </div>
+  {/if}
 
   {#if !architecture}
     <div class="flex items-center justify-center flex-1 text-neutral-500 text-xs px-4 text-center">
@@ -2139,6 +2282,7 @@
       tab={editor.tab}
       suggestions={editor.suggestions}
       ongenerateref={(c) => { portraitFor = { character: c, target: "reference" }; }}
+      ondelete={(c) => { editor = null; remove(c); }}
       onclose={() => { editor = null; }}
     />
   {/key}

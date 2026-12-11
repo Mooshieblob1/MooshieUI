@@ -287,6 +287,8 @@ class SavedCharactersStore {
   portraitClaims = $state<Record<string, CharacterImageClaim>>({});
   /** Side of a card's picture in the Characters tab, in pixels. */
   cardSize = $state(CARD_SIZE_DEFAULT);
+  /** Queued browser/clipboard image waiting for CharactersPanel to run image extraction. */
+  pendingImageExtract = $state<{ bytes: Uint8Array; filename: string } | null>(null);
   /**
    * Sample characters already added for this user (see `sampleCharacters.ts`),
    * so one deleted stays deleted. Saved and synced with the cards.
@@ -811,26 +813,73 @@ class SavedCharactersStore {
       .map(([promptId]) => promptId);
   }
 
+  requestImageExtract(bytes: Uint8Array, filename: string): void {
+    this.pendingImageExtract = { bytes, filename };
+  }
+
+  takePendingImageExtract(): { bytes: Uint8Array; filename: string } | null {
+    const next = this.pendingImageExtract;
+    this.pendingImageExtract = null;
+    return next;
+  }
+
+  /** Capture a deep snapshot of saved cards for undo-restore after deletion. */
+  snapshot(): SavedCharacter[] {
+    return this.characters.map((c) => ({
+      ...c,
+      memory: cloneMemory(c.memory),
+      ...(c.preciseReferences
+        ? { preciseReferences: c.preciseReferences.map((r) => ({ ...r })) }
+        : {}),
+    }));
+  }
+
+  /** Restore a previously captured card snapshot and persist it. */
+  restore(snapshot: SavedCharacter[]): void {
+    this.characters = sanitizeList(snapshot);
+    this.saveSettings();
+  }
+
   /**
    * Delete a card. Its variants stay, as characters of their own, each with a
    * copy of the memory they were sharing.
    */
   remove(id: string): void {
-    const removedCard = this.characters.find((c) => c.id === id);
-    const memory = removedCard?.memory ?? [];
+    this.removeMany([id]);
+  }
+
+  /**
+   * Delete multiple cards in one pass. Surviving variants whose parent was
+   * deleted stay as standalone cards carrying a copy of the removed parent's
+   * shared memory. Returns the number of deleted cards.
+   */
+  removeMany(ids: Iterable<string>): number {
+    const idSet = new Set(ids);
+    if (idSet.size === 0) return 0;
+    const removedById = new Map<string, SavedCharacter>();
+    for (const c of this.characters) {
+      if (idSet.has(c.id)) removedById.set(c.id, c);
+    }
+    if (removedById.size === 0) return 0;
+
     this.characters = this.characters
-      .filter((c) => c.id !== id)
-      .map((c) =>
-        c.parentId === id
-          ? { ...c, parentId: null, memory: c.memory.length > 0 ? c.memory : cloneMemory(memory) }
-          : c,
-      );
+      .filter((c) => !idSet.has(c.id))
+      .map((c) => {
+        if (!c.parentId || !idSet.has(c.parentId)) return c;
+        const removedParent = removedById.get(c.parentId);
+        return {
+          ...c,
+          parentId: null,
+          memory: c.memory.length > 0 ? c.memory : cloneMemory(removedParent?.memory ?? []),
+        };
+      });
     this.saveSettings();
-    if (removedCard) {
+    for (const [id, removedCard] of removedById) {
       void removeAttachedCharacterReferences(id, {
         legacySources: [removedCard, ...(removedCard.preciseReferences ?? [])],
       });
     }
+    return removedById.size;
   }
 
   /** Variants of a top-level card, oldest first. */

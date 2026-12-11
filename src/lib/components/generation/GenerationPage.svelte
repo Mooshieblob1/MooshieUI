@@ -597,6 +597,21 @@
     return () => window.removeEventListener("mooshie:reveal-controlnet", handler);
   });
 
+  $effect(() => {
+    const handler = () => {
+      if (mobileFriendly) {
+        setMobilePanel("bottom", true);
+        mobileBottomPeek = null;
+      } else if (bottomCollapsed) {
+        bottomHeight = bottomHeightBeforeCollapse;
+        bottomCollapsed = false;
+        savePanelLayout();
+      }
+    };
+    window.addEventListener("mooshie:open-characters-panel", handler);
+    return () => window.removeEventListener("mooshie:open-characters-panel", handler);
+  });
+
   let collapseSaveTimer: ReturnType<typeof setTimeout> | null = null;
   $effect(() => {
     const state: Record<string, boolean> = {
