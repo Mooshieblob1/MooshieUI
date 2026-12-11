@@ -93,6 +93,7 @@ const inspectCache = new Map<string, ImageInspectResult>();
 const inFlightInspect = new Map<string, Promise<ImageInspectResult | null>>();
 const trustmarkCache = new Map<string, CachedTrustMarkEntry>();
 const inFlightTrustMark = new Map<string, Promise<CachedTrustMarkEntry>>();
+const inFlightImageSends = new Set<string>();
 
 let activeQueuePollTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -163,7 +164,7 @@ async function fetchImageBytes(
   try {
     resp = await fetch(parsed.toString(), {
       credentials: "omit",
-      cache: "force-cache",
+      cache: "default",
     });
   } catch (err) {
     throw new Error(err instanceof Error ? err.message : "Network fetch failed");
@@ -172,7 +173,7 @@ async function fetchImageBytes(
   if (!resp.ok) {
     resp = await fetch(parsed.toString(), {
       credentials: "include",
-      cache: "force-cache",
+      cache: "default",
     });
   }
   if (!resp.ok) {
@@ -331,6 +332,11 @@ async function sendImageUrlToMooshieUi(
   tab?: WebExtTab,
   focus?: boolean,
 ): Promise<{ ok: boolean; error?: string }> {
+  const dedupeKey = `${target}:${url}`;
+  if (inFlightImageSends.has(dedupeKey)) {
+    return { ok: true };
+  }
+  inFlightImageSends.add(dedupeKey);
   const settings = await loadSettings();
   try {
     const { bytes, mimeType, filename } = await fetchImageBytes(url);
@@ -368,6 +374,8 @@ async function sendImageUrlToMooshieUi(
       detail: message,
     });
     return { ok: false, error: message };
+  } finally {
+    inFlightImageSends.delete(dedupeKey);
   }
 }
 
@@ -730,6 +738,30 @@ ext.commands.onCommand((command, tab) => {
   }
 });
 
+async function resolveContextImageUrl(
+  info: ContextMenuClickInfo,
+  tab?: WebExtTab,
+): Promise<string | null> {
+  if (tab?.id != null) {
+    try {
+      const resp = (await ext.tabs.sendMessage<{ url?: string | null }>(tab.id, {
+        type: "GET_LAST_CONTEXT_IMAGE",
+      } satisfies ContentMessage)) as { url?: string | null } | undefined;
+      if (
+        typeof resp?.url === "string" &&
+        (resp.url.startsWith("http://") ||
+          resp.url.startsWith("https://") ||
+          resp.url.startsWith("data:image/"))
+      ) {
+        return resp.url;
+      }
+    } catch {
+      // Fall back to browser-reported srcUrl if content script didn't respond.
+    }
+  }
+  return info.srcUrl ?? null;
+}
+
 ext.contextMenus.onClicked((info: ContextMenuClickInfo, tab?: WebExtTab) => {
   const id = String(info.menuItemId);
 
@@ -739,27 +771,31 @@ ext.contextMenus.onClicked((info: ContextMenuClickInfo, tab?: WebExtTab) => {
   }
 
   if (id.startsWith("img:")) {
-    if (!info.srcUrl) return;
     const target = id.slice(4) as ExtensionImageTarget;
-    void sendImageUrlToMooshieUi(info.srcUrl, target, tab);
+    void resolveContextImageUrl(info, tab).then((url) => {
+      if (url) void sendImageUrlToMooshieUi(url, target, tab);
+    });
     return;
   }
 
   if (id === MENU_TAG_IMAGE) {
-    if (!info.srcUrl) return;
-    void interrogateImageUrlForTab(info.srcUrl, tab?.id);
+    void resolveContextImageUrl(info, tab).then((url) => {
+      if (url) void interrogateImageUrlForTab(url, tab?.id);
+    });
     return;
   }
 
   if (id === MENU_FIND_GALLERY) {
-    if (!info.srcUrl) return;
-    void lookupGalleryForTab(info.srcUrl, tab?.id);
+    void resolveContextImageUrl(info, tab).then((url) => {
+      if (url) void lookupGalleryForTab(url, tab?.id);
+    });
     return;
   }
 
   if (id === MENU_SCAN_TRUSTMARK) {
-    if (!info.srcUrl) return;
-    void scanTrustMarkForTab(info.srcUrl, tab?.id);
+    void resolveContextImageUrl(info, tab).then((url) => {
+      if (url) void scanTrustMarkForTab(url, tab?.id);
+    });
     return;
   }
 

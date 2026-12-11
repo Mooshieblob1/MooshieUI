@@ -391,6 +391,9 @@ export async function dispatchExtensionImageTarget(
   }
 }
 
+const MAX_SEEN_TEMP_FILES = 64;
+const seenExtensionTempFiles = new Set<string>();
+
 /** Handle an incoming `mooshieui:extension-action` IPC/SSE payload. */
 export async function handleExtensionAction(
   payload: ExtensionActionPayload,
@@ -408,6 +411,13 @@ export async function handleExtensionAction(
       }
 
       if (!payload.temp_filename) return;
+      if (seenExtensionTempFiles.has(payload.temp_filename)) return;
+      if (seenExtensionTempFiles.size >= MAX_SEEN_TEMP_FILES) {
+        const oldest = seenExtensionTempFiles.values().next().value;
+        if (oldest) seenExtensionTempFiles.delete(oldest);
+      }
+      seenExtensionTempFiles.add(payload.temp_filename);
+
       const bytes = await loadExtensionTempBytes(payload.temp_filename);
       const filename = payload.filename || "extension_import.png";
       const mimeType = inferImageMime(filename, payload.mime_type);

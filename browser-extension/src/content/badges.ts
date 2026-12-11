@@ -2,6 +2,11 @@ import { isHostDisabled } from "../shared/storage.ts";
 import type { BgMessage, ExtensionSettings, ImageInspectResult } from "../shared/types.ts";
 import { ext } from "../shared/webext.ts";
 import { createShadowHost, el, makeSparkIcon } from "./dom.ts";
+import {
+  isElementTrulyVisible,
+  isExtensionElement,
+  isImageOccluded,
+} from "./imageHitTest.ts";
 import { openInspectPopover } from "./popover.ts";
 
 const BADGE_CSS = `
@@ -69,6 +74,7 @@ export class BadgeController {
   private scannedUrls = new WeakMap<HTMLImageElement, string>();
   private tracked = new Map<HTMLImageElement, TrackedImage>();
   private rafScheduled = false;
+  private rescanTimer: ReturnType<typeof setTimeout> | null = null;
 
   private readonly onReposition = () => this.schedulePositionUpdate();
 
@@ -104,29 +110,53 @@ export class BadgeController {
     );
 
     this.mo = new MutationObserver((mutations) => {
+      let needsRescan = false;
       for (const m of mutations) {
+        if (m.type === "attributes") {
+          if (m.target instanceof Element && isExtensionElement(m.target)) continue;
+          if (m.target instanceof HTMLImageElement) {
+            const liveUrl = m.target.currentSrc || m.target.src;
+            const entry = this.tracked.get(m.target);
+            if (entry && liveUrl !== entry.url) {
+              this.removeTracked(m.target);
+              this.scannedUrls.delete(m.target);
+            } else if (m.attributeName === "src" || m.attributeName === "srcset") {
+              this.scannedUrls.delete(m.target);
+            }
+            this.considerImage(m.target);
+          } else {
+            needsRescan = true;
+          }
+          continue;
+        }
+
         m.addedNodes.forEach((node) => {
           if (node instanceof HTMLImageElement) {
             this.observeImage(node);
-          } else if (node instanceof Element) {
+          } else if (node instanceof Element && !isExtensionElement(node)) {
             node.querySelectorAll("img").forEach((img) => this.observeImage(img));
+            needsRescan = true;
           }
         });
         m.removedNodes.forEach((node) => {
           if (node instanceof HTMLImageElement) {
             this.removeTracked(node);
-          } else if (node instanceof Element) {
+          } else if (node instanceof Element && !isExtensionElement(node)) {
             node.querySelectorAll("img").forEach((img) => this.removeTracked(img));
+            needsRescan = true;
           }
         });
       }
       this.schedulePositionUpdate();
+      if (needsRescan) this.scheduleVisibleRescan();
     });
 
     document.querySelectorAll("img").forEach((img) => this.observeImage(img));
     this.mo.observe(document.documentElement || document.body, {
       childList: true,
       subtree: true,
+      attributes: true,
+      attributeFilter: ["src", "srcset", "style", "class", "aria-hidden"],
     });
     window.addEventListener("scroll", this.onReposition, { passive: true, capture: true });
     window.addEventListener("resize", this.onReposition, { passive: true });
@@ -154,6 +184,10 @@ export class BadgeController {
     this.io = null;
     this.mo?.disconnect();
     this.mo = null;
+    if (this.rescanTimer) {
+      clearTimeout(this.rescanTimer);
+      this.rescanTimer = null;
+    }
     this.queue = [];
     this.queuedSet.clear();
     this.tracked.forEach((entry) => entry.badgeEl.remove());
@@ -179,17 +213,28 @@ export class BadgeController {
     this.queuedSet.delete(img);
   }
 
+  private scheduleVisibleRescan(): void {
+    if (this.rescanTimer) clearTimeout(this.rescanTimer);
+    this.rescanTimer = setTimeout(() => {
+      this.rescanTimer = null;
+      if (!this.enabledForPage()) return;
+      document.querySelectorAll("img").forEach((img) => this.considerImage(img));
+    }, 250);
+  }
+
   private considerImage(img: HTMLImageElement): void {
-    if (!this.enabledForPage()) return;
+    if (!this.enabledForPage() || !img.isConnected) return;
     if (!img.complete) {
       img.addEventListener("load", () => this.considerImage(img), { once: true });
       return;
     }
+    if (!isElementTrulyVisible(img)) return;
     const rect = img.getBoundingClientRect();
     const longestRendered = Math.max(rect.width, rect.height);
     const longestNatural = Math.max(img.naturalWidth || 0, img.naturalHeight || 0);
     if (longestNatural < MIN_DIMENSION && longestRendered < MIN_DIMENSION) return;
     if (rect.width < 120 || rect.height < 120) return;
+    if (isImageOccluded(img, rect)) return;
 
     const url = img.currentSrc || img.src;
     if (!url || (!url.startsWith("http://") && !url.startsWith("https://"))) return;
@@ -229,6 +274,14 @@ export class BadgeController {
 
     const result = resp?.result;
     if (!result || !img.isConnected || !this.layer) return;
+    if ((img.currentSrc || img.src) !== url) {
+      this.scannedUrls.delete(img);
+      return;
+    }
+    if (!isElementTrulyVisible(img) || isImageOccluded(img, img.getBoundingClientRect())) {
+      this.scannedUrls.delete(img);
+      return;
+    }
     const shouldShow =
       result.isMooshieUi || (this.settings.badgeShowAllAi && result.isAi && !!result.badgeLabel);
     if (!shouldShow || !result.badgeLabel) return;
@@ -249,6 +302,12 @@ export class BadgeController {
     badgeBtn.onclick = (e) => {
       e.preventDefault();
       e.stopPropagation();
+      if ((img.currentSrc || img.src) !== url) {
+        this.removeTracked(img);
+        this.scannedUrls.delete(img);
+        this.considerImage(img);
+        return;
+      }
       openInspectPopover(result);
     };
 
@@ -267,6 +326,13 @@ export class BadgeController {
           this.removeTracked(img);
           return;
         }
+        const liveUrl = img.currentSrc || img.src;
+        if (liveUrl !== entry.url) {
+          this.removeTracked(img);
+          this.scannedUrls.delete(img);
+          this.considerImage(img);
+          return;
+        }
         const rect = img.getBoundingClientRect();
         const visible =
           rect.width >= 96 &&
@@ -274,7 +340,9 @@ export class BadgeController {
           rect.bottom > 0 &&
           rect.right > 0 &&
           rect.top < window.innerHeight &&
-          rect.left < window.innerWidth;
+          rect.left < window.innerWidth &&
+          isElementTrulyVisible(img) &&
+          !isImageOccluded(img, rect);
         if (!visible) {
           entry.badgeEl.style.display = "none";
           return;

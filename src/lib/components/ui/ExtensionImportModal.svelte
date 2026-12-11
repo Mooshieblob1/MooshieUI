@@ -94,7 +94,7 @@
           {#each destinations as item (item.target)}
             <button
               type="button"
-              class="rounded-lg border border-neutral-700/80 bg-neutral-800/80 px-3 py-2 text-left text-xs font-medium text-neutral-200 hover:border-indigo-500 hover:bg-indigo-600/20 hover:text-white transition-colors disabled:opacity-50"
+              class="rounded-lg border border-neutral-700/80 bg-neutral-800/80 px-3 py-2 text-left text-xs font-medium text-neutral-100 hover:border-indigo-500 hover:bg-neutral-700/90 hover:text-neutral-50 transition-colors disabled:opacity-50"
               disabled={busy}
               onclick={() => onpick(item.target)}
             >
