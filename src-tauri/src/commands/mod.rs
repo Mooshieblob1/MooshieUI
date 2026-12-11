@@ -6,6 +6,8 @@ pub mod cloud;
 pub mod colab;
 #[cfg(feature = "desktop")]
 pub mod config;
+#[cfg(feature = "desktop")]
+pub mod extension_bridge;
 pub mod huggingface;
 #[cfg(feature = "desktop")]
 pub mod interrogator;

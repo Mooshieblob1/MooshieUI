@@ -18,6 +18,15 @@ use crate::prompt_assistant::PromptAssistant;
 #[cfg(feature = "desktop")]
 pub type TauriAppHandle = tauri::AppHandle;
 
+/// Current generation step progress for status badges (extension bridge, etc.).
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct CurrentProgress {
+    pub prompt_id: String,
+    pub step: u64,
+    pub max_steps: u64,
+    pub percent: f64,
+}
+
 /// An event that can be sent to both Tauri and browser SSE clients.
 #[derive(Clone, Debug)]
 pub struct BroadcastEvent {
@@ -957,6 +966,8 @@ pub struct AppState {
     pub download_cancels: std::sync::Mutex<std::collections::HashSet<String>>,
     /// Set to true to abort an in-progress `civitai_bulk_scan` between models.
     pub civitai_scan_cancel: std::sync::atomic::AtomicBool,
+    /// Latest step progress snapshot for status consumers (extension bridge).
+    pub current_progress: std::sync::Mutex<Option<CurrentProgress>>,
 }
 
 fn is_private_or_local_host(host: &str) -> bool {
@@ -1071,6 +1082,7 @@ impl AppState {
             civitai_scan_cancel: std::sync::atomic::AtomicBool::new(false),
             civitai_proxy_client_cache: std::sync::Mutex::new(None),
             local_uploads: std::sync::Mutex::new(std::collections::VecDeque::new()),
+            current_progress: std::sync::Mutex::new(None),
         }
     }
 
@@ -1769,8 +1781,70 @@ impl AppState {
         was_deferred
     }
 
+    /// Track step progress / completion from emitted generation events.
+    pub fn record_progress_event(&self, event: &str, payload: &serde_json::Value) {
+        match event {
+            "comfyui:progress" => {
+                let step = payload.get("value").and_then(|v| v.as_u64()).unwrap_or(0);
+                let max_steps = payload.get("max").and_then(|v| v.as_u64()).unwrap_or(0);
+                let raw_pid = payload
+                    .get("prompt_id")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
+                let prompt_id = if raw_pid.is_empty() {
+                    String::new()
+                } else {
+                    self.prompt_queue.resolve_alias(raw_pid)
+                };
+                let percent = if max_steps > 0 {
+                    ((step as f64 / max_steps as f64) * 100.0).clamp(0.0, 100.0)
+                } else {
+                    0.0
+                };
+                if let Ok(mut guard) = self.current_progress.lock() {
+                    *guard = Some(CurrentProgress {
+                        prompt_id,
+                        step,
+                        max_steps,
+                        percent,
+                    });
+                }
+            }
+            "comfyui:executing" if payload.get("node").is_some_and(|n| n.is_null()) => {
+                let raw_pid = payload.get("prompt_id").and_then(|v| v.as_str());
+                if let Ok(mut guard) = self.current_progress.lock() {
+                    let clear = match (guard.as_ref(), raw_pid) {
+                        (Some(cur), Some(pid)) => {
+                            let resolved = self.prompt_queue.resolve_alias(pid);
+                            cur.prompt_id.is_empty()
+                                || cur.prompt_id == resolved
+                                || cur.prompt_id == pid
+                        }
+                        (_, None) => true,
+                        _ => false,
+                    };
+                    if clear {
+                        *guard = None;
+                    }
+                }
+            }
+            "comfyui:execution_error" => {
+                if let Ok(mut guard) = self.current_progress.lock() {
+                    *guard = None;
+                }
+            }
+            "mooshie:queue_update" if payload.get("total").and_then(|v| v.as_u64()) == Some(0) => {
+                if let Ok(mut guard) = self.current_progress.lock() {
+                    *guard = None;
+                }
+            }
+            _ => {}
+        }
+    }
+
     /// Broadcast an event to SSE clients.
     pub fn broadcast(&self, event: &str, payload: serde_json::Value) {
+        self.record_progress_event(event, &payload);
         let _ = self.event_tx.send(BroadcastEvent {
             event: event.to_string(),
             payload,

@@ -55,6 +55,22 @@
     });
   });
 
+  $effect(() => {
+    const link = music.pendingExtensionLink;
+    if (!link) return;
+    untrack(() => {
+      music.pendingExtensionLink = null;
+      songLink = link;
+    });
+  });
+
+  $effect(() => {
+    const externalSource = music.reviewSource;
+    if (externalSource && externalSource !== source) {
+      untrack(() => chooseSource(externalSource));
+    }
+  });
+
   async function refreshLinkCapabilities(retry = false) {
     if (!active || setupBusy) return;
     if (setupTimer) clearTimeout(setupTimer);

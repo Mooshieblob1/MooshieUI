@@ -15,6 +15,7 @@ pub mod deep_link;
 pub mod download;
 pub mod eagle;
 pub mod error;
+pub mod extension_bridge;
 pub mod gallery_index;
 pub mod http_error;
 pub mod http_range;
@@ -365,7 +366,9 @@ pub fn run() {
                     media_tools::start(shared_state.clone());
                     *shared_state.app_handle.lock().await = Some(handle);
                     // Opt-in local MCP server; a no-op unless Settings turned it on.
-                    mcp::sync(shared_state).await;
+                    mcp::sync(shared_state.clone()).await;
+                    // Opt-in local browser extension bridge; a no-op unless Settings turned it on.
+                    extension_bridge::sync(shared_state).await;
                 });
             }
 
@@ -892,6 +895,9 @@ pub fn run() {
             commands::watermark::prepare_watermark,
             commands::mcp::set_mcp_settings,
             commands::mcp::regenerate_mcp_token,
+            commands::extension_bridge::get_extension_bridge_status,
+            commands::extension_bridge::set_extension_bridge_settings,
+            commands::extension_bridge::regenerate_extension_bridge_token,
             commands::config::get_user_prefs,
             commands::config::save_user_prefs,
             commands::backup::export_backup_zip,
@@ -1043,6 +1049,7 @@ pub fn run() {
                     tokio::join!(
                         media_tools::shutdown(&state),
                         mcp::shutdown(),
+                        extension_bridge::shutdown(),
                         prompt_assistant::companion::shutdown(),
                         commands::music_link::shutdown(&state),
                         commands::music_audio_style::shutdown(&state),

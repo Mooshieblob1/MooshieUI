@@ -27,6 +27,7 @@
   import LlmProviderPanel from "./LlmProviderPanel.svelte";
   import { resolveLlmModelTier } from "../../utils/llmTier.js";
   import McpServerPanel from "./McpServerPanel.svelte";
+  import ExtensionBridgePanel from "./ExtensionBridgePanel.svelte";
   import CloudProvidersPanel from "./CloudProvidersPanel.svelte";
   import KeyEnvToggle from "./KeyEnvToggle.svelte";
   import NovelAiSavedKeys from "./NovelAiSavedKeys.svelte";
@@ -1572,6 +1573,7 @@
     { key: "interrogator", labelKey: "settings.sections.interrogator", keywords: "interrogate tags tagger threshold confidence onnx model wd eva02 vit swinv2 convnext download delete disk space artist kaloscope saved characters detect llm match" },
     { key: "prompt_assistant", labelKey: "settings.sections.prompt_assistant", keywords: "llm prompt enhance compose model gguf ai assistant" },
     { key: "mcp", labelKey: "settings.sections.mcp", keywords: "mcp model context protocol ai assistant agent claude code desktop cursor codex automation api token tools" },
+    { key: "extension", labelKey: "settings.sections.extension", keywords: "browser extension chrome firefox edge bridge token port context menu badge civitai booru" },
     { key: "civitai", labelKey: "settings.sections.civitai", keywords: "civitai api key proxy socks5 metadata model hub image fetch download authentication" },
     { key: "huggingface", labelKey: "settings.sections.huggingface", keywords: "huggingface hf token api key gated models model hub download authentication" },
     { key: "novelai", labelKey: "settings.sections.novelai", keywords: "novelai nai api key anlas opus subscription cloud remote generation persistent token allowance balance usage show multi character precise reference bleed isolate" },
@@ -1596,6 +1598,7 @@
       case "appMode": return isAdmin && !mobileFriendly;
       // The MCP token is a key to the owner's queue and gallery.
       case "mcp":
+      case "extension":
       case "connection":
       case "performance":
       case "paths": return isAdmin;
@@ -5511,6 +5514,10 @@
         <!-- CivitAI (admin / moderator) -->
         {#if isAdmin && activeCategory === "mcp"}
           <McpServerPanel />
+        {/if}
+
+        {#if isAdmin && activeCategory === "extension"}
+          <ExtensionBridgePanel />
         {/if}
 
         {#if canManageServer && activeCategory === "civitai"}

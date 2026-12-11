@@ -157,6 +157,11 @@ jobs:
           npx esbuild scripts/tests/galleryCharacters.test.ts --bundle --platform=node --format=esm --outfile="$RUNNER_TEMP/galleryCharacters.test.mjs" --log-level=warning
           node --test "$RUNNER_TEMP/galleryCharacters.test.mjs"
 
+      - name: Extension bridge logic tests
+        run: |
+          npx esbuild scripts/tests/extensionBridge.test.ts --bundle --platform=node --format=esm --outfile="$RUNNER_TEMP/extensionBridge.test.mjs" --log-level=warning
+          node --test "$RUNNER_TEMP/extensionBridge.test.mjs"
+
       - name: Portrait character box tests
         run: |
           npx esbuild scripts/tests/portraitCharacterBox.test.ts --bundle --platform=node --format=esm --outfile="$RUNNER_TEMP/portraitCharacterBox.test.mjs" --log-level=warning

@@ -518,7 +518,7 @@ fn resolve_username_with_query_token(
 }
 
 /// Whether a download URL already carries a `token` query parameter.
-fn url_has_token_param(url: &str) -> bool {
+pub(crate) fn url_has_token_param(url: &str) -> bool {
     reqwest::Url::parse(url).is_ok_and(|u| u.query_pairs().any(|(k, _)| k == "token"))
 }
 
@@ -564,6 +564,7 @@ fn is_staff_only_event(event: &str) -> bool {
         || event.starts_with("comfyui:civitai_scan")
         || event == "custom_node:installed"
         || event == "semantic:download_progress"
+        || event == "mooshieui:extension-action"
 }
 
 /// Which gallery files the browser-mode endpoints list, quota-count, and
@@ -668,6 +669,10 @@ const ADMIN_COMMANDS: &[&str] = &[
     "get_mcp_status",
     "set_mcp_settings",
     "regenerate_mcp_token",
+    // the browser extension bridge token controls imports, downloads, and gallery access
+    "get_extension_bridge_status",
+    "set_extension_bridge_settings",
+    "regenerate_extension_bridge_token",
     // the owner's saved NovelAI keys (named accounts are refused in the arm too)
     "list_novelai_keys",
     "save_novelai_key",
@@ -3992,6 +3997,23 @@ async fn dispatch_command(
         }
         "regenerate_mcp_token" => {
             let status = crate::mcp::regenerate_token().await?;
+            serde_json::to_value(status).map_err(|e| e.to_string())
+        }
+        "get_extension_bridge_status" => {
+            serde_json::to_value(crate::extension_bridge::status().await).map_err(|e| e.to_string())
+        }
+        "set_extension_bridge_settings" => {
+            let enabled = args["enabled"].as_bool().ok_or("Missing enabled")?;
+            let port = args["port"]
+                .as_u64()
+                .and_then(|p| u16::try_from(p).ok())
+                .ok_or("Missing or invalid port")?;
+            let status =
+                crate::extension_bridge::set_settings(state.clone(), enabled, port).await?;
+            serde_json::to_value(status).map_err(|e| e.to_string())
+        }
+        "regenerate_extension_bridge_token" => {
+            let status = crate::extension_bridge::regenerate_token().await?;
             serde_json::to_value(status).map_err(|e| e.to_string())
         }
         "novelai_generate" => {
@@ -8287,12 +8309,13 @@ async fn ensure_model_and_runtime_headless(
     Ok(())
 }
 
-/// Run interrogation without AppHandle (browser mode).
+/// Run interrogation without AppHandle (browser mode and extension bridge).
 /// Emits progress via the broadcast channel instead of Tauri events.
 #[cfg(any(feature = "desktop", feature = "server"))]
-async fn run_interrogation_headless(
+pub(crate) async fn run_interrogation_headless_ex(
     state: &Arc<AppState>,
     image_bytes: Arc<Vec<u8>>,
+    detect_artists_override: Option<bool>,
 ) -> Result<crate::interrogator::InterrogationResult, String> {
     let (
         model_id,
@@ -8303,15 +8326,14 @@ async fn run_interrogation_headless(
         artist_threshold,
     ) = {
         let config = state.config.read().await;
+        let detect_artists = detect_artists_override.unwrap_or(config.interrogator_detect_artists);
         (
             config.interrogator_model.clone(),
             config.venv_path.clone(),
             config.interrogator_custom_models.clone(),
             config.interrogator_general_threshold,
             config.interrogator_character_threshold,
-            config
-                .interrogator_detect_artists
-                .then_some(config.interrogator_artist_threshold),
+            detect_artists.then_some(config.interrogator_artist_threshold),
         )
     };
 
@@ -8368,6 +8390,15 @@ async fn run_interrogation_headless(
     })
     .await
     .map_err(|e| format!("Inference task failed: {}", e))?
+}
+
+/// Run interrogation without AppHandle using configured artist-detection preference.
+#[cfg(any(feature = "desktop", feature = "server"))]
+async fn run_interrogation_headless(
+    state: &Arc<AppState>,
+    image_bytes: Arc<Vec<u8>>,
+) -> Result<crate::interrogator::InterrogationResult, String> {
+    run_interrogation_headless_ex(state, image_bytes, None).await
 }
 
 /// Browser-mode twin of the desktop `chat_any`: route one system+user turn to
