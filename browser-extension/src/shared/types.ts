@@ -359,4 +359,5 @@ export type ContentMessage =
   | {
       type: "OPEN_REGION_SNIP";
       screenshotDataUrl: string;
-    };
+    }
+  | { type: "GET_LAST_CONTEXT_IMAGE" };

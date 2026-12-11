@@ -122,24 +122,35 @@ function hasPromiseBrowser(): boolean {
   return !!g.browser?.runtime;
 }
 
-function callAsync<T>(invoke: (cb: (result: T) => void) => Promise<T> | void): Promise<T> {
+function callAsync<T>(
+  invokePromise: () => Promise<T> | void,
+  invokeCallback: (cb: (result: T) => void) => Promise<T> | void,
+): Promise<T> {
   if (hasPromiseBrowser()) {
-    const res = invoke(() => {});
-    if (res && typeof (res as Promise<T>).then === "function") {
-      return res;
-    }
+    return Promise.resolve(invokePromise() as Promise<T>);
   }
   return new Promise<T>((resolve, reject) => {
-    const maybePromise = invoke((result: T) => {
+    let settled = false;
+    const finishResolve = (result: T) => {
+      if (settled) return;
+      settled = true;
+      resolve(result);
+    };
+    const finishReject = (err: unknown) => {
+      if (settled) return;
+      settled = true;
+      reject(err instanceof Error ? err : new Error(String(err)));
+    };
+    const maybePromise = invokeCallback((result: T) => {
       const err = rawApi().runtime?.lastError;
       if (err) {
-        reject(new Error(err.message || "Extension API error"));
+        finishReject(new Error(err.message || "Extension API error"));
       } else {
-        resolve(result);
+        finishResolve(result);
       }
     });
     if (maybePromise && typeof (maybePromise as Promise<T>).then === "function") {
-      maybePromise.then(resolve, reject);
+      maybePromise.then(finishResolve, finishReject);
     }
   });
 }
@@ -150,7 +161,10 @@ export const ext = {
       return rawApi().runtime!.getURL(path);
     },
     sendMessage<T = unknown>(message: unknown): Promise<T> {
-      return callAsync<T>((cb) => rawApi().runtime!.sendMessage(message, cb as (r: unknown) => void) as Promise<T> | void);
+      return callAsync<T>(
+        () => rawApi().runtime!.sendMessage(message) as Promise<T> | void,
+        (cb) => rawApi().runtime!.sendMessage(message, cb as (r: unknown) => void) as Promise<T> | void,
+      );
     },
     onInstalled(fn: () => void): void {
       rawApi().runtime!.onInstalled.addListener(fn);
@@ -189,30 +203,43 @@ export const ext = {
 
   storage: {
     get(keys: string | string[] | null): Promise<Record<string, unknown>> {
-      return callAsync<Record<string, unknown>>((cb) => rawApi().storage!.local.get(keys, cb));
+      return callAsync<Record<string, unknown>>(
+        () => rawApi().storage!.local.get(keys),
+        (cb) => rawApi().storage!.local.get(keys, cb),
+      );
     },
     set(items: Record<string, unknown>): Promise<void> {
-      return callAsync<void>((cb) => rawApi().storage!.local.set(items, cb));
+      return callAsync<void>(
+        () => rawApi().storage!.local.set(items),
+        (cb) => rawApi().storage!.local.set(items, cb),
+      );
     },
   },
 
   tabs: {
     queryActive(): Promise<WebExtTab[]> {
-      return callAsync<WebExtTab[]>((cb) =>
-        rawApi().tabs!.query({ active: true, currentWindow: true }, cb),
+      return callAsync<WebExtTab[]>(
+        () => rawApi().tabs!.query({ active: true, currentWindow: true }),
+        (cb) => rawApi().tabs!.query({ active: true, currentWindow: true }, cb),
       );
     },
     sendMessage<T = unknown>(tabId: number, message: unknown): Promise<T> {
-      return callAsync<T>((cb) =>
-        rawApi().tabs!.sendMessage(tabId, message, cb as (r: unknown) => void) as Promise<T> | void,
+      return callAsync<T>(
+        () => rawApi().tabs!.sendMessage(tabId, message) as Promise<T> | void,
+        (cb) =>
+          rawApi().tabs!.sendMessage(tabId, message, cb as (r: unknown) => void) as Promise<T> | void,
       );
     },
     create(url: string): Promise<WebExtTab> {
-      return callAsync<WebExtTab>((cb) => rawApi().tabs!.create({ url }, cb));
+      return callAsync<WebExtTab>(
+        () => rawApi().tabs!.create({ url }),
+        (cb) => rawApi().tabs!.create({ url }, cb),
+      );
     },
     captureVisibleTab(windowId?: number): Promise<string> {
-      return callAsync<string>((cb) =>
-        rawApi().tabs!.captureVisibleTab(windowId, { format: "png" }, cb),
+      return callAsync<string>(
+        () => rawApi().tabs!.captureVisibleTab(windowId, { format: "png" }),
+        (cb) => rawApi().tabs!.captureVisibleTab(windowId, { format: "png" }, cb),
       );
     },
   },
@@ -221,7 +248,10 @@ export const ext = {
     async resetAndBuild(build: (create: (props: ContextMenuCreateProps) => void) => void): Promise<void> {
       const api = rawApi().contextMenus;
       if (!api) return;
-      await callAsync<void>((cb) => api.removeAll(cb));
+      await callAsync<void>(
+        () => api.removeAll(),
+        (cb) => api.removeAll(cb),
+      );
       build((props) => {
         api.create(props);
       });

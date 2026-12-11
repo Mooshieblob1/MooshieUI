@@ -3194,6 +3194,12 @@
         currentPage = page;
       },
       openPicker: (req: ExtensionPickerRequest) => {
+        if (extensionPicker?.tempFilename === req.tempFilename) {
+          if (req.previewUrl.startsWith("blob:")) {
+            URL.revokeObjectURL(req.previewUrl);
+          }
+          return;
+        }
         closeExtensionPicker();
         extensionPicker = req;
       },
@@ -3523,6 +3529,7 @@
         if (appDestroyed) {
           unlisten();
         } else {
+          unlistenExtensionAction?.();
           unlistenExtensionAction = unlisten;
         }
       }),

@@ -3,6 +3,7 @@ import { isHostDisabled } from "../shared/storage.ts";
 import type { BgMessage, ExtensionImageTarget, ExtensionSettings } from "../shared/types.ts";
 import { ext } from "../shared/webext.ts";
 import { createShadowHost, el } from "./dom.ts";
+import { findVisibleImageAtPoint, isValidImageUrl } from "./imageHitTest.ts";
 import { showToast } from "./toast.ts";
 
 const DOCK_CSS = `
@@ -68,17 +69,23 @@ const DOCK_ZONES: ReadonlyArray<DockZone> = [
 
 function extractDraggedImageFromTarget(target: EventTarget | null): string | null {
   if (!(target instanceof Element)) return null;
-  const img =
-    target instanceof HTMLImageElement
-      ? target
-      : target.querySelector("img") ?? target.closest("a")?.querySelector("img");
+  let img: HTMLImageElement | null = null;
+  if (target instanceof HTMLImageElement) {
+    img = target;
+  } else {
+    const directImgs = target.querySelectorAll("img");
+    if (directImgs.length === 1) {
+      img = directImgs[0];
+    } else {
+      const anchorImgs = target.closest("a")?.querySelectorAll("img");
+      if (anchorImgs && anchorImgs.length === 1) {
+        img = anchorImgs[0];
+      }
+    }
+  }
   if (!img) return null;
   const url = img.currentSrc || img.src;
-  if (!url) return null;
-  if (url.startsWith("http://") || url.startsWith("https://") || url.startsWith("data:image/")) {
-    return url;
-  }
-  return null;
+  return isValidImageUrl(url) ? url : null;
 }
 
 function extractImageUrlFromTransfer(dt: DataTransfer | null): string | null {
@@ -115,11 +122,9 @@ function transferHasPotentialImage(dt: DataTransfer | null): boolean {
   const types = Array.from(dt.types ?? []);
   if (types.includes("Files")) {
     const items = Array.from(dt.items ?? []);
-    if (items.length === 0 || items.some((i) => i.type.startsWith("image/"))) {
-      return true;
-    }
+    return items.length === 0 || items.some((i) => i.type.startsWith("image/"));
   }
-  return types.includes("text/uri-list");
+  return false;
 }
 
 export class DragDockController {
@@ -131,7 +136,8 @@ export class DragDockController {
 
   private readonly onDragStart = (e: DragEvent) => {
     if (!this.enabledForPage()) return;
-    const url = extractDraggedImageFromTarget(e.target);
+    const hitUrl = findVisibleImageAtPoint(e.clientX, e.clientY);
+    const url = hitUrl ?? extractDraggedImageFromTarget(e.target);
     if (!url) {
       this.draggedUrl = null;
       return;

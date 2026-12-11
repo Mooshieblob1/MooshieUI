@@ -3,6 +3,7 @@ import type { BgMessage, ContentMessage, ExtensionSettings } from "../shared/typ
 import { ext } from "../shared/webext.ts";
 import { BadgeController } from "./badges.ts";
 import { DragDockController } from "./dock.ts";
+import { findVisibleImageAtPoint } from "./imageHitTest.ts";
 import { BooruBarController } from "./sites/booruBar.ts";
 import { ModelSitesController } from "./sites/modelSites.ts";
 import { openRegionSnip } from "./snip.ts";
@@ -17,6 +18,16 @@ let badgeCtrl: BadgeController | null = null;
 let modelSitesCtrl: ModelSitesController | null = null;
 let booruCtrl: BooruBarController | null = null;
 let dragDockCtrl: DragDockController | null = null;
+let lastContextImage: { url: string; at: number } | null = null;
+
+document.addEventListener(
+  "contextmenu",
+  (e) => {
+    const url = findVisibleImageAtPoint(e.clientX, e.clientY);
+    lastContextImage = url ? { url, at: Date.now() } : null;
+  },
+  true,
+);
 
 async function bootstrap(): Promise<void> {
   let settings: ExtensionSettings = DEFAULT_SETTINGS;
@@ -72,6 +83,11 @@ ext.runtime.onMessage((rawMsg) => {
     case "OPEN_REGION_SNIP": {
       openRegionSnip(msg.screenshotDataUrl);
       return { ok: true };
+    }
+    case "GET_LAST_CONTEXT_IMAGE": {
+      const fresh =
+        lastContextImage && Date.now() - lastContextImage.at <= 5000 ? lastContextImage.url : null;
+      return { url: fresh };
     }
   }
 });
