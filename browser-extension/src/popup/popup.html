@@ -1,0 +1,132 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>MooshieUI Companion</title>
+    <link rel="stylesheet" href="popup.css" />
+  </head>
+  <body>
+    <div class="shell">
+      <header class="topbar">
+        <div class="brand">
+          <img src="icons/32.png" alt="MooshieUI" class="logo" />
+          <div>
+            <div class="brand-name">MooshieUI</div>
+            <div id="conn-badge" class="conn offline">Checking...</div>
+          </div>
+        </div>
+        <button id="snip-btn" type="button" class="btn primary small">Snip Region</button>
+      </header>
+
+      <nav class="tabs" role="tablist">
+        <button type="button" class="tab active" data-tab="queue">Queue</button>
+        <button type="button" class="tab" data-tab="gallery">Gallery</button>
+        <button type="button" class="tab" data-tab="settings">Settings</button>
+      </nav>
+
+      <main class="content">
+        <section id="panel-queue" class="panel active">
+          <div id="site-toggle-card" class="card row-between hidden">
+            <span id="site-host-label" class="muted"></span>
+            <label class="switch">
+              <input id="site-badges-toggle" type="checkbox" />
+              <span>Badges on site</span>
+            </label>
+          </div>
+
+          <div class="card">
+            <div class="row-between">
+              <span class="label">Generation Queue</span>
+              <button id="cancel-queue-btn" type="button" class="btn danger small hidden">
+                Cancel
+              </button>
+            </div>
+            <div id="queue-summary" class="status-text">Idle</div>
+            <div id="progress-track" class="progress-track hidden">
+              <div id="progress-fill" class="progress-fill"></div>
+            </div>
+            <img id="queue-preview" alt="Live generation preview" class="preview-img hidden" />
+          </div>
+
+          <div id="downloads-card" class="card hidden">
+            <div class="label">Model Downloads</div>
+            <div id="downloads-list" class="list"></div>
+          </div>
+        </section>
+
+        <section id="panel-gallery" class="panel">
+          <div class="row-between mb-8">
+            <span class="label">Recent Outputs</span>
+            <button id="refresh-gallery-btn" type="button" class="btn secondary small">
+              Refresh
+            </button>
+          </div>
+          <div id="gallery-status" class="muted"></div>
+          <div id="gallery-grid" class="gallery-grid"></div>
+        </section>
+
+        <section id="panel-settings" class="panel">
+          <div class="card">
+            <div class="label">Quick Pairing</div>
+            <textarea
+              id="pairing-paste"
+              rows="3"
+              placeholder='Paste Pairing JSON from MooshieUI Settings -> Browser extension'
+            ></textarea>
+            <button id="apply-pairing-btn" type="button" class="btn primary full">
+              Apply Pairing & Test
+            </button>
+          </div>
+
+          <div class="card">
+            <div class="label">Connection</div>
+            <label class="field">
+              <span>Bridge URL</span>
+              <input id="bridge-url" type="url" placeholder="http://127.0.0.1:3220" />
+            </label>
+            <label class="field">
+              <span>Token</span>
+              <input id="bridge-token" type="password" placeholder="Paste bearer token" />
+            </label>
+            <div class="row-gap">
+              <button id="save-conn-btn" type="button" class="btn primary">Save</button>
+              <button id="test-conn-btn" type="button" class="btn secondary">Test</button>
+            </div>
+            <div id="conn-feedback" class="feedback"></div>
+          </div>
+
+          <div class="card">
+            <div class="label">Features</div>
+            <label class="check">
+              <input id="opt-badges" type="checkbox" />
+              <span>Show on-screen AI provenance badges</span>
+            </label>
+            <label class="check">
+              <input id="opt-badges-all" type="checkbox" />
+              <span>Show badges on non-MooshieUI AI recipes</span>
+            </label>
+            <label class="check">
+              <input id="opt-civitai" type="checkbox" />
+              <span>CivitAI & Hugging Face download buttons</span>
+            </label>
+            <label class="check">
+              <input id="opt-booru" type="checkbox" />
+              <span>Booru post tag bar (Danbooru, Gelbooru, Safebooru)</span>
+            </label>
+          </div>
+
+          <a
+            href="https://mooshieui.com/verify"
+            target="_blank"
+            rel="noopener noreferrer"
+            class="btn secondary full link-btn"
+          >
+            Open MooshieUI Verify Tool
+          </a>
+        </section>
+      </main>
+    </div>
+    <script src="popup.js"></script>
+  </body>
+</html>

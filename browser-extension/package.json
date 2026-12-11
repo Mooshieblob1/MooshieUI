@@ -1,0 +1,19 @@
+{
+  "name": "mooshieui-browser-extension",
+  "private": true,
+  "version": "0.1.0",
+  "license": "AGPL-3.0-only",
+  "type": "module",
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "node scripts/run-tests.mjs",
+    "build": "node scripts/build.mjs --target=all",
+    "build:chromium": "node scripts/build.mjs --target=chromium",
+    "build:firefox": "node scripts/build.mjs --target=firefox",
+    "check": "npm run typecheck && npm run test && npm run build"
+  },
+  "devDependencies": {
+    "esbuild": "0.25.12",
+    "typescript": "^6.0.3"
+  }
+}
