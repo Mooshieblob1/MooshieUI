@@ -28,11 +28,12 @@ pub const H3_TURBO_MIN_STEPS: u32 = 4;
 pub const H3_TURBO_MAX_STEPS: u32 = 8;
 pub const H3_VDN_STEPS: u32 = 8;
 
-/// Resolve the active local video engine (`"minimax_h3"` | `"ltx25"` | `"wan22"`).
+/// Resolve the active local video engine (`"minimax_h3"` | `"ltx25"` | `"wan22"` | `"pan2"`).
 pub fn engine(params: &GenerationParams) -> &str {
     match params.video_engine.trim() {
         "ltx25" => "ltx25",
         "wan22" => "wan22",
+        "pan2" => "pan2",
         _ => "minimax_h3",
     }
 }
@@ -366,6 +367,7 @@ pub(crate) fn video_metadata_params(
     match engine(params) {
         "ltx25" => return super::video_ltx::metadata_params(params, seed),
         "wan22" => return super::video_wan::metadata_params(params, seed),
+        "pan2" => return super::video_pan2::metadata_params(params, seed),
         _ => {}
     }
 
@@ -463,6 +465,7 @@ pub fn build(params: &GenerationParams, seed: i64, include_metadata: bool) -> Va
     match engine(params) {
         "ltx25" => return super::video_ltx::build(params, seed, include_metadata),
         "wan22" => return super::video_wan::build(params, seed, include_metadata),
+        "pan2" => return super::video_pan2::build(params, seed, include_metadata),
         _ => {}
     }
 

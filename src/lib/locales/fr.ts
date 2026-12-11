@@ -6682,5 +6682,12 @@ const fr: Record<string, string> = {
   "generation.sampler.sparse_attention_unavailable": "Mettez a jour ComfyUI (v0.48+) pour utiliser BlockSparseAttention.",
   "generation.video.sparse_attention_ref_only": "Sparsification sur reference uniquement",
   "generation.video.sparse_attention_ref_only_tip": "MiniMax-H3 uniquement : garde le texte, l'audio et les images de reference denses tout en clairsemant les images generees (text_and_audio).",
+  "generation.video.engine_pan2": "PAN 2",
+  "generation.video.pan2_steps_tip": "8 etapes pour Fast PAN 2 (distille), 50 etapes pour PAN 2 de base.",
+  "generation.video.pan2_cfg_tip": "Utilisez 1.0 pour Fast PAN 2 (guidage distille) ou 2.5 pour PAN 2 de base.",
+  "generation.video.pan2_models_tip": "Poids ouverts Comfy-Org PAN 2 (Apache 2.0) avec encodeur texte Qwen3.5-9B et VAE Wan 2.2. Necessite ComfyUI v0.48.0+.",
+  "generation.video.pan2_stack_fast_int8": "Fast PAN 2 INT8 (8 etapes, VSA2, 27,5 Go)",
+  "generation.video.pan2_stack_base_int8": "PAN 2 Base INT8 (50 etapes, 26,7 Go)",
+  "generation.video.pan2_stack_base_bf16": "PAN 2 Base BF16 (50 etapes, 67,4 Go)",
 };
 export default fr;

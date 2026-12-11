@@ -3,6 +3,8 @@ import assert from "node:assert/strict";
 import {
   computeLtxDimensions,
   computeLtxFrameLength,
+  computePan2Dimensions,
+  computePan2FrameLength,
   computeVideoDimensions,
   computeVideoFrameLength,
   computeWanDimensions,
@@ -17,6 +19,7 @@ import {
   ltxStackFiles,
 } from "../../src/lib/utils/ltxModels.js";
 import {
+  WAN_5B_VAE,
   WAN_I2V_HIGH_14B,
   WAN_I2V_LOW_14B,
   WAN_T2V_HIGH_14B,
@@ -29,6 +32,16 @@ import {
   wanLightX2vLoras,
   wanVideoStackEntries,
 } from "../../src/lib/utils/wanVideoModels.js";
+import {
+  PAN2_MODEL_PAGE_URL,
+  PAN2_STACK_PRESETS,
+  PAN2_VAE,
+  isFastPan2Filename,
+  isPan2DiffusionFilename,
+  isPan2TextEncoderFilename,
+  pan2PresetForDiffusion,
+  pan2StackFiles,
+} from "../../src/lib/utils/pan2Models.js";
 
 test("LTX-2.5 geometry matches Rust 8k+1 frame and 64-px resolution rules", () => {
   assert.equal(nativeVideoFps("ltx25"), 24);
@@ -120,5 +133,50 @@ test("Wan 2.2 catalog has verified ungated 64-char SHA-256 hashes and high/low p
   assert.deepEqual(
     nonH3VideoLoraChoices(loras, ["minimax_h3_style.safetensors"]),
     loras.slice(0, 2),
+  );
+});
+
+test("PAN 2 geometry uses 24 fps 4k+1 frames up to 20s and 32-px alignment", () => {
+  assert.equal(nativeVideoFps("pan2"), 24);
+  assert.equal(computePan2FrameLength(5), 121);
+  assert.equal(computePan2FrameLength(10), 241);
+  assert.equal(computePan2FrameLength(20), 481);
+  assert.equal(computeVideoFrameLength("pan2", 5), 121);
+
+  const dims = computePan2Dimensions("16:9", 0.878592);
+  assert.equal(dims.width % 32, 0);
+  assert.equal(dims.height % 32, 0);
+  assert.deepEqual(computeVideoDimensions("pan2", "16:9", 0.878592), dims);
+});
+
+test("PAN 2 catalog exposes verified ungated SHA-256 hashes and shared Wan 2.2 VAE", () => {
+  assert.equal(PAN2_MODEL_PAGE_URL, "https://huggingface.co/Comfy-Org/PAN2");
+  assert.equal(PAN2_VAE.sha256, WAN_5B_VAE.sha256);
+  for (const preset of PAN2_STACK_PRESETS) {
+    assert.match(preset.diffusion.sha256, /^[0-9a-f]{64}$/);
+    assert.match(preset.textEncoder.sha256, /^[0-9a-f]{64}$/);
+    assert.match(preset.vae.sha256, /^[0-9a-f]{64}$/);
+  }
+
+  assert.equal(pan2StackFiles("fast_int8").length, 3);
+  assert.equal(pan2StackFiles("base_int8").length, 3);
+  assert.equal(pan2StackFiles("base_bf16").length, 3);
+  assert.equal(pan2StackFiles("custom").length, 0);
+
+  assert.equal(pan2PresetForDiffusion("sub/fastpan2_int8_convrot.safetensors"), "fast_int8");
+  assert.equal(pan2PresetForDiffusion("pan2_int8_convrot.safetensors"), "base_int8");
+  assert.equal(pan2PresetForDiffusion("pan2_bf16.safetensors"), "base_bf16");
+  assert.equal(pan2PresetForDiffusion("custom_pan2.safetensors"), null);
+
+  assert.equal(isPan2DiffusionFilename("pan2_bf16.safetensors"), true);
+  assert.equal(isPan2DiffusionFilename("fastpan2_int8_convrot.safetensors"), true);
+  assert.equal(isFastPan2Filename("fastpan2_int8_convrot.safetensors"), true);
+  assert.equal(isFastPan2Filename("pan2_int8_convrot.safetensors"), false);
+
+  assert.equal(isPan2TextEncoderFilename("qwen3.5_9b_int8_convrot.safetensors"), true);
+  assert.equal(isPan2TextEncoderFilename("qwen3.5_9b_w4a8_gptq.safetensors"), true);
+  assert.equal(
+    isPan2TextEncoderFilename("qwen3.5_9b_qwen_image_2.1_pe_t2i.int8_convrot.safetensors"),
+    false,
   );
 });

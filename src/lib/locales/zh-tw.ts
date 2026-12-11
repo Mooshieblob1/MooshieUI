@@ -6656,5 +6656,12 @@ const zhTw: Record<string, string> = {
   "generation.sampler.sparse_attention_unavailable": "請更新 ComfyUI (v0.48+) 以使用 BlockSparseAttention。",
   "generation.video.sparse_attention_ref_only": "僅參考稀疏化",
   "generation.video.sparse_attention_ref_only_tip": "僅限 MiniMax-H3：保留文字、音訊與參考影格的稠密計算，僅對生成影格稀疏化 (text_and_audio)。",
+  "generation.video.engine_pan2": "PAN 2",
+  "generation.video.pan2_steps_tip": "Fast PAN 2（蒸餾版）用 8 步，基礎版 PAN 2 用 50 步。",
+  "generation.video.pan2_cfg_tip": "Fast PAN 2 請設為 1.0（已蒸餾引導），基礎版 PAN 2 請設為 2.5。",
+  "generation.video.pan2_models_tip": "開放存取的 Comfy-Org PAN 2 權重（Apache 2.0），搭配 Qwen3.5-9B 文字編碼器與 Wan 2.2 VAE。需要 ComfyUI v0.48.0+。",
+  "generation.video.pan2_stack_fast_int8": "Fast PAN 2 INT8（8 步，VSA2，27.5 GB）",
+  "generation.video.pan2_stack_base_int8": "PAN 2 Base INT8（50 步，26.7 GB）",
+  "generation.video.pan2_stack_base_bf16": "PAN 2 Base BF16（50 步，67.4 GB）",
 };
 export default zhTw;

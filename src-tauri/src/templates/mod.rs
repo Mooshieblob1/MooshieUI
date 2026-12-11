@@ -24,6 +24,7 @@ pub mod video;
 pub mod video_deflicker;
 pub mod video_interpolate;
 pub mod video_ltx;
+pub mod video_pan2;
 pub mod video_refine;
 pub mod video_retake;
 pub mod video_wan;
@@ -80,15 +81,16 @@ pub fn validate_generation_params(params: &GenerationParams) -> Result<(), Strin
     // fire on stale image-mode state.
     if params.mode == "video" {
         let raw_engine = params.video_engine.trim();
-        if !matches!(raw_engine, "" | "minimax_h3" | "ltx25" | "wan22") {
+        if !matches!(raw_engine, "" | "minimax_h3" | "ltx25" | "wan22" | "pan2") {
             return Err(format!(
-                "Unknown video engine \"{}\" — expected \"minimax_h3\", \"ltx25\" or \"wan22\".",
+                "Unknown video engine \"{}\" — expected \"minimax_h3\", \"ltx25\", \"wan22\" or \"pan2\".",
                 params.video_engine
             ));
         }
         match video::engine(params) {
             "ltx25" => return video_ltx::validate(params),
             "wan22" => return video_wan::validate(params),
+            "pan2" => return video_pan2::validate(params),
             _ => {}
         }
         if params.video_save_draft {

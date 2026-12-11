@@ -1704,8 +1704,42 @@ fn required_video_core_nodes(params: &GenerationParams) -> Vec<&'static str> {
             }
             req
         }
+        "pan2" => {
+            let mut req = vec!["Wan22ImageToVideoLatent", "CreateVideo", "MooshieSaveVideo"];
+            if params
+                .video_diffusion_model
+                .as_deref()
+                .is_some_and(|n| n.to_ascii_lowercase().ends_with(".gguf"))
+            {
+                req.push("UnetLoaderGGUF");
+            }
+            if params
+                .video_clip_model
+                .as_deref()
+                .is_some_and(|n| n.to_ascii_lowercase().ends_with(".gguf"))
+            {
+                req.push("CLIPLoaderGGUF");
+            }
+            if matches!(
+                params.sparse_attention.trim().to_ascii_lowercase().as_str(),
+                "spark-attn" | "sol-attn" | "vsa"
+            ) {
+                req.push("BlockSparseAttention");
+            }
+            req
+        }
         _ => vec![],
     }
+}
+
+fn clip_loader_supports_type(
+    info: &serde_json::Value,
+    loader_class: &str,
+    clip_type: &str,
+) -> bool {
+    crate::commands::music::model_names(info, loader_class, "type")
+        .iter()
+        .any(|t| t == clip_type)
 }
 
 pub async fn verify_required_h3_nodes_for_generation(
@@ -1733,16 +1767,40 @@ pub async fn verify_required_h3_nodes_for_generation(
         .await
         .map_err(|e| e.to_string())?;
 
+        let (label, min_version) = match engine {
+            "ltx25" => ("LTX-2.5", "v0.46.2+"),
+            "pan2" => ("PAN 2", "v0.48.0+"),
+            _ => ("Wan 2.2", "v0.46.2+"),
+        };
+
         let missing: Vec<&str> = required_video_core_nodes(params)
             .into_iter()
             .filter(|class| info.get(*class).is_none())
             .collect();
         if !missing.is_empty() {
             return Err(format!(
-                "Missing ComfyUI node(s) for {} video generation: {}. Open Settings and run \"Update ComfyUI\" (ComfyUI v0.46.2+ required), or restart ComfyUI if custom nodes were recently updated.",
-                if engine == "ltx25" { "LTX-2.5" } else { "Wan 2.2" },
-                missing.join(", ")
+                "Missing ComfyUI node(s) for {} video generation: {}. Open Settings and run \"Update ComfyUI\" (ComfyUI {} required), or restart ComfyUI if custom nodes were recently updated.",
+                label,
+                missing.join(", "),
+                min_version
             ));
+        }
+        if engine == "pan2" {
+            let clip_loader = if params
+                .video_clip_model
+                .as_deref()
+                .is_some_and(|n| n.to_ascii_lowercase().ends_with(".gguf"))
+            {
+                "CLIPLoaderGGUF"
+            } else {
+                "CLIPLoader"
+            };
+            if !clip_loader_supports_type(&info, clip_loader, "pan2") {
+                return Err(
+                    "Connected ComfyUI does not support PAN 2 yet (CLIPLoader type \"pan2\" missing). Open Settings and run \"Update ComfyUI\" (ComfyUI v0.48.0+ required)."
+                        .into(),
+                );
+            }
         }
         return Ok(());
     }
@@ -2910,4 +2968,115 @@ pub async fn verify_snapref_for_generation(
         return Ok(());
     }
     Err("SnapRef needs the current SnapRefSimple node with eight-reference support. Restart managed ComfyUI, or update custom_nodes/snapref on the remote server and restart it.".into())
+}
+
+#[cfg(test)]
+mod pan2_node_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn pan2_required_core_nodes_handles_plain_gguf_and_sparse() {
+        let mut plain: GenerationParams = serde_json::from_value(json!({
+            "mode": "video",
+            "positive_prompt": "a train",
+            "negative_prompt": "",
+            "checkpoint": "",
+            "loras": [],
+            "sampler_name": "euler",
+            "scheduler": "simple",
+            "steps": 8,
+            "cfg": 1.0,
+            "seed": "43",
+            "width": 0,
+            "height": 0,
+            "batch_size": 1,
+            "denoise": 1.0,
+            "upscale_enabled": false,
+            "upscale_method": "latent",
+            "upscale_scale": 1.0,
+            "upscale_denoise": 0.5,
+            "upscale_steps": 10,
+            "upscale_tile_size": 1024,
+            "upscale_tiling": false,
+            "video_engine": "pan2",
+            "video_diffusion_model": "fastpan2_int8_convrot.safetensors",
+            "video_clip_model": "qwen3.5_9b_int8_convrot.safetensors",
+            "video_vae_model": "wan2.2_vae.safetensors"
+        }))
+        .unwrap();
+        assert_eq!(
+            required_video_core_nodes(&plain),
+            vec!["Wan22ImageToVideoLatent", "CreateVideo", "MooshieSaveVideo"]
+        );
+
+        plain.video_diffusion_model = Some("fastpan2.gguf".into());
+        plain.video_clip_model = Some("qwen3.5_9b.gguf".into());
+        plain.sparse_attention = "vsa".into();
+        assert_eq!(
+            required_video_core_nodes(&plain),
+            vec![
+                "Wan22ImageToVideoLatent",
+                "CreateVideo",
+                "MooshieSaveVideo",
+                "UnetLoaderGGUF",
+                "CLIPLoaderGGUF",
+                "BlockSparseAttention",
+            ]
+        );
+    }
+
+    #[test]
+    fn clip_loader_supports_type_accepts_legacy_and_v3_combo_schemas() {
+        let legacy = json!({
+            "CLIPLoader": {
+                "input": {
+                    "required": {
+                        "type": [["wan", "ltxv", "pan2"], {}]
+                    }
+                }
+            }
+        });
+        assert!(clip_loader_supports_type(&legacy, "CLIPLoader", "pan2"));
+        assert!(!clip_loader_supports_type(
+            &legacy,
+            "CLIPLoaderGGUF",
+            "pan2"
+        ));
+
+        let v3_combo = json!({
+            "CLIPLoaderGGUF": {
+                "input": {
+                    "required": {
+                        "type": ["COMBO", {"options": ["wan", "ltxv", "pan2"]}]
+                    }
+                }
+            }
+        });
+        assert!(clip_loader_supports_type(
+            &v3_combo,
+            "CLIPLoaderGGUF",
+            "pan2"
+        ));
+        assert!(!clip_loader_supports_type(
+            &v3_combo,
+            "CLIPLoaderGGUF",
+            "missing"
+        ));
+
+        let old_legacy = json!({
+            "CLIPLoader": {
+                "input": {
+                    "required": {
+                        "type": [["wan", "ltxv"], {}]
+                    }
+                }
+            }
+        });
+        assert!(!clip_loader_supports_type(
+            &old_legacy,
+            "CLIPLoader",
+            "pan2"
+        ));
+    }
 }

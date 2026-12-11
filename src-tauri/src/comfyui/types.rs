@@ -407,7 +407,7 @@ pub struct GenerationParams {
     /// (Veo 3.1, LTX 2.5, FLUX 3 Video).
     #[serde(default = "default_true")]
     pub video_comfy_audio: bool,
-    /// Local video workflow engine (`"minimax_h3"` | `"ltx25"` | `"wan22"`).
+    /// Local video workflow engine (`"minimax_h3"` | `"ltx25"` | `"wan22"` | `"pan2"`).
     #[serde(default = "default_video_engine")]
     pub video_engine: String,
     /// Low-noise expert diffusion/UNET model filename for Wan 2.2 14B dual-expert mode.
