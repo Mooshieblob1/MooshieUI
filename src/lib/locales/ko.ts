@@ -6656,5 +6656,12 @@ const ko: Record<string, string> = {
   "generation.sampler.sparse_attention_unavailable": "BlockSparseAttention을 사용하려면 ComfyUI(v0.48+)를 업데이트하세요.",
   "generation.video.sparse_attention_ref_only": "참조 전용 희소화",
   "generation.video.sparse_attention_ref_only_tip": "MiniMax-H3 전용: 텍스트, 오디오 및 참조 프레임은 밀집 유지하고 생성 프레임만 희소화합니다 (text_and_audio).",
+  "generation.video.engine_pan2": "PAN 2",
+  "generation.video.pan2_steps_tip": "Fast PAN 2(증류)는 8스텝, 기본 PAN 2는 50스텝을 사용합니다.",
+  "generation.video.pan2_cfg_tip": "Fast PAN 2에는 1.0(가이던스 증류 내장), 기본 PAN 2에는 2.5를 사용하세요.",
+  "generation.video.pan2_models_tip": "Qwen3.5-9B 텍스트 인코더 및 Wan 2.2 VAE와 함께 사용하는 비제한 Comfy-Org PAN 2 가중치(Apache 2.0). ComfyUI v0.48.0+가 필요합니다.",
+  "generation.video.pan2_stack_fast_int8": "Fast PAN 2 INT8 (8스텝, VSA2, 27.5 GB)",
+  "generation.video.pan2_stack_base_int8": "PAN 2 Base INT8 (50스텝, 26.7 GB)",
+  "generation.video.pan2_stack_base_bf16": "PAN 2 Base BF16 (50스텝, 67.4 GB)",
 };
 export default ko;

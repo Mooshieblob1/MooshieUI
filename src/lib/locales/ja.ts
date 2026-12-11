@@ -6681,5 +6681,12 @@ const ja: Record<string, string> = {
   "generation.sampler.sparse_attention_unavailable": "BlockSparseAttention を使うには ComfyUI (v0.48+) に更新してください。",
   "generation.video.sparse_attention_ref_only": "参照維持スパース化",
   "generation.video.sparse_attention_ref_only_tip": "MiniMax-H3 専用: テキスト・音声・参照フレームは密に保ち、生成フレームのみスパース化します (text_and_audio)。",
+  "generation.video.engine_pan2": "PAN 2",
+  "generation.video.pan2_steps_tip": "Fast PAN 2 (蒸留) は 8 ステップ、ベース PAN 2 は 50 ステップ。",
+  "generation.video.pan2_cfg_tip": "Fast PAN 2 は 1.0 (ガイダンス蒸留済み)、ベース PAN 2 は 2.5 を使用してください。",
+  "generation.video.pan2_models_tip": "ゲート制限なしの Comfy-Org PAN 2 モデル (Apache 2.0)、Qwen3.5-9B テキストエンコーダーおよび Wan 2.2 VAE 対応。ComfyUI v0.48.0+ が必要です。",
+  "generation.video.pan2_stack_fast_int8": "Fast PAN 2 INT8 (8 ステップ, VSA2, 27.5 GB)",
+  "generation.video.pan2_stack_base_int8": "PAN 2 Base INT8 (50 ステップ, 26.7 GB)",
+  "generation.video.pan2_stack_base_bf16": "PAN 2 Base BF16 (50 ステップ, 67.4 GB)",
 };
 export default ja;

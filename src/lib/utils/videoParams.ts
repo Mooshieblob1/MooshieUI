@@ -165,6 +165,10 @@ export function computeLtxDimensions(
 /** Wan 2.2 emits 16 fps on the 4k+1 frame grid (e.g. 81 frames for 5s). */
 export const WAN_VIDEO_FPS = 16;
 
+/** PAN 2 emits 24 fps on the Wan 2.2 VAE 4k+1 frame grid (e.g. 121 for 5s, 241 for 10s, 481 for 20s). */
+export const PAN2_FPS = 24;
+export const PAN2_MAX_DURATION_SECONDS = 20;
+
 export function computeWanFrameLength(seconds: number): number {
   const base = Math.max(1, Math.round(seconds * WAN_VIDEO_FPS));
   const k = Math.max(1, Math.ceil(Math.max(0, base - 1) / 4));
@@ -179,13 +183,28 @@ export function computeWanDimensions(
   return computeSnappedDimensions(aspectRatio, megapixels, wanMode === "ti2v_5b" ? 32 : 16);
 }
 
+export function computePan2FrameLength(seconds: number): number {
+  const base = Math.max(1, Math.round(seconds * PAN2_FPS));
+  const k = Math.max(1, Math.ceil(Math.max(0, base - 1) / 4));
+  return k * 4 + 1;
+}
+
+export function computePan2Dimensions(
+  aspectRatio: string,
+  megapixels: number,
+): { width: number; height: number } {
+  return computeSnappedDimensions(aspectRatio, megapixels, 32);
+}
+
 export function nativeVideoFps(engine: VideoEngine): number {
+  if (engine === "pan2") return PAN2_FPS;
   return engine === "wan22" ? WAN_VIDEO_FPS : H3_FPS;
 }
 
 export function computeVideoFrameLength(engine: VideoEngine, seconds: number): number {
   if (engine === "ltx25") return computeLtxFrameLength(seconds);
   if (engine === "wan22") return computeWanFrameLength(seconds);
+  if (engine === "pan2") return computePan2FrameLength(seconds);
   return computeH3FrameLength(seconds);
 }
 
@@ -197,6 +216,7 @@ export function computeVideoDimensions(
 ): { width: number; height: number } {
   if (engine === "ltx25") return computeLtxDimensions(aspectRatio, megapixels);
   if (engine === "wan22") return computeWanDimensions(aspectRatio, megapixels, wanMode);
+  if (engine === "pan2") return computePan2Dimensions(aspectRatio, megapixels);
   return computeH3Dimensions(aspectRatio, megapixels);
 }
 

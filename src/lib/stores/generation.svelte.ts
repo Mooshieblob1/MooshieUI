@@ -1283,11 +1283,12 @@ class GenerationStore {
   }
 
   /** `"W:H"` of the frame the clip should be framed after, or null when there is
-   *  nothing to match. Only fl2va sends frames for H3; LTX-2.5 and Wan 2.2 I2V/TI2V
-   *  match when a keyframe is uploaded. */
+   *  nothing to match. Only fl2va sends frames for H3; LTX-2.5, Wan 2.2 I2V/TI2V,
+   *  and PAN 2 match when a keyframe is uploaded. */
   get videoFrameAspect(): string | null {
     if (this.videoEngine === "minimax_h3" && this.videoVariant !== "fl2va") return null;
     if (this.videoEngine === "wan22" && this.videoWanMode === "t2v") return null;
+    if (this.videoEngine === "pan2") return this.videoFirstFrameAspect;
     return this.videoFirstFrameAspect ?? this.videoLastFrameAspect;
   }
 
@@ -1321,6 +1322,13 @@ class GenerationStore {
 
   /** Whether the required model files for the active local video engine are selected. */
   get videoModelsReady(): boolean {
+    if (this.videoEngine === "pan2") {
+      return [
+        this.videoDiffusionModel,
+        this.videoClipModel,
+        this.videoVaeModel,
+      ].every((v) => !!v && !!v.trim());
+    }
     if (this.videoEngine === "wan22") {
       const baseReady = [
         this.videoDiffusionModel,
@@ -1365,7 +1373,7 @@ class GenerationStore {
       }
       return true;
     }
-    if (this.videoEngine === "ltx25") {
+    if (this.videoEngine === "ltx25" || this.videoEngine === "pan2") {
       return this.videoModelsReady;
     }
     if (this.videoEngine === "wan22") {
@@ -3666,7 +3674,12 @@ class GenerationStore {
     if (saved.videoVaeModel !== undefined) this.videoVaeModel = saved.videoVaeModel;
     if (saved.videoAudioVaeModel !== undefined)
       this.videoAudioVaeModel = saved.videoAudioVaeModel;
-    if (saved.videoEngine === "minimax_h3" || saved.videoEngine === "ltx25" || saved.videoEngine === "wan22") {
+    if (
+      saved.videoEngine === "minimax_h3" ||
+      saved.videoEngine === "ltx25" ||
+      saved.videoEngine === "wan22" ||
+      saved.videoEngine === "pan2"
+    ) {
       this.videoEngine = saved.videoEngine;
     }
     if (saved.videoLowNoiseModel !== undefined)
@@ -5395,11 +5408,11 @@ class GenerationStore {
             ? null
             : this.videoFirstFrame,
       video_last_frame:
-        this.videoEngine === "minimax_h3" && this.videoVariant !== "fl2va"
+        (this.videoEngine === "minimax_h3" && this.videoVariant !== "fl2va") ||
+        (this.videoEngine === "wan22" && this.videoWanMode !== "i2v") ||
+        this.videoEngine === "pan2"
           ? null
-          : this.videoEngine === "wan22" && this.videoWanMode !== "i2v"
-            ? null
-            : this.videoEffectiveLastFrame,
+          : this.videoEffectiveLastFrame,
       video_ref_images:
         this.videoEngine === "minimax_h3" && this.videoVariant === "ref2va"
           ? this.videoRefImageFilenames

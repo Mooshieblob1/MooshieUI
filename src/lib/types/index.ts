@@ -95,7 +95,7 @@ export type GenerationMode = "txt2img" | "img2img" | "inpainting" | "outpainting
  * doubles as text-to-video when neither frame is set); `ref2va` drives the
  * reference-image graph. Each variant needs its own diffusion model file.
  */
-export type VideoEngine = "minimax_h3" | "ltx25" | "wan22";
+export type VideoEngine = "minimax_h3" | "ltx25" | "wan22" | "pan2";
 export type VideoWanMode = "t2v" | "i2v" | "ti2v_5b";
 export type VideoVariant = "fl2va" | "ref2va";
 export type VideoAcceleration = "standard" | "turbo";
