@@ -66,7 +66,7 @@ body {
 
 .tabs {
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
+  grid-template-columns: repeat(4, 1fr);
   background: #11121a;
   border-bottom: 1px solid #232430;
 }
@@ -230,6 +230,8 @@ body {
 input[type="text"],
 input[type="url"],
 input[type="password"],
+input[type="number"],
+select,
 textarea {
   width: 100%;
   background: #0b0c12;
@@ -238,6 +240,17 @@ textarea {
   padding: 6px 8px;
   color: #f4f4f5;
   font-size: 11px;
+  font-family: inherit;
+}
+
+.grid-3 {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+}
+
+#gen-prompt,
+#gen-negative {
   font-family: inherit;
 }
 

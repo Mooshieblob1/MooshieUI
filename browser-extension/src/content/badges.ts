@@ -134,6 +134,7 @@ export class BadgeController {
 
   updateSettings(next: ExtensionSettings): void {
     const prevShowAll = this.settings.badgeShowAllAi;
+    const prevAutoTm = this.settings.trustmarkAutoScan;
     const prevEnabled = this.enabledForPage();
     this.settings = next;
     const nextEnabled = this.enabledForPage();
@@ -142,7 +143,7 @@ export class BadgeController {
       this.stop();
       return;
     }
-    if (!prevEnabled || prevShowAll !== next.badgeShowAllAi) {
+    if (!prevEnabled || prevShowAll !== next.badgeShowAllAi || prevAutoTm !== next.trustmarkAutoScan) {
       this.scannedUrls = new WeakMap<HTMLImageElement, string>();
       this.start();
     }
@@ -233,12 +234,13 @@ export class BadgeController {
     if (!shouldShow || !result.badgeLabel) return;
 
     this.removeTracked(img);
+    const isTmVerified = result.trustmark?.status === "mooshieui";
     const badgeBtn = el(
       "button",
       {
         className: result.isMooshieUi ? "badge" : "badge other",
         type: "button",
-        text: result.badgeLabel,
+        text: isTmVerified ? "MooshieUI (TrustMark)" : result.badgeLabel,
         title: "Inspect AI provenance and generation recipe",
       },
       [makeSparkIcon()],

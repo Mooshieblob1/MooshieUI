@@ -4,12 +4,16 @@ import type {
   BridgeGalleryLookupResponse,
   BridgeGalleryRecentItem,
   BridgeInterrogateResponse,
+  BridgeJobStatus,
+  BridgeMediaImportResponse,
   BridgeModelCheckResponse,
   BridgeModelDownloadResponse,
   BridgeOutcome,
   BridgeQueueResponse,
+  BridgeSetupEntry,
   BridgeStatusResponse,
   ExtensionImageTarget,
+  ExtensionMediaTarget,
   ExtensionSettings,
   ExtensionTextTarget,
 } from "./types.ts";
@@ -220,11 +224,16 @@ export const bridgeClient = {
 
   lookupGallery(
     settings: ExtensionSettings,
-    imageBase64: string,
+    query: string | { imageBase64?: string; watermarkIdHex?: string },
   ): Promise<BridgeOutcome<BridgeGalleryLookupResponse>> {
-    return bridgeJson(settings, "POST", "/api/v1/gallery/lookup", {
-      image_base64: imageBase64,
-    });
+    const body =
+      typeof query === "string"
+        ? { image_base64: query }
+        : {
+            image_base64: query.imageBase64,
+            watermark_id_hex: query.watermarkIdHex,
+          };
+    return bridgeJson(settings, "POST", "/api/v1/gallery/lookup", body);
   },
 
   revealGallery(
@@ -232,6 +241,71 @@ export const bridgeClient = {
     filename: string,
   ): Promise<BridgeOutcome<{ ok: boolean; filename: string }>> {
     return bridgeJson(settings, "POST", "/api/v1/gallery/reveal", { filename });
+  },
+
+  importMedia(
+    settings: ExtensionSettings,
+    payload: {
+      url?: string;
+      mediaBase64?: string;
+      filename?: string;
+      mediaKind: "audio" | "video";
+      target: ExtensionMediaTarget;
+      sourceUrl?: string;
+      focus?: boolean;
+    },
+  ): Promise<BridgeOutcome<BridgeMediaImportResponse>> {
+    return bridgeJson(settings, "POST", "/api/v1/import/media", {
+      url: payload.url,
+      media_base64: payload.mediaBase64,
+      filename: payload.filename,
+      media_kind: payload.mediaKind,
+      target: payload.target,
+      source_url: payload.sourceUrl,
+      focus: payload.focus,
+    });
+  },
+
+  listSetups(
+    settings: ExtensionSettings,
+  ): Promise<BridgeOutcome<{ ok: boolean; setups: BridgeSetupEntry[] }>> {
+    return bridgeJson(settings, "GET", "/api/v1/setups");
+  },
+
+  generate(
+    settings: ExtensionSettings,
+    payload: {
+      prompt: string;
+      negativePrompt?: string;
+      model?: string;
+      width?: number;
+      height?: number;
+      steps?: number;
+      cfg?: number;
+      seed?: number;
+    },
+  ): Promise<BridgeOutcome<{ ok: boolean; job: BridgeJobStatus }>> {
+    return bridgeJson(settings, "POST", "/api/v1/generate", {
+      prompt: payload.prompt,
+      negative_prompt: payload.negativePrompt,
+      model: payload.model,
+      width: payload.width,
+      height: payload.height,
+      steps: payload.steps,
+      cfg: payload.cfg,
+      seed: payload.seed,
+    });
+  },
+
+  getJob(
+    settings: ExtensionSettings,
+    jobId: string,
+  ): Promise<BridgeOutcome<{ ok: boolean; job: BridgeJobStatus }>> {
+    return bridgeJson(
+      settings,
+      "GET",
+      `/api/v1/generate/${encodeURIComponent(jobId)}`,
+    );
   },
 
   async fetchBinaryAsDataUrl(

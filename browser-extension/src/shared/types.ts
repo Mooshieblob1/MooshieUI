@@ -27,6 +27,8 @@ export type ExtensionTextTarget =
   | "wildcard"
   | "booru_tags";
 
+export type ExtensionMediaTarget = "music_style" | "music_link" | "video_scene";
+
 export interface ExtensionSettings {
   bridgeUrl: string;
   bridgeToken: string;
@@ -35,6 +37,7 @@ export interface ExtensionSettings {
   disabledHosts: string[];
   civitaiButtonsEnabled: boolean;
   booruBarEnabled: boolean;
+  dragDockEnabled: boolean;
   trustmarkAutoScan: boolean;
 }
 
@@ -140,6 +143,46 @@ export interface BridgeGalleryLookupResponse {
   file_url?: string | null;
 }
 
+export interface BridgeSetupEntry {
+  model: string;
+  mode: string;
+  width: number;
+  height: number;
+  is_novelai: boolean;
+  last_used_ms: number;
+}
+
+export interface BridgeJobSavedImage {
+  filename: string;
+  width?: number | null;
+  height?: number | null;
+}
+
+export interface BridgeJobStatus {
+  job_id: string;
+  status: "queued" | "running" | "done" | "failed" | "cancelled";
+  model: string;
+  prompt: string;
+  seed: string;
+  width: number;
+  height: number;
+  images: BridgeJobSavedImage[];
+  error?: string | null;
+}
+
+export interface BridgeMediaImportResponse {
+  ok: boolean;
+  target: string;
+  temp_filename?: string | null;
+  url?: string | null;
+}
+
+export interface TrustMarkInspectSummary {
+  status: "mooshieui" | "third_party" | "none";
+  mooshieIdHex: string | null;
+  version: string | null;
+}
+
 export interface RecipeSummaryLora {
   name: string;
   modelWeight?: number;
@@ -179,6 +222,8 @@ export interface ImageInspectResult {
   mooshieVersion: string | null;
   mooshieSource: string | null;
   recipe: RecipeSummary | null;
+  trustmark?: TrustMarkInspectSummary | null;
+  galleryFilename?: string | null;
 }
 
 export type BooruSiteKind = "danbooru" | "gelbooru" | "safebooru" | "animadex";
@@ -259,7 +304,28 @@ export type BgMessage =
   | { type: "FETCH_BRIDGE_IMAGE"; path: string }
   | { type: "LOOKUP_GALLERY_URL"; url: string }
   | { type: "REVEAL_GALLERY"; filename: string }
-  | { type: "START_REGION_SNIP" };
+  | { type: "START_REGION_SNIP" }
+  | { type: "SCAN_TRUSTMARK_URL"; url: string }
+  | { type: "LIST_SETUPS" }
+  | {
+      type: "QUICK_GENERATE";
+      prompt: string;
+      negativePrompt?: string;
+      model?: string;
+      width?: number;
+      height?: number;
+      steps?: number;
+      cfg?: number;
+      seed?: number;
+    }
+  | { type: "GET_JOB_STATUS"; jobId: string }
+  | {
+      type: "SEND_MEDIA";
+      url: string;
+      mediaKind: "audio" | "video";
+      target: ExtensionMediaTarget;
+      focus?: boolean;
+    };
 
 export type ContentMessage =
   | { type: "SETTINGS_UPDATED"; settings: ExtensionSettings }
@@ -283,6 +349,12 @@ export type ContentMessage =
       filename: string | null;
       matchSource: string | null;
       watermarkIdHex: string | null;
+    }
+  | {
+      type: "SHOW_TRUSTMARK_RESULT";
+      imageUrl: string;
+      result: TrustMarkInspectSummary;
+      galleryFilename: string | null;
     }
   | {
       type: "OPEN_REGION_SNIP";

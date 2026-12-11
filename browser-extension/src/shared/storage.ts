@@ -12,6 +12,7 @@ export const DEFAULT_SETTINGS: ExtensionSettings = {
   disabledHosts: [],
   civitaiButtonsEnabled: true,
   booruBarEnabled: true,
+  dragDockEnabled: true,
   trustmarkAutoScan: false,
 };
 
@@ -48,6 +49,10 @@ export function sanitizeSettings(raw: unknown): ExtensionSettings {
       typeof obj.booruBarEnabled === "boolean"
         ? obj.booruBarEnabled
         : DEFAULT_SETTINGS.booruBarEnabled,
+    dragDockEnabled:
+      typeof obj.dragDockEnabled === "boolean"
+        ? obj.dragDockEnabled
+        : DEFAULT_SETTINGS.dragDockEnabled,
     trustmarkAutoScan:
       typeof obj.trustmarkAutoScan === "boolean"
         ? obj.trustmarkAutoScan

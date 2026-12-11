@@ -16,6 +16,7 @@ export interface ContextMenuCreateProps {
   title?: string;
   parentId?: string;
   contexts?: string[];
+  targetUrlPatterns?: string[];
   type?: "normal" | "checkbox" | "radio" | "separator";
 }
 
@@ -96,6 +97,14 @@ interface RawBrowserNamespace {
       cb?: (notificationId: string) => void,
     ) => Promise<string> | void;
   };
+  offscreen?: {
+    createDocument: (params: {
+      url: string;
+      reasons: string[];
+      justification: string;
+    }) => Promise<void>;
+    closeDocument?: () => Promise<void>;
+  };
 }
 
 function rawApi(): RawBrowserNamespace {
@@ -157,12 +166,17 @@ export const ext = {
     ): void {
       rawApi().runtime!.onMessage.addListener((message, sender, sendResponse) => {
         const result = handler(message, sender);
+        if (result === undefined) {
+          return false;
+        }
         if (result && typeof (result as Promise<unknown>).then === "function") {
           if (hasPromiseBrowser()) {
             return result as Promise<unknown>;
           }
           (result as Promise<unknown>).then(
-            (val) => sendResponse(val),
+            (val) => {
+              if (val !== undefined) sendResponse(val);
+            },
             (err) => sendResponse({ ok: false, error: err instanceof Error ? err.message : String(err) }),
           );
           return true;
@@ -257,6 +271,45 @@ export const ext = {
         });
       } catch {
         // Ignore OS notification errors.
+      }
+    },
+  },
+
+  offscreen: {
+    isSupported(): boolean {
+      const g = globalThis as unknown as { chrome?: RawBrowserNamespace; browser?: RawBrowserNamespace };
+      return Boolean((g.browser ?? g.chrome)?.offscreen);
+    },
+    async ensureDocument(urlPath: string, justification: string): Promise<void> {
+      const offscreen = rawApi().offscreen;
+      if (!offscreen) {
+        throw new Error("Offscreen API unavailable");
+      }
+      const docUrl = rawApi().runtime!.getURL(urlPath);
+      const rt = rawApi().runtime as unknown as {
+        getContexts?: (filter: {
+          contextTypes?: string[];
+          documentUrls?: string[];
+        }) => Promise<unknown[]>;
+      };
+      if (rt.getContexts) {
+        const existing = await rt.getContexts({
+          contextTypes: ["OFFSCREEN_DOCUMENT"],
+          documentUrls: [docUrl],
+        });
+        if (existing.length > 0) return;
+      }
+      try {
+        await offscreen.createDocument({
+          url: urlPath,
+          reasons: ["DOM_PARSER", "WORKERS"],
+          justification,
+        });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        if (!msg.toLowerCase().includes("single offscreen document")) {
+          throw err;
+        }
       }
     },
   },

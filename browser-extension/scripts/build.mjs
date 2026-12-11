@@ -22,6 +22,21 @@ for (const target of targets) {
   rmSync(outDir, { recursive: true, force: true });
   mkdirSync(outDir, { recursive: true });
   mkdirSync(join(outDir, "icons"), { recursive: true });
+  mkdirSync(join(outDir, "ort"), { recursive: true });
+
+  const backgroundPlugins =
+    target === "chromium"
+      ? [
+          {
+            name: "chromium-trustmark-runner",
+            setup(build) {
+              build.onResolve({ filter: /^\.\/trustmarkRunner\.ts$/ }, () => ({
+                path: join(rootDir, "src", "background", "trustmarkRunner.chromium.ts"),
+              }));
+            },
+          },
+        ]
+      : [];
 
   await esbuild.build({
     entryPoints: [join(rootDir, "src", "background", "index.ts")],
@@ -33,8 +48,28 @@ for (const target of targets) {
     define: {
       __EXT_TARGET__: JSON.stringify(target),
     },
+    plugins: backgroundPlugins,
     logLevel: "warning",
   });
+
+  if (target === "chromium") {
+    await esbuild.build({
+      entryPoints: [join(rootDir, "src", "offscreen", "offscreen.ts")],
+      outfile: join(outDir, "offscreen.js"),
+      bundle: true,
+      platform: "browser",
+      target: "chrome114",
+      format: "esm",
+      define: {
+        __EXT_TARGET__: JSON.stringify(target),
+      },
+      logLevel: "warning",
+    });
+    cpSync(
+      join(rootDir, "src", "offscreen", "offscreen.html"),
+      join(outDir, "offscreen.html"),
+    );
+  }
 
   await esbuild.build({
     entryPoints: [join(rootDir, "src", "content", "index.ts")],
@@ -67,6 +102,14 @@ for (const target of targets) {
   cpSync(join(rootDir, "assets", "icons"), join(outDir, "icons"), {
     recursive: true,
   });
+
+  const ortDistDir = join(rootDir, "node_modules", "onnxruntime-web", "dist");
+  for (const file of [
+    "ort-wasm-simd-threaded.wasm",
+    "ort-wasm-simd-threaded.mjs",
+  ]) {
+    cpSync(join(ortDistDir, file), join(outDir, "ort", file));
+  }
 
   const manifest = createManifest(target, pkg.version);
   writeFileSync(

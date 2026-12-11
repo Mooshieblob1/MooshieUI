@@ -10,7 +10,11 @@
     "build": "node scripts/build.mjs --target=all",
     "build:chromium": "node scripts/build.mjs --target=chromium",
     "build:firefox": "node scripts/build.mjs --target=firefox",
-    "check": "npm run typecheck && npm run test && npm run build"
+    "check": "npm run typecheck && npm run test && npm run build",
+    "package": "node scripts/package.mjs"
+  },
+  "dependencies": {
+    "onnxruntime-web": "^1.31.1"
   },
   "devDependencies": {
     "esbuild": "0.25.12",
