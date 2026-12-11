@@ -33,7 +33,7 @@ const IMAGE_TARGETS: ReadonlyArray<{ target: ExtensionImageTarget; label: string
   { target: "controlnet", label: "ControlNet" },
   { target: "reference", label: "Character Reference" },
   { target: "style", label: "Style Reference" },
-  { target: "character", label: "Save Character" },
+  { target: "character", label: "Extract Character" },
   { target: "video_first_frame", label: "Video Start Frame" },
   { target: "video_last_frame", label: "Video End Frame" },
   { target: "video_reference", label: "Video Reference" },

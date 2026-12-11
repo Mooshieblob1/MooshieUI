@@ -205,6 +205,15 @@
     } catch {}
   });
 
+  $effect(() => {
+    const handler = () => {
+      activeTab = "characters";
+      if (collapsed) ontogglecollapse?.();
+    };
+    window.addEventListener("mooshie:open-characters-panel", handler);
+    return () => window.removeEventListener("mooshie:open-characters-panel", handler);
+  });
+
   // ---------------------------------------------------------------------------
   // Favourite artists tab
   // ---------------------------------------------------------------------------

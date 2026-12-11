@@ -239,23 +239,15 @@ export async function dispatchExtensionImageTarget(
     }
 
     case "character": {
-      const thumbs = await blobToCharacterThumbnail(blob);
-      const arch = savedCharacters.currentArchitecture ?? "anima";
-      savedCharacters.saveExtracted(
-        [
-          {
-            name: filenameStem(filename, "Character"),
-            prompt: "",
-            negative: "",
-            thumbnail: thumbs?.thumbnail ?? null,
-            reference: thumbs?.reference ?? null,
-            usePreciseReference: !!thumbs,
-          },
-        ],
-        arch,
-      );
-      callbacks.navigate("characters");
-      gallery.showToast(locale.t("extension_import.loaded_character"), "success");
+      if (generation.mode === "video") {
+        generation.mode = "txt2img";
+        generation.saveSettings();
+      }
+      savedCharacters.requestImageExtract(new Uint8Array(bytes), filename);
+      callbacks.navigate("generate");
+      await tick();
+      window.dispatchEvent(new CustomEvent("mooshie:open-characters-panel"));
+      gallery.showToast(locale.t("extension_import.loaded_character"), "info");
       return true;
     }
 

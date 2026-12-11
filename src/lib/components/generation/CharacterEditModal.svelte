@@ -75,10 +75,11 @@
     /** Memory changes to review on opening, from Update. */
     suggestions?: MemoryChange[];
     ongenerateref?: (character: SavedCharacter) => void;
+    ondelete?: (character: SavedCharacter) => void;
     onclose: () => void;
   }
 
-  let { character, tab: startTab = "details", suggestions = [], ongenerateref, onclose }: Props = $props();
+  let { character, tab: startTab = "details", suggestions = [], ongenerateref, ondelete, onclose }: Props = $props();
 
   // Mounted once per edit, so the card is read once on purpose: the draft is
   // compared against what it was when the editor opened.
@@ -1252,18 +1253,27 @@
       {/if}
     </div>
 
-    <div class="flex items-center justify-end gap-2 border-t border-neutral-800 px-5 py-3">
-      <button
-        type="button"
-        class="px-3 py-1.5 text-xs rounded text-neutral-400 hover:text-neutral-200 hover:bg-neutral-800"
-        onclick={close}
-      >{locale.t("common.cancel")}</button>
-      <button
-        type="button"
-        class="px-3 py-1.5 text-xs font-medium rounded bg-indigo-600 hover:bg-indigo-500 text-white disabled:opacity-40 disabled:cursor-not-allowed"
-        disabled={!canSave}
-        onclick={save}
-      >{locale.t("common.save")}</button>
+    <div class="flex items-center {ondelete ? 'justify-between' : 'justify-end'} gap-2 border-t border-neutral-800 px-5 py-3">
+      {#if ondelete}
+        <button
+          type="button"
+          class="px-3 py-1.5 text-xs rounded border border-red-500/40 text-red-400 hover:bg-red-500/15 hover:text-red-300 transition-colors"
+          onclick={() => { ondelete(liveCard); onclose(); }}
+        >{locale.t("characters.delete")}</button>
+      {/if}
+      <div class="flex items-center gap-2">
+        <button
+          type="button"
+          class="px-3 py-1.5 text-xs rounded text-neutral-400 hover:text-neutral-200 hover:bg-neutral-800"
+          onclick={close}
+        >{locale.t("common.cancel")}</button>
+        <button
+          type="button"
+          class="px-3 py-1.5 text-xs font-medium rounded bg-indigo-600 hover:bg-indigo-500 text-white disabled:opacity-40 disabled:cursor-not-allowed"
+          disabled={!canSave}
+          onclick={save}
+        >{locale.t("common.save")}</button>
+      </div>
     </div>
     <input
       bind:this={importInput}
