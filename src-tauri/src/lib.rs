@@ -36,6 +36,7 @@ pub mod lan_firewall;
 pub mod lan_upnp;
 #[cfg(any(feature = "desktop", test))]
 pub mod linked_folders;
+pub mod local_media;
 pub mod log_buffer;
 pub mod mcp;
 pub mod media_tools;
@@ -662,6 +663,7 @@ pub fn run() {
                                     .header("Content-Type", "video/mp4")
                                     .header("Accept-Ranges", "bytes")
                                     .header("Content-Range", format!("bytes {start}-{end}/{len}"))
+                                    .header("Content-Length", (end - start + 1).to_string())
                                     .header("Cache-Control", "no-cache")
                                     .body(buf)
                                     .unwrap(),
@@ -1026,6 +1028,7 @@ pub fn run() {
             commands::api::civitai_bulk_scan_cancel,
             webview_rest::set_ui_resting,
             deep_link::take_pending_deep_link,
+            local_media::get_local_video_server,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application");
@@ -1050,6 +1053,7 @@ pub fn run() {
                         media_tools::shutdown(&state),
                         mcp::shutdown(),
                         extension_bridge::shutdown(),
+                        local_media::shutdown(),
                         prompt_assistant::companion::shutdown(),
                         commands::music_link::shutdown(&state),
                         commands::music_audio_style::shutdown(&state),
