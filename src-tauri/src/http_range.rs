@@ -1,54 +1,86 @@
 //! Minimal single-range `Range: bytes=...` parsing for mp4 serving.
-//! Multi-range requests and non-byte units return None (caller sends 200).
+//! Multi-range requests and non-byte units ignore the Range header (200 OK).
 
-/// Cap on the length of any single range the server hands back. A 15 s H3 mp4
-/// can be hundreds of MB and the callers buffer the whole range in memory, so
-/// never slurp the remainder. Every range is clamped to this, not only the
-/// open-ended ones (`bytes=0-<huge>` and big suffix ranges would otherwise
-/// allocate the whole file); players re-request as they play and follow a
-/// shorter 206 with another Range request.
+/// Cap on the length of any single range returned by `parse` (used by the
+/// non-streaming `gallery://` custom protocol handler, which must buffer its
+/// response into a `Vec<u8>`).
 pub const OPEN_END_CHUNK: u64 = 8 * 1024 * 1024;
 
+/// Outcome of parsing a `Range` header for streaming HTTP video responses.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RangeParse {
+    /// Valid single byte range `[start, end]` (inclusive), unclamped.
+    Satisfiable(u64, u64),
+    /// A `bytes=` range header was present but could not be satisfied for `len` (reply 416).
+    Unsatisfiable,
+    /// Non-byte unit or multi-range: ignore `Range` and reply 200 OK.
+    Ignore,
+}
+
 /// Parse a `Range` header against a resource of `len` bytes into an inclusive
-/// `(start, end)` pair, per RFC 7233 (single range only). The returned range
+/// `(start, end)` pair, per RFC 9110 (single range only). The returned range
 /// never spans more than `OPEN_END_CHUNK` bytes.
 pub fn parse(header: &str, len: u64) -> Option<(u64, u64)> {
     let (start, end) = parse_unclamped(header, len)?;
     Some((start, end.min(start.saturating_add(OPEN_END_CHUNK - 1))))
 }
 
-fn parse_unclamped(header: &str, len: u64) -> Option<(u64, u64)> {
-    if len == 0 {
-        return None;
+/// Parse a `Range` header against a resource of `len` bytes without clamping
+/// length, distinguishing unsatisfiable ranges (416) from ignored ones (200).
+pub fn parse_streaming(header: &str, len: u64) -> RangeParse {
+    let trimmed = header.trim();
+    let Some(prefix) = trimmed.get(..6) else {
+        return RangeParse::Ignore;
+    };
+    if !prefix.eq_ignore_ascii_case("bytes=") {
+        return RangeParse::Ignore;
     }
-    let spec = header.trim().strip_prefix("bytes=")?;
+    let spec = &trimmed[6..];
     if spec.contains(',') {
-        return None;
+        return RangeParse::Ignore;
     }
-    let (start_s, end_s) = spec.split_once('-')?;
+    let Some((start_s, end_s)) = spec.split_once('-') else {
+        return RangeParse::Unsatisfiable;
+    };
+    if len == 0 {
+        return RangeParse::Unsatisfiable;
+    }
     let (start_s, end_s) = (start_s.trim(), end_s.trim());
     if start_s.is_empty() {
         // Suffix range: last N bytes.
-        let n: u64 = end_s.parse().ok()?;
+        let Ok(n) = end_s.parse::<u64>() else {
+            return RangeParse::Unsatisfiable;
+        };
         if n == 0 {
-            return None;
+            return RangeParse::Unsatisfiable;
         }
-        return Some((len.saturating_sub(n), len - 1));
+        return RangeParse::Satisfiable(len.saturating_sub(n), len - 1);
     }
-    let start: u64 = start_s.parse().ok()?;
+    let Ok(start) = start_s.parse::<u64>() else {
+        return RangeParse::Unsatisfiable;
+    };
     if start >= len {
-        return None;
+        return RangeParse::Unsatisfiable;
     }
-    // Open-ended: to EOF here; `parse` applies the chunk cap to every range.
     let end = if end_s.is_empty() {
         len - 1
     } else {
-        end_s.parse::<u64>().ok()?.min(len - 1)
+        let Ok(parsed_end) = end_s.parse::<u64>() else {
+            return RangeParse::Unsatisfiable;
+        };
+        parsed_end.min(len - 1)
     };
     if end < start {
-        return None;
+        return RangeParse::Unsatisfiable;
     }
-    Some((start, end))
+    RangeParse::Satisfiable(start, end)
+}
+
+fn parse_unclamped(header: &str, len: u64) -> Option<(u64, u64)> {
+    match parse_streaming(header, len) {
+        RangeParse::Satisfiable(start, end) => Some((start, end)),
+        RangeParse::Unsatisfiable | RangeParse::Ignore => None,
+    }
 }
 
 #[cfg(test)]
@@ -127,5 +159,43 @@ mod tests {
         assert_eq!(parse("bytes=5-2", 4096), None);
         assert_eq!(parse("bytes=-0", 4096), None);
         assert_eq!(parse("bytes=0-", 0), None);
+    }
+
+    #[test]
+    fn streaming_keeps_open_range_unclamped() {
+        assert_eq!(
+            parse_streaming("bytes=100-", 1_000_000_000),
+            RangeParse::Satisfiable(100, 999_999_999)
+        );
+        assert_eq!(
+            parse_streaming("BYTES=0-9", 100),
+            RangeParse::Satisfiable(0, 9)
+        );
+        assert_eq!(
+            parse_streaming("bytes=-500", 4096),
+            RangeParse::Satisfiable(3596, 4095)
+        );
+    }
+
+    #[test]
+    fn streaming_distinguishes_unsatisfiable_from_ignored() {
+        assert_eq!(
+            parse_streaming("bytes=4096-", 4096),
+            RangeParse::Unsatisfiable
+        );
+        assert_eq!(
+            parse_streaming("bytes=5-2", 4096),
+            RangeParse::Unsatisfiable
+        );
+        assert_eq!(parse_streaming("bytes=0-", 0), RangeParse::Unsatisfiable);
+        assert_eq!(
+            parse_streaming("bytes=a-b", 4096),
+            RangeParse::Unsatisfiable
+        );
+        assert_eq!(parse_streaming("bytes=-0", 4096), RangeParse::Unsatisfiable);
+        assert_eq!(parse_streaming("bytes=0", 4096), RangeParse::Unsatisfiable);
+
+        assert_eq!(parse_streaming("items=0-1", 4096), RangeParse::Ignore);
+        assert_eq!(parse_streaming("bytes=0-1,5-9", 4096), RangeParse::Ignore);
     }
 }

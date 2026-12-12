@@ -2447,6 +2447,22 @@ export async function takePendingDeepLink(): Promise<string | null> {
   return ipcInvoke<string | null>("take_pending_deep_link").catch(() => null);
 }
 
+export interface LocalVideoServerInfo {
+  base_url: string;
+  token: string;
+}
+
+/**
+ * Loopback HTTP media server for Linux desktop video playback.
+ * WebKitGTK rejects custom URI schemes (`gallery://`) inside `<video>`, so
+ * Linux desktop streams `.mp4` clips over a token-gated `127.0.0.1` server.
+ * Returns null on Windows, macOS, and browser mode.
+ */
+export async function getLocalVideoServer(): Promise<LocalVideoServerInfo | null> {
+  if (!isTauri || isBrowserMode) return null;
+  return ipcInvoke<LocalVideoServerInfo | null>("get_local_video_server");
+}
+
 export async function getGpuStats(): Promise<GpuStats[]> {
   if (isTauri) {
     return ipcInvoke("get_gpu_stats");

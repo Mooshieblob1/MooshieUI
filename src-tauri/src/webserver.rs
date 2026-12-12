@@ -2140,7 +2140,11 @@ async fn gallery_image_handler(
 
     let file_path = gallery_dir.join(&filename);
     if filename.to_ascii_lowercase().ends_with(".mp4") {
-        return serve_video_file(&file_path, headers.get(axum::http::header::RANGE)).await;
+        return crate::local_media::serve_video_file(
+            &file_path,
+            headers.get(axum::http::header::RANGE),
+        )
+        .await;
     }
     match tokio::fs::read(&file_path).await {
         Ok(data) => {
@@ -2282,84 +2286,6 @@ async fn export_download_handler(
         bytes,
     )
         .into_response()
-}
-
-/// Serve an mp4 with single-range support so `<video>` seeking works.
-/// Every range is capped (see `http_range::OPEN_END_CHUNK`) — players
-/// re-request as they play, so the server never reads a whole multi-hundred-MB
-/// file for one request.
-async fn serve_video_file(
-    path: &std::path::Path,
-    range: Option<&axum::http::HeaderValue>,
-) -> Response {
-    use tokio::io::{AsyncReadExt, AsyncSeekExt};
-    let mut file = match tokio::fs::File::open(path).await {
-        Ok(f) => f,
-        Err(_) => return (StatusCode::NOT_FOUND, "Video not found").into_response(),
-    };
-    let len = match file.metadata().await {
-        Ok(m) => m.len(),
-        Err(_) => 0,
-    };
-    match range
-        .and_then(|v| v.to_str().ok())
-        .and_then(|h| crate::http_range::parse(h, len))
-    {
-        Some((start, end)) => {
-            if file.seek(std::io::SeekFrom::Start(start)).await.is_err() {
-                return (StatusCode::INTERNAL_SERVER_ERROR, "Seek failed").into_response();
-            }
-            let mut buf = vec![0u8; (end - start + 1) as usize];
-            if file.read_exact(&mut buf).await.is_err() {
-                return (StatusCode::INTERNAL_SERVER_ERROR, "Read failed").into_response();
-            }
-            (
-                StatusCode::PARTIAL_CONTENT,
-                [
-                    ("content-type", "video/mp4".to_string()),
-                    ("accept-ranges", "bytes".to_string()),
-                    ("content-range", format!("bytes {start}-{end}/{len}")),
-                    ("cache-control", "no-cache".to_string()),
-                ],
-                buf,
-            )
-                .into_response()
-        }
-        None => {
-            // No Range header: stream the file in chunks rather than reading it
-            // whole. A 15 s H3 mp4 can be hundreds of MB, and the browser-mode
-            // save-video-as download takes this branch. Content-Length stays
-            // exact so downloads are still verifiable and resumable.
-            let stream = futures_util::stream::unfold(Some(file), |state| async move {
-                let mut file = state?;
-                let mut buf = vec![0u8; 256 * 1024];
-                match file.read(&mut buf).await {
-                    Ok(0) => None,
-                    Ok(n) => {
-                        buf.truncate(n);
-                        Some((
-                            Ok::<_, std::io::Error>(axum::body::Bytes::from(buf)),
-                            Some(file),
-                        ))
-                    }
-                    // Ending the stream with the error surfaces a truncated
-                    // body to the client instead of silently short-reading.
-                    Err(e) => Some((Err(e), None)),
-                }
-            });
-            (
-                StatusCode::OK,
-                [
-                    ("content-type", "video/mp4".to_string()),
-                    ("accept-ranges", "bytes".to_string()),
-                    ("content-length", len.to_string()),
-                    ("cache-control", "no-cache".to_string()),
-                ],
-                axum::body::Body::from_stream(stream),
-            )
-                .into_response()
-        }
-    }
 }
 
 /// Serve an ephemeral temp image (written by the WS handler for SSE delivery).

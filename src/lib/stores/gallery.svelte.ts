@@ -24,8 +24,10 @@ import {
   copyFileToClipboard,
   getGalleryImagePath,
   getStorageInfo,
+  getLocalVideoServer,
   readImageMetadata,
   copyGalleryFileTo,
+  type LocalVideoServerInfo,
   type StorageInfo,
   type VisualDuplicateGroup,
   interrogateGalleryImage,
@@ -104,9 +106,28 @@ export async function thumbnailUrl(filename: string): Promise<string> {
   return token ? `${base}?token=${encodeURIComponent(token)}` : base;
 }
 
-/** Convert a gallery filename to a full-resolution image URL (serves original PNG with metadata). */
+let localVideoServerPromise: Promise<LocalVideoServerInfo | null> | null = null;
+
+function resolveLocalVideoServer(): Promise<LocalVideoServerInfo | null> {
+  if (!localVideoServerPromise) {
+    localVideoServerPromise = getLocalVideoServer().catch((err) => {
+      console.warn("[gallery] Failed to start local video server, falling back to gallery://", err);
+      localVideoServerPromise = null;
+      return null;
+    });
+  }
+  return localVideoServerPromise;
+}
+
+/** Convert a gallery filename to a full-resolution image or streaming video URL. */
 async function fullImageUrl(filename: string): Promise<string> {
   if (isTauri) {
+    if (filename.toLowerCase().endsWith(".mp4")) {
+      const server = await resolveLocalVideoServer();
+      if (server) {
+        return `${server.base_url}/video/${encodeURIComponent(filename)}?token=${encodeURIComponent(server.token)}`;
+      }
+    }
     const { convertFileSrc } = await import("@tauri-apps/api/core");
     return convertFileSrc(filename, "gallery");
   }
