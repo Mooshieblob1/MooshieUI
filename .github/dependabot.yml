@@ -38,6 +38,10 @@ updates:
         versions: [">= 2.13.0"]
       - dependency-name: "@tauri-apps/cli"
         versions: [">= 2.13.0"]
+      - dependency-name: "@tauri-apps/plugin-fs"
+        versions: [">= 2.8.0"]
+      - dependency-name: "@tauri-apps/plugin-dialog"
+        versions: [">= 2.9.0"]
     groups:
       npm-minor-patch:
         patterns: ["*"]
