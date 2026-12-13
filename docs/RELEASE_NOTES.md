@@ -1,3 +1,34 @@
+## What's New in v2.4.28
+
+### Companion Browser Extension & Bridge
+- **Chromium and Firefox companion extension**: added the MooshieUI MV3 browser extension alongside a token-protected loopback **Browser extension bridge** (`127.0.0.1`) under **Settings > Browser extension**.
+- **Import image from browser**: send images, prompts, presets, wildcards, and audio/video clips directly from web pages into **Load Recipe**, **Image to Image**, **Image Edit**, **Inpaint**, **Outpaint**, **ControlNet**, **Reference**, **Style Ref**, **Extract Character**, **Video Start Frame**, **Video End Frame**, **Video Ref**, **Interrogator**, **Image Editor**, **Comic Cast**, **Image to 3D**, or save straight to the gallery.
+- **Scanner, drag dock & quick generate**: added the Tier 3 TrustMark WASM scanner, floating drag-to-send dock, popup Quick Generate tab, improved SPA/lightbox image hit-testing, better modal button contrast, and fixed Firefox duplicate popups.
+
+### New Models, Video, 3D & ComfyUI v0.48.2
+- **Updated managed ComfyUI pin to v0.48.2**: brings upstream model, node, and runtime updates required by the new engines below.
+- **PAN 2 and Fast PAN 2 local video engine**: added **PAN 2** (**PAN 2 Base INT8**, **PAN 2 Base BF16**, and 8-step **Fast PAN 2 INT8**) under **Local Engine**.
+- **Ideogram 4.6**: added Ideogram 4.6 text-to-image, Image Edit, and **Preserve unchanged areas** (Snapback).
+- **Direct3D-V3 surface refinement**: added optional **Surface refinement (Direct3D-V3)** (`Off`, `512`, `1024`, `1536`) to carve finer geometry on Pixal3D Image-to-3D meshes.
+- **BlockSparseAttention**: wired ComfyUI BlockSparseAttention (`Spark`, `Sol`, and **VSA / VSA2 (trained models)**) for video and image generation.
+- **Comfy Credits Partner models**: added **FLUX 3.1** (Image and Video) and **Nano Banana 3**, and fixed **Seedream 5.5 4K**.
+
+### Characters Workflow
+- **Replace-first character actions**: defaulted character cards to **Replace** with a split-button menu for targeted replacement or adding another character, plus NovelAI character box swap.
+- **Faster cleanup & browser extraction**: added 1-click **Delete** and multi-select bulk **Delete ({count})** with an **Undo** toast, and routed browser **Extract Character** imports through image-to-character extraction.
+
+### Linux, Downloads & Decoding Fixes
+- **Linux ROCm, Intel XPU & CPU PyTorch setup fixed**: prioritized the selected PyTorch backend index (`--index`) over PyPI (`--default-index`) in `uv pip install` so fresh Linux AMD ROCm (as well as Intel XPU and CPU) setups install matching backend wheels instead of generic CUDA `torch`.
+- **Linux desktop video playback fixed**: streamed `.mp4` gallery videos over a per-session, token-protected `127.0.0.1` loopback HTTP server with unclamped byte-range support to work around WebKitGTK rejecting custom `gallery://` video URLs.
+- **Resumable downloads on slow connections**: added `.part` HTTP Range/`If-Range` resume and transient retries across model, ComfyUI, prompt assistant, and interrogator downloads.
+- **Interrogator ONNX Runtime fallback mirror**: added a NuGet v3 fallback mirror when upstream GitHub ONNX Runtime release assets return 404.
+- **Large JPEG XL decoding fixed**: replaced `jxl-oxide` with `jxl 0.8` so JPEG XL gallery images larger than 256 px decode reliably.
+
+### Maintenance
+- **Dependency updates**: migrated `sysinfo` to `0.40` and updated Rust, npm, and GitHub Actions dependencies.
+
+---
+
 ## What's New in v2.4.27
 
 ### ComfyUI Updater, Startup Recovery & Shutdown Reliability
