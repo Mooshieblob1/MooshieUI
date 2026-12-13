@@ -2253,6 +2253,27 @@ fn check_pytorch_disk_space(
     Ok(())
 }
 
+/// Build `uv pip install` arguments for PyTorch wheels hosted on a dedicated
+/// backend index (ROCm, Intel XPU, CPU) with PyPI as a lower-priority fallback
+/// for pure-Python dependencies.
+///
+/// In `uv`, `--index` (and legacy `--extra-index-url`) takes precedence over
+/// `--default-index` (and legacy `--index-url`) under the default `first-index`
+/// strategy. Passing the backend wheel index as `--index-url` and PyPI as
+/// `--extra-index-url` caused `uv` to search PyPI first and install generic
+/// CUDA PyTorch instead of ROCm, XPU, or CPU wheels.
+fn pytorch_index_pip_args(index_url: &str) -> [&str; 7] {
+    [
+        "torch",
+        "torchvision",
+        "torchaudio",
+        "--index",
+        index_url,
+        "--default-index",
+        "https://pypi.org/simple/",
+    ]
+}
+
 async fn step_install_pytorch(
     app: &AppHandle,
     base: &Path,
@@ -2321,42 +2342,12 @@ async fn step_install_pytorch(
                  for most discrete cards, or on Windows via AMD's ROCm preview for a \
                  narrow set of RDNA3/4 models.",
             );
-            uv_pip_observed(
-                app,
-                base,
-                &[
-                    "torch",
-                    "torchvision",
-                    "torchaudio",
-                    "--index-url",
-                    index_url,
-                    "--extra-index-url",
-                    "https://pypi.org/simple/",
-                ],
-                net,
-                false,
-                observer.clone(),
-            )
-            .await
+            let args = pytorch_index_pip_args(index_url);
+            uv_pip_observed(app, base, &args, net, false, observer.clone()).await
         }
         "intel" => {
-            uv_pip_observed(
-                app,
-                base,
-                &[
-                    "torch",
-                    "torchvision",
-                    "torchaudio",
-                    "--index-url",
-                    "https://download.pytorch.org/whl/xpu",
-                    "--extra-index-url",
-                    "https://pypi.org/simple/",
-                ],
-                net,
-                false,
-                observer.clone(),
-            )
-            .await
+            let args = pytorch_index_pip_args("https://download.pytorch.org/whl/xpu");
+            uv_pip_observed(app, base, &args, net, false, observer.clone()).await
         }
         "mps" => {
             uv_pip_observed(
@@ -2382,23 +2373,8 @@ async fn step_install_pytorch(
             .await
         }
         _ => {
-            uv_pip_observed(
-                app,
-                base,
-                &[
-                    "torch",
-                    "torchvision",
-                    "torchaudio",
-                    "--index-url",
-                    "https://download.pytorch.org/whl/cpu",
-                    "--extra-index-url",
-                    "https://pypi.org/simple/",
-                ],
-                net,
-                false,
-                observer.clone(),
-            )
-            .await
+            let args = pytorch_index_pip_args("https://download.pytorch.org/whl/cpu");
+            uv_pip_observed(app, base, &args, net, false, observer.clone()).await
         }
     };
 
@@ -4654,6 +4630,27 @@ mod tests {
             .strip_prefix("uv.exe exited with status exit code: 2: ")
             .unwrap();
         assert_eq!(detail.chars().count(), super::COMMAND_FAILURE_DETAIL_CHARS);
+    }
+
+    #[test]
+    fn pytorch_index_pip_args_prioritizes_backend_index_over_pypi() {
+        let rocm = "https://download.pytorch.org/whl/rocm6.2";
+        let args = super::pytorch_index_pip_args(rocm);
+        assert_eq!(
+            args,
+            [
+                "torch",
+                "torchvision",
+                "torchaudio",
+                "--index",
+                rocm,
+                "--default-index",
+                "https://pypi.org/simple/",
+            ]
+        );
+        // Guard against the uv precedence pitfall where --extra-index-url PyPI
+        // outranks --index-url and pulls generic CUDA torch from PyPI (#1230).
+        assert!(!args.contains(&"--extra-index-url"));
     }
 }
 
