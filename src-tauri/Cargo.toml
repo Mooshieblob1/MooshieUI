@@ -98,7 +98,7 @@ chacha20poly1305 = "0.11"
 trash = "5.2"
 # LAN mode: list the PC's addresses, and advertise mooshieui.local over mDNS
 # (desktop only; hosted servers never share a multicast network with users).
-if-addrs = "0.15"
+if-addrs = "0.16"
 # UPnP router port mapping for the opt-in internet access toggle.
 igd-next = { version = "0.18", default-features = false, features = ["aio_tokio"], optional = true }
 mdns-sd = { version = "0.22", default-features = false, features = ["logging"], optional = true }
