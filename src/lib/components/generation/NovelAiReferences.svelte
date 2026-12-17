@@ -15,6 +15,7 @@
   import { novelai } from "../../stores/novelai.svelte.js";
   import { savedCharacters, type SavedCharacter } from "../../stores/savedCharacters.svelte.js";
   import { exportCharacterImage } from "../../utils/characterImageExport.js";
+  import { sortCharacters } from "../../utils/characterSort.js";
   import {
     downloadModel,
     installPipPackage,
@@ -106,6 +107,9 @@
       (vibe.encoded_model === generation.checkpoint &&
         vibe.encoded_information_extracted === vibe.information_extracted));
   const references = $derived(generation.novelaiSettings.director_references);
+  const sortedCurrentCharacters = $derived(
+    sortCharacters(savedCharacters.currentCharacters, savedCharacters.sortOrder),
+  );
   const novelAiModel = $derived(generation.novelAiModel);
   const supportsOutfits = $derived(novelAiModel?.outfitReferences ?? false);
   const showFidelity = $derived(novelAiModel?.preciseReferenceFidelity ?? false);
@@ -722,10 +726,10 @@
                       }}
                     >
                       <option value="">{locale.t("generation.novelai.reference.character_unassigned")}</option>
-                      {#each savedCharacters.currentCharacters as char (char.id)}
+                      {#each sortedCurrentCharacters as char (char.id)}
                         <option value={char.id}>{char.name}</option>
                       {/each}
-                      {#if sourceChar && !savedCharacters.currentCharacters.some((c) => c.id === sourceChar.id)}
+                      {#if sourceChar && !sortedCurrentCharacters.some((c) => c.id === sourceChar.id)}
                         <option value={sourceChar.id}>{sourceChar.name}</option>
                       {/if}
                     </select>
