@@ -3,9 +3,15 @@
    * Visual card-grid picker modal for choosing a saved character inside
    * modal workflows (direct character chat & extract-to-existing review).
    */
-  import { architectureLabel, type SavedCharacter } from "../../stores/savedCharacters.svelte.js";
+  import { architectureLabel, savedCharacters, type SavedCharacter } from "../../stores/savedCharacters.svelte.js";
   import { locale } from "../../stores/locale.svelte.js";
   import { portal } from "../../utils/portal.js";
+  import {
+    CHARACTER_SORT_ORDERS,
+    sortCharacters,
+    sortCharacterVariants,
+    type CharacterSortOrder,
+  } from "../../utils/characterSort.js";
 
   interface Props {
     characters: SavedCharacter[];
@@ -30,13 +36,17 @@
 
   const ordered = $derived.by(() => {
     const q = search.trim().toLowerCase();
+    const sortOrder = savedCharacters.sortOrder;
     const idSet = new Set(characters.map((c) => c.id));
     const variantsByParent = new Map<string, SavedCharacter[]>();
+    const tops: SavedCharacter[] = [];
     for (const c of characters) {
       if (c.parentId && idSet.has(c.parentId)) {
         const list = variantsByParent.get(c.parentId) ?? [];
         list.push(c);
         variantsByParent.set(c.parentId, list);
+      } else {
+        tops.push(c);
       }
     }
 
@@ -51,9 +61,8 @@
     };
 
     const result: SavedCharacter[] = [];
-    for (const c of characters) {
-      if (c.parentId && idSet.has(c.parentId)) continue;
-      const vars = (variantsByParent.get(c.id) ?? []).filter(matches);
+    for (const c of sortCharacters(tops, sortOrder)) {
+      const vars = sortCharacterVariants(variantsByParent.get(c.id) ?? [], sortOrder).filter(matches);
       if (matches(c)) result.push(c);
       result.push(...vars);
     }
@@ -108,15 +117,28 @@
       >✕</button>
     </div>
 
-    <div class="border-b border-neutral-800 px-4 py-2">
+    <div class="flex items-center gap-2 border-b border-neutral-800 px-4 py-2">
       <input
         type="text"
         bind:value={search}
         use:autofocus
         placeholder={locale.t("characters.search_placeholder")}
         aria-label={locale.t("characters.search_placeholder")}
-        class="w-full rounded-lg border border-neutral-700 bg-neutral-950 px-2.5 py-1.5 text-xs text-neutral-100 placeholder:text-neutral-500 focus:border-indigo-500 focus:outline-none"
+        class="min-w-0 flex-1 rounded-lg border border-neutral-700 bg-neutral-950 px-2.5 py-1.5 text-xs text-neutral-100 placeholder:text-neutral-500 focus:border-indigo-500 focus:outline-none"
       />
+      <select
+        name="character-picker-sort"
+        value={savedCharacters.sortOrder}
+        onchange={(e) =>
+          savedCharacters.setSortOrder((e.currentTarget as HTMLSelectElement).value as CharacterSortOrder)}
+        class="shrink-0 rounded-lg border border-neutral-700 bg-neutral-950 px-2 py-1.5 text-xs text-neutral-200 focus:border-indigo-500 focus:outline-none"
+        title={locale.t("characters.sort_title")}
+        aria-label={locale.t("characters.sort_title")}
+      >
+        {#each CHARACTER_SORT_ORDERS as sort (sort)}
+          <option value={sort}>{locale.t(`characters.sort.${sort}`)}</option>
+        {/each}
+      </select>
     </div>
 
     <div class="min-h-0 flex-1 overflow-y-auto p-3">

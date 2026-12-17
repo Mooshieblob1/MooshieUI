@@ -75,6 +75,12 @@
     outputImageToCharacterThumbnail,
   } from "../../utils/characterThumbnail.js";
   import { exportCharacterImage } from "../../utils/characterImageExport.js";
+  import {
+    CHARACTER_SORT_ORDERS,
+    sortCharacters,
+    sortCharacterVariants,
+    type CharacterSortOrder,
+  } from "../../utils/characterSort.js";
 
   type CapturedImageSource =
     | {
@@ -360,15 +366,20 @@
   const groups = $derived.by(() => {
     const q = search.toLowerCase().trim();
     const list = savedCharacters.currentCharacters;
+    const sortOrder = savedCharacters.sortOrder;
     const ids = new Set(list.map((c) => c.id));
     const matches = (c: SavedCharacter) =>
       !q || c.name.toLowerCase().includes(q) || c.prompt.toLowerCase().includes(q);
+    const tops = sortCharacters(
+      list.filter((c) => !(c.parentId && ids.has(c.parentId))),
+      sortOrder,
+    );
     const out: { top: SavedCharacter; variants: SavedCharacter[]; open: boolean }[] = [];
-    for (const top of list) {
-      if (top.parentId && ids.has(top.parentId)) continue;
-      const variants = list
-        .filter((c) => c.parentId === top.id)
-        .sort((a, b) => a.createdAt - b.createdAt);
+    for (const top of tops) {
+      const variants = sortCharacterVariants(
+        list.filter((c) => c.parentId === top.id),
+        sortOrder,
+      );
       if (!q) {
         out.push({ top, variants, open: expanded.has(top.id) });
         continue;
@@ -386,7 +397,10 @@
 
   /** Top-level cards a card could be filed under as a variant. */
   function parentChoices(character: SavedCharacter): SavedCharacter[] {
-    return savedCharacters.currentCharacters.filter((c) => !c.parentId && c.id !== character.id);
+    return sortCharacters(
+      savedCharacters.currentCharacters.filter((c) => !c.parentId && c.id !== character.id),
+      savedCharacters.sortOrder,
+    );
   }
 
   function toggleExpanded(id: string) {
@@ -2091,6 +2105,20 @@
       disabled={!architecture}
       class="flex-1 min-w-0 bg-neutral-800 border border-neutral-700 rounded px-2.5 py-1 text-xs text-neutral-100 placeholder-neutral-500 focus:outline-none focus:border-indigo-500 transition-colors disabled:opacity-50"
     />
+    <select
+      name="saved-character-sort"
+      value={savedCharacters.sortOrder}
+      onchange={(e) =>
+        savedCharacters.setSortOrder((e.currentTarget as HTMLSelectElement).value as CharacterSortOrder)}
+      disabled={!architecture}
+      class="shrink-0 rounded border border-neutral-700 bg-neutral-800 px-1.5 py-1 text-[10px] text-neutral-200 focus:outline-none focus:border-indigo-500 disabled:opacity-40"
+      title={locale.t("characters.sort_title")}
+      aria-label={locale.t("characters.sort_title")}
+    >
+      {#each CHARACTER_SORT_ORDERS as sort (sort)}
+        <option value={sort}>{locale.t(`characters.sort.${sort}`)}</option>
+      {/each}
+    </select>
     {#if architecture}
       <span
         class="shrink-0 text-[10px] px-1.5 py-0.5 rounded bg-neutral-800 border border-neutral-700 text-neutral-400"

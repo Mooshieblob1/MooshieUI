@@ -44,10 +44,17 @@ import {
   type CharacterGender,
   type CharacterSceneActionMode,
 } from "../utils/characterSceneInsert.js";
+import {
+  DEFAULT_CHARACTER_SORT_ORDER,
+  parseCharacterSortOrder,
+  type CharacterSortOrder,
+} from "../utils/characterSort.js";
 
 const STORAGE_KEY = "mooshieui.savedCharacters.v1";
 /** Per-device view setting, kept out of the synced cards. */
 const CARD_SIZE_KEY = "mooshieui.savedCharacters.cardSize";
+/** Per-device view setting, kept out of the synced cards. */
+const SORT_ORDER_KEY = "mooshieui.savedCharacters.sortOrder";
 
 /** Card picture size range for the Characters tab's size slider, in pixels. */
 export const CARD_SIZE_MIN = 48;
@@ -287,6 +294,8 @@ class SavedCharactersStore {
   portraitClaims = $state<Record<string, CharacterImageClaim>>({});
   /** Side of a card's picture in the Characters tab, in pixels. */
   cardSize = $state(CARD_SIZE_DEFAULT);
+  /** Per-device display sort order for saved characters and pickers. */
+  sortOrder = $state<CharacterSortOrder>(DEFAULT_CHARACTER_SORT_ORDER);
   /** Queued browser/clipboard image waiting for CharactersPanel to run image extraction. */
   pendingImageExtract = $state<{ bytes: Uint8Array; filename: string } | null>(null);
   /**
@@ -299,6 +308,7 @@ class SavedCharactersStore {
   constructor() {
     this.loadSettings();
     this.loadCardSize();
+    this.loadSortOrder();
   }
 
   /** Add the sample characters this user has not had yet. True when any were. */
@@ -326,6 +336,25 @@ class SavedCharactersStore {
       localStorage.setItem(userScopedKey(CARD_SIZE_KEY), String(this.cardSize));
     } catch {
       // Storage unavailable: the size lasts for this session.
+    }
+  }
+
+  private loadSortOrder(): void {
+    try {
+      const raw = localStorage.getItem(userScopedKey(SORT_ORDER_KEY));
+      this.sortOrder = parseCharacterSortOrder(raw);
+    } catch {
+      // Storage unavailable: keep the default.
+    }
+  }
+
+  /** Set and keep the character display sort order. */
+  setSortOrder(order: CharacterSortOrder): void {
+    this.sortOrder = parseCharacterSortOrder(order);
+    try {
+      localStorage.setItem(userScopedKey(SORT_ORDER_KEY), this.sortOrder);
+    } catch {
+      // Storage unavailable: the sort order lasts for this session.
     }
   }
 
