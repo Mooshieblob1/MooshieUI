@@ -372,7 +372,7 @@ export const MEMORY_PURPOSE =
 
 /**
  * Ages are stated as what they are. "Not a child" puts the word "child" in the
- * notes, which reads as a minor to the safety check and to models alike.
+ * notes, which reads as a minor to models alike.
  */
 export const AGE_RULE =
   "State a character's age only as what it is (an adult, 24 years old, a university student). Never write what age they are not, and never use a word for a younger age to deny it: write \"an adult\", never \"not a child\" or \"not a teenager\". Where an existing line says what age the character is not, rewrite it as what they are.";

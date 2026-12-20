@@ -1,6 +1,6 @@
 <script lang="ts">
   import { locale } from "../../stores/locale.svelte.js";
-  import { animeScene, type SceneLine } from "../../stores/animeScene.svelte.js";
+  import { animeScene } from "../../stores/animeScene.svelte.js";
 
   const languages = ["ja", "en", "zh", "ko", "de", "fr", "es", "it", "pt", "pl", "ru"];
 
@@ -23,10 +23,6 @@
   const pendingLineIds = $derived(
     animeScene.lines.filter((l) => l.takes.length === 0 && l.text.trim() !== "").map((l) => l.id),
   );
-
-  function lineLocked(line: SceneLine): boolean {
-    return line.blocked !== null && animeScene.isMinor;
-  }
 
   function setSpeech<K extends keyof typeof animeScene.speech>(key: K, value: (typeof animeScene.speech)[K]) {
     animeScene.speech = { ...animeScene.speech, [key]: value };
@@ -110,7 +106,6 @@
           aria-label={locale.t("scene.script.line_text")}
           placeholder={locale.t("scene.script.line_text")}
           value={line.text}
-          disabled={lineLocked(line)}
           onchange={(e) => animeScene.updateLine(line.id, { text: (e.target as HTMLTextAreaElement).value })}
         ></textarea>
         <input
@@ -118,13 +113,11 @@
           aria-label={locale.t("scene.script.delivery")}
           placeholder={locale.t("scene.script.delivery_hint")}
           value={line.delivery}
-          disabled={lineLocked(line)}
           onchange={(e) => animeScene.updateLine(line.id, { delivery: (e.target as HTMLInputElement).value })}
         />
         {#if line.blocked}
           <p class="text-[10px] text-amber-400" role="status">
             {line.blocked}
-            {#if lineLocked(line)}{locale.t("scene.script.blocked_final")}{/if}
           </p>
         {/if}
         {#each line.takes as take (take.takeId)}
@@ -146,7 +139,7 @@
             {/if}
           </div>
         {/each}
-        {#if line.takes.length > 0 && !lineLocked(line)}
+        {#if line.takes.length > 0}
           <button
             class="px-2 py-1 rounded-lg text-[10px] bg-neutral-800 hover:bg-neutral-700 disabled:opacity-40 text-neutral-300 transition-colors"
             disabled={animeScene.rendering || !animeScene.voiceId}
