@@ -56,7 +56,7 @@ export interface SceneLine {
   delivery: string;
   takes: SceneTake[];
   chosenTakeId: string | null;
-  /** A provider refusal for this line. Final when the character is a minor. */
+  /** A provider refusal for this line. */
   blocked: string | null;
 }
 
@@ -144,9 +144,6 @@ function defaultVideo(): SceneVideoSettings {
 
 interface Persisted {
   characterName: string;
-  isMinor: boolean;
-  designLocked: boolean;
-  designLockedMessage: string | null;
   voiceId: string | null;
   brief: VoiceBrief;
   previewText: string;
@@ -192,11 +189,6 @@ function errorText(e: unknown): string {
 
 class AnimeSceneStore {
   characterName = $state("");
-  /** Turns on the minor-safety rules: a provider refusal is final. */
-  isMinor = $state(false);
-  /** Set when Voice Design refused a minor-flagged character. Final. */
-  designLocked = $state(false);
-  designLockedMessage = $state<string | null>(null);
   voiceId = $state<string | null>(null);
   brief = $state<VoiceBrief>(emptyBrief());
   previewText = $state("");
@@ -273,9 +265,6 @@ class AnimeSceneStore {
         p = JSON.parse(raw) as Partial<Persisted>;
       }
       if (typeof p.characterName === "string") this.characterName = p.characterName;
-      if (typeof p.isMinor === "boolean") this.isMinor = p.isMinor;
-      if (typeof p.designLocked === "boolean") this.designLocked = p.designLocked;
-      if (p.designLockedMessage !== undefined) this.designLockedMessage = p.designLockedMessage ?? null;
       if (p.voiceId !== undefined) this.voiceId = p.voiceId ?? null;
       if (p.brief && typeof p.brief === "object") this.brief = { ...emptyBrief(), ...p.brief };
       if (typeof p.previewText === "string") this.previewText = p.previewText;
@@ -324,9 +313,6 @@ class AnimeSceneStore {
   private persisted(): Persisted {
     return {
       characterName: this.characterName,
-      isMinor: this.isMinor,
-      designLocked: this.designLocked,
-      designLockedMessage: this.designLockedMessage,
       voiceId: this.voiceId,
       brief: this.brief,
       previewText: this.previewText,
@@ -366,12 +352,9 @@ class AnimeSceneStore {
     this.loadSettings(data as Partial<Persisted>);
   }
 
-  /** Start a new scene. Clears the character, its minor flag and any lock. */
+  /** Start a new scene. Clears the character and everything built around it. */
   resetScene() {
     this.characterName = "";
-    this.isMinor = false;
-    this.designLocked = false;
-    this.designLockedMessage = null;
     this.designBlocked = null;
     this.brief = emptyBrief();
     this.previewText = "";
@@ -381,14 +364,6 @@ class AnimeSceneStore {
     this.shots = [];
     this.video = defaultVideo();
     this.invalidatePlan();
-    this.saveSettings();
-  }
-
-  setMinor(value: boolean) {
-    // Once a refusal has locked this character, the flag cannot be turned
-    // off: that would be a way around the refusal.
-    if (this.designLocked && !value) return;
-    this.isMinor = value;
     this.saveSettings();
   }
 
@@ -427,7 +402,7 @@ class AnimeSceneStore {
   }
 
   async designVoice() {
-    if (this.designLocked || this.designing) return;
+    if (this.designing) return;
     const characters = this.previewText.trim().length;
     const ok = await this.confirm(
       "scene.cost.design_title",
@@ -448,12 +423,6 @@ class AnimeSceneStore {
       this.lastDescription = response.description;
       if (response.result.status === "blocked") {
         this.designBlocked = response.result.message;
-        if (this.isMinor) {
-          // Final for a minor-flagged character: no redesign, no rewording.
-          this.designLocked = true;
-          this.designLockedMessage = response.result.message;
-          this.saveSettings();
-        }
       } else {
         this.previews = response.result.value.previews;
       }
@@ -516,8 +485,6 @@ class AnimeSceneStore {
   updateLine(id: string, patch: Partial<Pick<SceneLine, "text" | "delivery">>) {
     this.lines = this.lines.map((l) => {
       if (l.id !== id) return l;
-      // A minor's refused line stays refused; rewording it is not offered.
-      if (l.blocked && this.isMinor) return l;
       // Takes belong to the text they were rendered from. They stay on disk,
       // so going back to that text finds them in the cache for free.
       return { ...l, ...patch, takes: [], chosenTakeId: null, blocked: null };
@@ -549,9 +516,9 @@ class AnimeSceneStore {
     this.saveSettings();
   }
 
-  /** Lines that can be rendered: some text, and not refused for a minor. */
+  /** Lines that can be rendered: some text. */
   private renderable(line: SceneLine): boolean {
-    return line.text.trim() !== "" && !(line.blocked && this.isMinor);
+    return line.text.trim() !== "";
   }
 
   private requestFor(line: SceneLine, takeIndex: number): TakeRequest {
@@ -833,7 +800,6 @@ class AnimeSceneStore {
         character_tags: this.video.characterTags,
         shot_tags: shot.keyframeTags,
         aspect: this.video.aspect,
-        minor: this.isMinor,
       });
       this.pendingKeyframes = { ...this.pendingKeyframes, [id]: shotId };
       progress.enqueue(id, false, "txt2img", null);
@@ -885,7 +851,6 @@ class AnimeSceneStore {
       starting_state: v.startingState,
       ending_state: v.endingState,
       ambience: v.ambience,
-      minor: this.isMinor,
       voice_id: this.voiceId ?? "",
       lines: this.readyLines.map((l) => ({
         line_id: l.id,

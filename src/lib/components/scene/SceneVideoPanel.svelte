@@ -181,9 +181,6 @@
           value={animeScene.video.characterTags}
           onchange={(e) => animeScene.updateVideo({ characterTags: (e.target as HTMLTextAreaElement).value })}
         ></textarea>
-        {#if animeScene.isMinor}
-          <p class="text-[10px] text-neutral-500">{locale.t("scene.keyframe.minor_note")}</p>
-        {/if}
       </div>
       {#if animeScene.keyframeError}
         <p class="text-xs text-red-400">{animeScene.keyframeError}</p>

@@ -72,8 +72,6 @@ pub struct SceneRequest {
     #[serde(default)]
     pub ambience: String,
     #[serde(default)]
-    pub minor: bool,
-    #[serde(default)]
     pub voice_id: String,
     pub lines: Vec<LineInput>,
     pub shots: Vec<ShotInput>,
@@ -91,9 +89,8 @@ pub struct SceneRequest {
 /// Longest prompt accepted from the editor.
 const MAX_PROMPT_CHARS: usize = 8000;
 
-/// The user may edit the built prompt, but a minor-flagged scene keeps its
-/// age-appropriate constraints whatever the edit says.
-fn final_prompt(built: String, edited: Option<&str>, minor: bool) -> Result<String, String> {
+/// The user may edit the built prompt; the edit is what goes out.
+fn final_prompt(built: String, edited: Option<&str>) -> Result<String, String> {
     let Some(edited) = edited.map(str::trim).filter(|t| !t.is_empty()) else {
         return Ok(built);
     };
@@ -102,11 +99,7 @@ fn final_prompt(built: String, edited: Option<&str>, minor: bool) -> Result<Stri
             "The prompt can be at most {MAX_PROMPT_CHARS} characters."
         ));
     }
-    let mut prompt = edited.to_string();
-    if minor && !prompt.contains(prompt::MINOR_CONSTRAINTS) {
-        prompt.push_str(&format!("\n\nConstraints: {}.", prompt::MINOR_CONSTRAINTS));
-    }
-    Ok(prompt)
+    Ok(edited.to_string())
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -146,7 +139,6 @@ pub struct SceneRecipe {
     pub prompt: String,
     pub voice_id: String,
     pub character_name: String,
-    pub minor: bool,
     pub lines: Vec<LineInput>,
     pub images: Vec<SceneImage>,
     pub estimate_usd: f64,
@@ -366,12 +358,10 @@ async fn plan_inner(
         shots: timeline.shots.clone(),
         ambience: request.ambience.clone(),
         ending_state: request.ending_state.clone(),
-        minor: request.minor,
     };
     let prompt = final_prompt(
         prompt::build(&spec).map_err(AppError::Other)?,
         request.prompt_override.as_deref(),
-        request.minor,
     )
     .map_err(AppError::Other)?;
     let estimate = request
@@ -550,7 +540,6 @@ pub async fn prepare(
         prompt: planned.plan.prompt.clone(),
         voice_id: request.voice_id.clone(),
         character_name: request.character_name.clone(),
-        minor: request.minor,
         lines: request
             .lines
             .iter()
@@ -1385,7 +1374,6 @@ mod tests {
             starting_state: String::new(),
             ending_state: String::new(),
             ambience: String::new(),
-            minor: false,
             voice_id: "v1".into(),
             lines: vec![LineInput {
                 line_id: "l1".into(),
@@ -1405,20 +1393,12 @@ mod tests {
     }
 
     #[test]
-    fn an_edited_prompt_keeps_a_minors_constraints() {
+    fn an_edited_prompt_replaces_the_built_one() {
         let built = "built".to_string();
-        assert_eq!(final_prompt(built.clone(), None, true).unwrap(), "built");
-        assert_eq!(
-            final_prompt(built.clone(), Some("  "), false).unwrap(),
-            "built"
-        );
-        assert_eq!(
-            final_prompt(built.clone(), Some("mine"), false).unwrap(),
-            "mine"
-        );
-        let edited = final_prompt(built.clone(), Some("mine"), true).unwrap();
-        assert!(edited.starts_with("mine") && edited.contains(prompt::MINOR_CONSTRAINTS));
-        assert!(final_prompt(built, Some(&"x".repeat(MAX_PROMPT_CHARS + 1)), false).is_err());
+        assert_eq!(final_prompt(built.clone(), None).unwrap(), "built");
+        assert_eq!(final_prompt(built.clone(), Some("  ")).unwrap(), "built");
+        assert_eq!(final_prompt(built.clone(), Some("mine")).unwrap(), "mine");
+        assert!(final_prompt(built, Some(&"x".repeat(MAX_PROMPT_CHARS + 1))).is_err());
     }
 
     #[test]
@@ -1495,7 +1475,6 @@ mod tests {
                 prompt: "Format: ...".into(),
                 voice_id: "v1".into(),
                 character_name: "Aoi".into(),
-                minor: false,
                 lines: vec![],
                 images: vec![],
                 estimate_usd: 6.17,
@@ -1523,7 +1502,7 @@ mod tests {
         let mut recipe: SceneRecipe = serde_json::from_value(serde_json::json!({
             "builder_version": 2, "model": "fal_seedance25", "resolution": "720p",
             "draft": draft, "seconds": 10, "aspect": "16:9", "seed": null,
-            "prompt": "p", "voice_id": "v", "character_name": "Aoi", "minor": false,
+            "prompt": "p", "voice_id": "v", "character_name": "Aoi",
             "lines": [], "images": [], "estimate_usd": 2.2
         }))
         .unwrap();

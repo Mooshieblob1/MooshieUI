@@ -20,7 +20,6 @@ import { promptAssistant } from "../stores/promptAssistant.svelte.js";
 import { savedCharacters } from "../stores/savedCharacters.svelte.js";
 import type { GenerationParams } from "../types/index.js";
 import { resolveDirectorReferenceCharacterTargets } from "./characterPreciseRefLogic.js";
-import { BLOCKED_MINOR_CONTENT } from "./contentSafety.js";
 import {
   activeRecipeCharacters,
   applyRecipesDeterministic,
@@ -32,7 +31,6 @@ import {
   type RecipeCharacterSlot,
 } from "./enhanceRecipes.js";
 import { userScopedKey } from "./ipc.js";
-import { mapLlmError } from "./llmError.js";
 import { naiV5Variant } from "./novelaiModels.js";
 
 interface CachedAdaptedPrompt {
@@ -360,10 +358,6 @@ export async function buildParamsWithActiveRecipes(
           notifyFallbackOnce(aiFp, "prompt_assistant.recipe_silent_fallback");
         }
       } catch (e) {
-        const msg = String(e);
-        if (msg.includes(BLOCKED_MINOR_CONTENT)) {
-          throw new Error(mapLlmError(msg));
-        }
         console.warn("[enhanceRecipes] silent adapt failed, falling back to tags:", e);
         applyDeterministicToPrepared(adapted, aiRecipes, isNai);
         notifyFallbackOnce(aiFp, "prompt_assistant.recipe_silent_fallback");

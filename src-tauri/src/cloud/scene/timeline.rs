@@ -217,7 +217,6 @@ mod tests {
                 shots: t.shots.clone(),
                 ambience: String::new(),
                 ending_state: String::new(),
-                minor: false,
             })
             .is_ok()
         );

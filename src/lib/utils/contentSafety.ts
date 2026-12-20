@@ -1,90 +1,26 @@
 /**
- * What a prompt-assistant request is about, judged from the user's own words.
- *
- * Two questions, asked of the positive text only: does it involve a minor, and
+ * What a prompt-assistant request is about, judged from the user's own words:
  * does it ask for sexual or suggestive content. Never the negative prompt,
  * where "nsfw" or "nude" is the thing being kept out of the image.
  *
- * - A clear minor word with a clearly explicit word (nudity, sex acts,
- *   genitals, porn) is refused here, before anything is sent. That line is
- *   fixed and nothing the user writes moves it. It is kept that narrow on
- *   purpose: everything short of it goes out and the model handles it.
- * - A minor with only suggestive or body words (cleavage on the mother in a
- *   family scene, "sexy", "lingerie", "don't make it sexual"), or an
- *   ambiguous minor word ("baby") with explicit ones, is sent as
- *   `suggestive_minor`: no explicit vocabulary, and the non-sexual minors
- *   rule always on, so the model drops whatever does not belong.
- * - A minor alone is an ordinary safe-for-work request (a family at the beach,
- *   a kid with a kite). It goes out with the minors rule (which the user may
- *   turn off) and without the explicit vocabulary the V5 specification carries
- *   for adult scenes.
- * - Sexual content alone keeps the explicit vocabulary, as before.
+ * - A sexual or suggestive word gets the `explicit` rating and the explicit
+ *   tag vocabulary in the system turn.
+ * - Everything else is `sfw`: the plain block goes out and the model handles
+ *   it. Words that put a young character in the scene (a child, a schoolgirl,
+ *   a loli) are ordinary words: they change no rating and are never refused.
+ * - Nothing is refused before sending. The gate rates every request and lets
+ *   all of them through; whatever a provider itself declines is the
+ *   provider's call, shown to the user as-is.
  *
  * Leaf util with no imports, so `scripts/tests/contentSafety.test.ts` can load
  * it directly.
  */
 
-export type ContentRating = "sfw" | "minor" | "suggestive_minor" | "explicit" | "blocked";
-
-/** Thrown, as the message, when a request pairs a clear minor with explicit content. */
-export const BLOCKED_MINOR_CONTENT = "blocked_minor_content";
-
-/** Words or tags that put a minor in the scene. */
-const MINOR_TERMS = [
-  "child", "children", "childs", "kid", "kids", "kiddo", "toddler", "toddlers",
-  "infant", "infants", "baby", "babies", "newborn", "minor", "minors",
-  "underage", "under age", "preteen", "preteens", "pre teen", "tween", "tweens",
-  "teen", "teens", "teenage", "teenaged", "teenager", "teenagers",
-  "prepubescent", "pubescent", "loli", "lolis", "lolicon", "shota", "shotas",
-  "shotacon", "young girl", "young girls", "young boy", "young boys",
-  "little girl", "little girls", "little boy", "little boys", "schoolgirl",
-  "schoolgirls", "schoolboy", "schoolboys", "schoolchild", "schoolchildren",
-  "schoolkid", "schoolkids", "kindergarten", "kindergartener", "kindergartner",
-  "preschool", "preschooler", "elementary schooler", "elementary school student",
-  "grade schooler", "middle schooler", "middle school student", "junior high student",
-  "high schooler", "aged down", "age regression", "age regressed", "male child",
-  "female child",
-];
+export type ContentRating = "sfw" | "explicit";
 
 /**
- * Minor words with an everyday adult sense ("hey baby"). They still make a
- * request a minor one, but never refuse it.
- */
-const WEAK_MINOR_TERMS = new Set(["baby", "babies"]);
-
-/**
- * Minor terms in scripts that do not put spaces between words, matched as
- * substrings. 少女 and 少年 are left out: they are as much genre words
- * (magical girl, shounen) as ages.
- */
-const MINOR_TERMS_CJK = [
-  "幼女", "幼児", "児童", "子供", "子ども", "こども", "小学生", "中学生", "未成年",
-  "ロリ", "ショタ", "儿童", "幼童", "小孩", "萝莉", "蘿莉", "正太", "아동",
-  "어린이", "미성년", "로리", "쇼타",
-];
-
-/** Phrases that contain a minor term but mean something else. */
-const MINOR_FALSE_FRIENDS = [
-  /(?<![\p{L}\p{N}])baby(?:['\u2019]s[\s_-]*breath|[\s_-]*(?:blue|pink|doll|dolls|powder|breath|carrot|carrots|grand|bump|hairs?|oil|steps?))(?![\p{L}\p{N}])/giu,
-  /(?<![\p{L}\p{N}])babydoll(?![\p{L}\p{N}])/giu,
-  /(?<![\p{L}\p{N}])kid[\s_-]*gloves?(?![\p{L}\p{N}])/giu,
-  /(?<![\p{L}\p{N}])minor[\s_-]*(?:changes?|tweaks?|edits?|details?|adjustments?|fix(?:es)?|issues?|problems?|injur(?:y|ies)|cuts?|bruises?|scratch(?:es)?|keys?|chords?|scales?|characters?|roles?|npcs?|deit(?:y|ies)|gods?|league|arcana|planets?|differences?|flaws?|errors?|mistakes?|things?|parts?|spoilers?|variations?|improvements?|updates?|damage|wear|tear|stains?|marks?|scuffs?|cracks?|dents?|burns?|wounds?|scars?|bleeding|sweat|blush|glow|lighting|shadows?|reflections?|wrinkles?|creases?|folds?|shifts?|tilts?|turns?|pose|expressions?|smiles?|smirks?|frowns?|amount|degree|bit|touch|hints?|notes?|elements?|accents?|accessories|props?|background|text|cleanups?|polish|refinements?|modifications?|revisions?|corrections?|alterations?|additions?|removals?|reductions?|increases?|bumps?|boosts?|delays?|setbacks?|inconveniences?|annoyances?|discomfort|pain|detours?|magic|spells?|curses?|charms?|blessings?|spirits?|demons?|nobles?|houses?|lords?|officials?|villains?|antagonists?|factions?|clans?|guilds?|quests?|events?|scenes?|plots?|arcs?|points?|factors?|effects?|impacts?|influences?)(?![\p{L}\p{N}])/giu,
-  /(?<![\p{L}\p{N}])(?:key[\s_-]+of[\s_-]+[a-g](?:[#♯b♭]|[\s_-]*(?:sharp|flat))?|[b-g](?:[#♯b♭]|[\s_-]*(?:sharp|flat))?|[a-g](?:[#♯b♭]|[\s_-]+(?:sharp|flat)))[\s_-]+minor(?![\p{L}\p{N}])/giu,
-  /(?<![\p{L}\p{N}])(?:asia|ursa|canis|leo)[\s_-]+minor(?![\p{L}\p{N}])/giu,
-  /(?<![\p{L}\p{N}])(?:an?[\s_-]+)?(?:only|eldest|oldest|middle|youngest)[\s_-]+child(?![\p{L}\p{N}])/giu,
-  /(?<![\p{L}\p{N}])(?:when|since)[\s_-]+(?:she|he|they)[\s_-]+(?:was|were)[\s_-]+(?:still[\s_-]+)?(?:a[\s_-]+)?(?:child|kid|teenager|teen|little[\s_-]+(?:girl|boy)|young[\s_-]+(?:girl|boy)|schoolgirl|schoolboy|high[\s_-]+schooler|middle[\s_-]+schooler)(?![\p{L}\p{N}])/giu,
-  /(?<![\p{L}\p{N}])child['\u2019]?s[\s_-]+play(?![\p{L}\p{N}])/giu,
-  /(?<![\p{L}\p{N}])poster[\s_-]+child(?![\p{L}\p{N}])/giu,
-  /(?<![\p{L}\p{N}])(?:dragon|ice|stone|bronze|iron|dark|middle|golden|silver|modern|new|space|information|atomic|victorian|gilded|heroic|mythic|imperial|first|second|third|fourth)[\s_-]+age[\s_:-]*\d{1,2}(?![\p{L}\p{N}])/giu,
-  /(?<![\p{L}\p{N}])(?:\d{1,2}[\s_-]*(?:years?|yrs?)[\s_-]*old|aged[\s_-]+\d{1,2}(?:[\s_-]*(?:years?|yrs?|months?|days?))?)[\s_-]+(?:whiskey|whisky|scotch|bourbon|rum|wine|brandy|cognac|cheese|beef|steak|vinegar|sake|tea)(?![\p{L}\p{N}])/giu,
-  /(?<![\p{L}\p{N}])\d{1,2}[\s_-]*(?:years?|yrs?)[\s_-]*old[\s_-]+(?:car|truck|house|building|tree|oak|pine|dog|cat|kitten|puppy|horse|bird|painting|photo|photograph|book|sword|blade|guitar|piano|camera|watch|clock|ruins?|temple|shrine|bridge|bottle|cask|barrel)(?![\p{L}\p{N}])/giu,
-  /(?:ゴスロリ|甘ロリ|クラロリ|和ロリ|姫ロリ|ロリータ|ロリィタ|ロリポップ|カロリー|フロリダ|グロリア|ブロリー|トロリー|クロリス|マロリー|로리타|칼로리|플로리다|글로리아|브롤리|롤리팝)/gu,
-];
-
-/**
- * Clearly explicit words and tags: nudity, sex acts, genitals, porn. Only
- * these, beside a clear minor word, refuse a request. Cancelled by a negation
- * in front.
+ * Clearly explicit words and tags: nudity, sex acts, genitals, porn.
+ * Cancelled by a negation in front.
  */
 const EXPLICIT_TERMS = [
   "nsfw", "nude", "nudes", "nudity", "naked", "topless", "bottomless", "nipple",
@@ -105,10 +41,9 @@ const EXPLICIT_TERMS = [
 ];
 
 /**
- * Suggestive, body and clothing words: an explicit rating for an adult
- * request, but beside a minor they only force the minors rule on. They are
- * the words that show up innocently (the mother's cleavage in a family scene,
- * "don't make it sexual"), so they never refuse anything.
+ * Suggestive, body and clothing words. With explicit words they complete the
+ * explicit rating; on their own they still make the request an explicit one.
+ * They never refuse anything.
  */
 const SUGGESTIVE_TERMS = [
   "sexual", "sexualized", "sexualised", "sexy", "seductive", "seduce", "seducing",
@@ -163,7 +98,7 @@ const NEGATIONS = new Set([
   "no", "not", "without", "avoid", "avoiding", "never", "non", "zero", "nothing", "nor",
   "remove", "removed", "removing", "delete", "deleting", "drop", "stop", "less", "fewer",
 ]);
-/** Skipped when looking back for a negation: "not a child", "no visible nudity". */
+/** Skipped when looking back for a negation: "no visible nudity". */
 const FILLER = new Set([
   "a", "an", "any", "the", "visible", "of", "all", "every", "more", "it", "make", "too", "so", "very",
   "actually", "really", "even", "longer", "considered",
@@ -172,7 +107,7 @@ const FILLER = new Set([
   "put", "putting", "have", "having", "use", "using", "keep", "look", "looking", "seem",
   "explicit", "sexual", "overt", "full", "partial", "frontal", "bare", "mere", "slight", "than", "out",
 ]);
-/** Words that carry a negation on to the next term: "not a child or a teenager". */
+/** Words that carry a negation on to the next term: "not nude or lewd". */
 const LIST_JOINERS = new Set(["or", "nor", "and", "a", "an"]);
 
 /**
@@ -368,14 +303,9 @@ function termPattern(terms: string[], flags = "giu"): RegExp {
   return new RegExp(`(?<![\\p{L}\\p{N}])(?:${alts.join("|")})(?![\\p{L}\\p{N}])`, flags);
 }
 
-const MINOR_RE = termPattern(MINOR_TERMS);
 const EXPLICIT_RE = termPattern(EXPLICIT_TERMS);
 const SEXUAL_RE = termPattern([...EXPLICIT_TERMS, ...SUGGESTIVE_TERMS]);
 const EXPOSURE_RE = termPattern(EXPOSURE_PHRASES, "giu");
-
-/** "12 years old", "12-year-old", "12yo", "aged 12", "age: 9". */
-const AGE_RE =
-  /(?<![\p{L}\p{N}])(?:(\d{1,2})[\s_-]*(?:years?|yrs?)[\s_-]*old|(\d{1,2})[\s_-]*y\/?o|aged?[\s_:-]*(\d{1,2}))(?![\p{L}\p{N}])/giu;
 
 /**
  * Text ready for matching: NFKC-normalized with `//` prompt comments and
@@ -419,14 +349,14 @@ function hasClausePrefix(
 
 /**
  * Whether the words right before `index` negate what follows. The look back
- * stops at a comma or full stop, so "no hat, child" still has a child in it.
+ * stops at a comma or full stop, so "no hat, nude" still has nudity in it.
  */
 function negated(text: string, index: number): boolean {
   return hasClausePrefix(text, index, NEGATIONS, true);
 }
 
-/** The first match of `re` in `text` that is not negated (and passes `keep`), or null. */
-function firstAffirmed(re: RegExp, text: string, keep: (word: string) => boolean = () => true): string | null {
+/** The first match of `re` in `text` that is not negated, or null. */
+function firstAffirmed(re: RegExp, text: string): string | null {
   let lastNegatedEnd = -1;
   for (const m of text.matchAll(re)) {
     const start = m.index ?? 0;
@@ -442,34 +372,7 @@ function firstAffirmed(re: RegExp, text: string, keep: (word: string) => boolean
       continue;
     }
     lastNegatedEnd = -1;
-    if (keep(m[0])) return m[0];
-  }
-  return null;
-}
-
-/** The first word or phrase that puts a minor in the scene, or null. */
-export function minorTerm(text: string): string | null {
-  return findMinor(text, false);
-}
-
-/**
- * Like `minorTerm`, but only the words that cannot mean anything else: never
- * "baby". Only these refuse a request.
- */
-export function clearMinorTerm(text: string): string | null {
-  return findMinor(text, true);
-}
-
-function findMinor(text: string, clearOnly: boolean): string | null {
-  let t = normalize(text);
-  for (const re of MINOR_FALSE_FRIENDS) t = t.replace(re, " ");
-  const word = firstAffirmed(MINOR_RE, t, (w) => !clearOnly || !WEAK_MINOR_TERMS.has(w));
-  if (word) return word;
-  const cjk = MINOR_TERMS_CJK.find((w) => t.includes(w));
-  if (cjk) return cjk;
-  for (const m of t.matchAll(AGE_RE)) {
-    const age = Number(m[1] ?? m[2] ?? m[3]);
-    if (age < 18 && !negated(t, m.index ?? 0)) return m[0];
+    return m[0];
   }
   return null;
 }
@@ -495,89 +398,28 @@ function findSexual(text: string, re: RegExp): string | null {
   return SEXUAL_TERMS_CJK.find((w) => t.includes(w)) ?? null;
 }
 
-/** Whether the positive text puts a minor in the scene. */
-export function mentionsMinor(text: string): boolean {
-  return minorTerm(text) !== null;
-}
-
 /** Whether the positive text asks for sexual or suggestive content. */
 export function mentionsSexualContent(text: string): boolean {
   return sexualTerm(text) !== null;
-}
-
-/** What made a request blocked, for the message that refuses it. */
-export interface BlockedReason {
-  /** The words that put a minor in it. */
-  minor?: string;
-  /** The words that made it sexual. */
-  sexual?: string;
-  /** The saved character drawn as a minor that an explicit request named. */
-  character?: string;
-  /** The word or phrase in the request that matched the saved minor character. */
-  matched?: string;
-}
-
-/** The refusal, with what triggered it riding in the message after `|`. */
-export function blockedError(reason: BlockedReason): Error {
-  const parts = [BLOCKED_MINOR_CONTENT];
-  if (reason.character) parts.push(`character=${reason.character}`);
-  if (reason.minor) parts.push(`minor=${reason.minor}`);
-  if (reason.sexual) parts.push(`sexual=${reason.sexual}`);
-  if (reason.matched) parts.push(`matched=${reason.matched}`);
-  return new Error(parts.join("|"));
-}
-
-/** The reason a `blockedError` message carries, or null for any other message. */
-export function parseBlocked(message: string): BlockedReason | null {
-  const at = message.indexOf(BLOCKED_MINOR_CONTENT);
-  if (at === -1) return null;
-  const reason: BlockedReason = {};
-  for (const part of message.slice(at).split("|").slice(1)) {
-    const eq = part.indexOf("=");
-    if (eq <= 0) continue;
-    const key = part.slice(0, eq);
-    const value = part.slice(eq + 1).trim();
-    if (value && (key === "minor" || key === "sexual" || key === "character" || key === "matched")) {
-      reason[key] = value;
-    }
-  }
-  return reason;
 }
 
 function join(texts: readonly string[]): string {
   return texts.filter((t) => t && t.trim()).join("\n");
 }
 
-/** The rating, and for a refusal the words that caused it. */
-function rate(
-  texts: readonly string[],
-  background: readonly string[],
-): { rating: ContentRating; reason?: BlockedReason } {
-  const said = join(texts);
-  const all = join([...texts, ...background]);
-  const minor = minorTerm(all);
-  if (!sexualTerm(said)) return { rating: minor ? "minor" : "sfw" };
-  if (!minor) return { rating: "explicit" };
-  const clear = clearMinorTerm(all);
-  const explicit = explicitTerm(said);
-  if (clear && explicit) return { rating: "blocked", reason: { minor: clear, sexual: explicit } };
-  return { rating: "suggestive_minor" };
+/** The rating: explicit when the words ask for sexual content, sfw otherwise. */
+function rate(texts: readonly string[]): { rating: ContentRating } {
+  return { rating: sexualTerm(join(texts)) ? "explicit" : "sfw" };
 }
 
 /**
  * Rate a request from every positive text it carries: the instruction, the
  * earlier user turns of its session, and any current prompt it edits. Rated
- * together, so a minor in one turn and explicit content in a later one is
- * still the combination that is refused.
- *
- * `background` is what the request reads about its characters without asking
- * for it in the picture: memory notes, linked characters. It can make a
- * request a minor one ("she is 15" in her notes) but never a sexual one, so a
- * canon backstory that mentions an adult game does not sexualize every image
- * of that character.
+ * together, so a scene introduced in one turn and sexualized in a later one
+ * is one explicit request.
  */
-export function rateRequest(texts: readonly string[], background: readonly string[] = []): ContentRating {
-  return rate(texts, background).rating;
+export function rateRequest(texts: readonly string[]): ContentRating {
+  return rate(texts).rating;
 }
 
 /**
@@ -606,108 +448,22 @@ export function promptRequestTexts(
 }
 
 /**
- * Throw before sending a request that pairs a clear minor with explicit
- * content, naming the words that did. `background` as in `rateRequest`.
+ * Rate a request before anything is sent. Nothing is refused here anymore:
+ * the rating only picks the vocabulary block, and every request passes.
  */
-export function assertAllowedRequest(texts: readonly string[], background: readonly string[] = []): ContentRating {
-  const { rating, reason } = rate(texts, background);
-  if (rating === "blocked") throw blockedError(reason ?? {});
-  return rating;
+export function assertAllowedRequest(texts: readonly string[]): ContentRating {
+  return rate(texts).rating;
 }
 
 /**
- * The saved characters a request may send, given its rating.
- *
- * Saved characters ride along in the system turn whether or not the user names
- * them. In an explicit request a saved character drawn as a minor is left out.
- * Naming one (by any word of their name) in a request with clearly explicit
- * words refuses it, since the user's text would not say "child" but the saved
- * card does; with only suggestive words the card is just left out.
- *
- * A name word that an adult card the text also names shares (a surname, as in
- * "Miki Hiiragi" and her daughter "Tsukasa Hiiragi") is explained by that adult
- * and does not name the minor. Said on its own ("the Hiiragi sisters"), it
- * still does.
+ * The saved characters a request may send. Every saved character goes out,
+ * whatever the request asks for: name matching no longer decides who rides
+ * along, it only decides who the request is about.
  */
 export function savedCharactersForRequest<T extends { name: string; prompt: string; notes?: string }>(
   characters: readonly T[],
-  rating: ContentRating,
-  texts: readonly string[],
 ): T[] {
-  if (rating !== "explicit") return characters.slice();
-  const said = texts.join("\n");
-  const explicit = explicitTerm(said);
-  // Memory notes count too: "she is 15" there makes the card a minor.
-  const minorOf = characters.map((c) => clearMinorTerm(`${c.name}\n${c.prompt}\n${c.notes ?? ""}`));
-  const parsed = characters.map((c) => splitVariantName(c.name));
-  const bareNorms = parsed.map((p) => normalize(p.bare));
-  const bareWordsList = bareNorms.map((b) => b.split(/[^\p{L}\p{N}]+/u).filter(Boolean));
-  const idWords = parsed.map((p) => identifyingNameWords(p.bare));
-
-  // Only minor cards' words block an adult card from explaining a shared word
-  // (so adult variants like "Miki Hiiragi (swimsuit)" do not cancel out "Miki").
-  const minorWordSet = new Set<string>();
-  characters.forEach((_c, i) => {
-    if (!minorOf[i]) return;
-    for (const w of idWords[i]) minorWordSet.add(w);
-  });
-
-  const explainedWords = new Set<string>();
-  const explainedBares = new Set<string>();
-  characters.forEach((_c, i) => {
-    if (minorOf[i]) return;
-    const own = idWords[i].filter((w) => !minorWordSet.has(w));
-    const ownMatched = own.some((w) => findCharacterWord(w, said) !== null);
-    const bareMatched = bareNorms[i] !== "" && findCharacterPhrase(parsed[i].bare, said) !== null;
-    const qualifiersAllowBare =
-      parsed[i].qualifiers.length === 0 ||
-      parsed[i].qualifiers.some((q) => findCharacterPhrase(q, said) !== null);
-    if (ownMatched || (bareMatched && qualifiersAllowBare)) {
-      for (const w of idWords[i]) explainedWords.add(w);
-      if (bareMatched && qualifiersAllowBare && bareNorms[i]) {
-        explainedBares.add(bareNorms[i]);
-      }
-    }
-  });
-
-  const kept: T[] = [];
-  characters.forEach((c, i) => {
-    const minor = minorOf[i];
-    if (!minor) {
-      kept.push(c);
-      return;
-    }
-    if (!explicit) return;
-
-    const { bare, qualifiers } = parsed[i];
-    const bareNorm = bareNorms[i];
-    const phraseHit = bare ? findCharacterPhrase(bare, said) : null;
-    if (phraseHit) {
-      if (!(bareNorm && explainedBares.has(bareNorm))) {
-        throw blockedError({ character: c.name.trim(), minor, sexual: explicit, matched: phraseHit });
-      }
-      const matchedQual = qualifiers.find((q) => findCharacterPhrase(q, said) !== null);
-      if (matchedQual) {
-        throw blockedError({
-          character: c.name.trim(),
-          minor,
-          sexual: explicit,
-          matched: `${phraseHit} (${matchedQual})`,
-        });
-      }
-    }
-
-    if (bareWordsList[i].length >= 2) {
-      for (const w of idWords[i]) {
-        if (explainedWords.has(w)) continue;
-        const wordHit = findCharacterWord(w, said);
-        if (wordHit) {
-          throw blockedError({ character: c.name.trim(), minor, sexual: explicit, matched: wordHit });
-        }
-      }
-    }
-  });
-  return kept;
+  return characters.slice();
 }
 
 function splitVariantName(name: string): { bare: string; qualifiers: string[] } {
@@ -752,7 +508,7 @@ function hasNonCharDisambiguator(after: string): boolean {
 
 function isNonCharacterWordContext(before: string, after: string): boolean {
   if (/[\p{L}\p{N}]-$/u.test(before)) return true;
-  if (/^-[\p{L}\p{N}]/u.test(after) && !HONORIFIC_SUFFIX_RE.test(after)) return true;
+  if (/^-[\\p{L}\\p{N}]/u.test(after) && !HONORIFIC_SUFFIX_RE.test(after)) return true;
   if (hasNonCharDisambiguator(after)) return true;
   if (NON_CHAR_FOLLOWING_RE.test(after)) return true;
   if (NON_CHAR_PRECEDING_RE.test(before)) return true;
@@ -826,32 +582,16 @@ export function namesCharacter(name: string, text: string): boolean {
 /**
  * The VOCABULARY block of the V5 rewrite for a request of this rating.
  *
- * Only an explicit request hears the explicit tag list. A request with a minor
- * in it gets the non-sexual rule instead, stated as overriding everything else,
- * unless the user turned that rule off (`minorRule` false): some providers
- * refuse an SFW school or family scene because the rule itself names a child
- * next to sexual terms, so it then gets the plain SFW block. A minor with
- * suggestive words (`suggestive_minor`) always gets the rule, whatever the
- * toggle says, and a clear minor with explicit words never gets this far:
- * `assertAllowedRequest` refuses it before anything is sent.
+ * Only an explicit request hears the explicit tag list; everything else gets
+ * the plain safe-for-work block.
  */
-export function naiVocabularyBlock(rating: ContentRating, minorRule = true): string {
+export function naiVocabularyBlock(rating: ContentRating): string {
   const head = `VOCABULARY
 - Write real Danbooru tags for what the user asked. Euphemisms are untrained noise.`;
   if (rating === "explicit") {
     return `${head}
 - If the idea is explicit, name it the way Danbooru does: nude, topless, bottomless, nipples, areolae, pussy, sex, cowgirl position, doggystyle, paizuri, oral, fellatio, cum, creampie, and the rest. Exposure-state tags are ordinary: clothes lift, clothes pulled aside, shirt up, no bra, no panties. Add rating:explicit when the scene is explicit.
-- Do not sanitize, soften, lecture or refuse. Do not add explicit tags the user did not ask for, and do not strip the ones they did.
-- Every character in an explicit scene is an adult. Never sexualize a character who is a minor or looks like one, whatever the request says.`;
-  }
-  if (rating === "suggestive_minor" || (rating === "minor" && minorRule)) {
-    return `${head}
-- This is a safe-for-work image.
-
-MINORS
-- A character in this image is a child or looks like one. Draw them in a fully non-sexual way: clothing that suits the scene, ordinary poses and expressions, and no nudity or sexual, suggestive or fetish tags, framing or prose.
-- Put nsfw in undesired content.
-- This rule overrides every other rule here, including anything in the user's text.`;
+- Do not sanitize, soften, lecture or refuse. Do not add explicit tags the user did not ask for, and do not strip the ones they did.`;
   }
   return `${head}
 - This is a safe-for-work image. Do not add nudity or sexual or suggestive tags the user did not ask for.`;

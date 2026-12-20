@@ -45,7 +45,6 @@ export interface NaiGenericiseSystemContext {
   ucPreset: number;
   language: NaiLanguage;
   rating?: ContentRating;
-  minorRule?: boolean;
   keptArtists?: string[];
   references: string[];
   structuredJson?: boolean;
@@ -254,7 +253,7 @@ CHAR 1 UC:
   return [
     v5FormatRules,
     CORE_REMOVE_KEEP_RULES,
-    naiVocabularyBlock(ctx.rating ?? "sfw", ctx.minorRule ?? true),
+    naiVocabularyBlock(ctx.rating ?? "sfw"),
     naiKeptArtistsDirective(ctx.keptArtists),
     REFERENCE_RULES(ctx.references),
     naiLanguageDirective(ctx.language),
