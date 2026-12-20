@@ -143,11 +143,92 @@ const FILLER = new Set([
 /** Words that carry a negation on to the next term: "not a child or a teenager". */
 const LIST_JOINERS = new Set(["or", "nor", "and", "a", "an"]);
 
-/** Name words too common to tie a request to one saved character. */
-const NAME_STOPWORDS = new Set([
-  "the", "and", "von", "van", "der", "den", "del", "des", "mrs", "miss", "little",
-  "young", "big", "old", "girl", "boy", "lady", "kid", "child",
+/**
+ * Common words that must not identify a multi-word saved character on their
+ * own (colors, celestial/nature words, roles, garments, skin-line themes,
+ * titles, honorifics). Kept out of single-word matching so tags like
+ * `star_hair_ornament` or `guardian angel` do not trip "Star Guardian Poppy".
+ */
+const GENERIC_SINGLE_NAME_WORDS = new Set([
+  "the", "and", "von", "van", "der", "den", "del", "des", "mrs", "miss",
+  "little", "young", "big", "old", "girl", "boy", "lady", "kid", "child",
+  "star", "stars", "starry", "guardian", "dark", "light", "red", "blue",
+  "green", "yellow", "pink", "purple", "orange", "black", "white", "grey",
+  "gray", "brown", "blonde", "blond", "silver", "gold", "golden", "crimson",
+  "scarlet", "azure", "cyan", "aqua", "teal", "indigo", "magenta", "pastel",
+  "neon", "bright", "pale", "deep", "soft", "warm", "cold", "cool", "pure",
+  "rainbow", "moon", "lunar", "sun", "solar", "sky", "cloud", "clouds",
+  "wind", "storm", "rain", "snow", "ice", "frost", "fire", "flame", "ember",
+  "water", "ocean", "sea", "wave", "beach", "river", "lake", "forest",
+  "wood", "woods", "tree", "leaf", "flower", "floral", "blossom", "petal",
+  "bloom", "sakura", "cherry", "shadow", "night", "midnight", "twilight",
+  "dusk", "sunset", "sunrise", "morning", "evening", "day", "spring",
+  "summer", "autumn", "fall", "winter", "holiday", "christmas", "halloween",
+  "valentine", "easter", "festival", "party", "wedding", "bride", "knight",
+  "paladin", "warrior", "fighter", "hunter", "archer", "ranger", "lancer",
+  "saber", "caster", "rider", "berserker", "mage", "magician", "wizard",
+  "witch", "sorcerer", "sorceress", "cleric", "priest", "priestess", "monk",
+  "rogue", "assassin", "thief", "ninja", "samurai", "shrine", "maiden",
+  "miko", "saint", "hero", "heroine", "champion", "captain", "commander",
+  "general", "admiral", "officer", "agent", "doctor", "nurse", "teacher",
+  "student", "idol", "singer", "dancer", "artist", "chef", "waitress",
+  "maid", "butler", "servant", "queen", "king", "princess", "prince",
+  "empress", "emperor", "duchess", "duke", "royal", "imperial", "noble",
+  "sir", "lord", "master", "mistress", "angel", "archangel", "demon",
+  "devil", "succubus", "vampire", "ghost", "spirit", "fairy", "elf",
+  "dwarf", "dragon", "slime", "monster", "beast", "cat", "kitty", "neko",
+  "dog", "puppy", "wolf", "fox", "kitsune", "bunny", "rabbit", "bear",
+  "deer", "bird", "crow", "owl", "swan", "dove", "butterfly", "shark",
+  "mermaid", "siren", "phoenix", "unicorn", "robot", "android", "cyborg",
+  "mecha", "cyber", "mech", "magical", "magic", "mystic", "arcane",
+  "astral", "cosmic", "celestial", "divine", "holy", "sacred", "cursed",
+  "fallen", "corrupted", "awakened", "ascended", "eternal", "ancient",
+  "legendary", "phantom", "mirage", "dream", "dreamy", "nightmare", "blood",
+  "iron", "steel", "battle", "combat", "tactical", "armored", "winged",
+  "horned", "masked", "hooded", "chibi", "cute", "sweet", "pretty",
+  "lovely", "wild", "free", "high", "low", "evil", "good", "mad", "happy",
+  "sad", "angry", "shy", "sleepy", "lucky", "secret", "hidden", "lost",
+  "stray", "lone", "solo", "duo", "team", "squad", "club", "academy",
+  "academia", "school", "college", "archive", "project", "order", "guild",
+  "clan", "house", "kingdom", "empire", "world", "city", "castle", "tower",
+  "palace", "temple", "garden", "park", "cafe", "bar", "shop", "room",
+  "street", "island", "mountain", "space", "galaxy", "heart", "soul",
+  "wing", "wings", "tail", "horn", "horns", "ear", "ears", "eye", "eyes",
+  "hair", "face", "hand", "body", "crown", "tiara", "halo", "mask", "cape",
+  "cloak", "hood", "riding", "hat", "cap", "ribbon", "scarf", "dress",
+  "gown", "robe", "kimono", "yukata", "uniform", "suit", "armor", "armour",
+  "outfit", "costume", "cosplay", "casual", "formal", "swimsuit", "bikini",
+  "leotard", "bodysuit", "apron", "skirt", "coat", "jacket", "hoodie",
+  "sweater", "shirt", "ship", "pool", "pop", "rock", "punk", "goth",
+  "gothic", "lolita", "retro", "vintage", "cyberpunk", "steampunk",
+  "office", "helper", "character", "prestige", "alter", "prime", "zero",
+  "alpha", "omega", "new", "classic", "modern", "original", "small",
+  "tiny", "mini", "giant", "mega", "super", "ultra", "hyper", "base",
+  "main", "core", "alt", "ver", "version", "style", "form", "mode",
+  "skin", "edition", "series", "chan", "kun", "san", "sama", "tan",
+  "senpai", "sensei", "for", "with", "from", "into", "over", "under",
+  "girls", "boys", "woman", "man", "baby", "sister", "brother", "twin",
+  "twins", "mother", "father", "mom", "dad",
 ]);
+
+/** Danbooru parenthetical disambiguators that indicate a non-character tag. */
+const NON_CHAR_DISAMBIGUATORS = new Set([
+  "symbol", "flower", "plant", "object", "food", "animal", "item", "color",
+  "pattern", "emoji", "shape", "constellation", "fruit", "bird", "insect",
+  "fish", "tree", "mineral", "gem", "weapon", "vehicle", "building",
+  "clothing", "accessory", "furniture", "instrument", "drink", "dish",
+  "sport", "brand", "company", "logo", "icon", "motif", "print", "ornament",
+  "jewelry", "jewellery", "anatomy", "weather", "style", "meme", "artist",
+  "series", "game", "franchise", "song",
+]);
+
+const HONORIFIC_SUFFIX_RE = /^-(?:chan|kun|san|sama|tan|senpai|sensei)(?![\p{L}\p{N}])/iu;
+
+const NON_CHAR_FOLLOWING_RE =
+  /^[\s_-]+(?:flower|flowers|petal|petals|blossom|blossoms|field|fields|bouquet|seeds?|pods?|print|prints|pattern|patterns|patterned|motif|motifs|symbol|symbols|ornament|ornaments|hair[\s_-]+ornaments?|hairpin|hairclip|earrings?|pendant|necklace|choker|brooch|tattoos?|shaped|pupils?|in[\s_-]+eye|stickers?|patches?|emblem|crest|icon|logo|buttons?)(?![\p{L}\p{N}])/iu;
+
+const NON_CHAR_PRECEDING_RE =
+  /(?<![\p{L}\p{N}])(?:shooting|falling|wishing|morning|evening|north|polar|pop|rock|movie|film|five[\s_-]*pointed|six[\s_-]*pointed|four[\s_-]*pointed|bouquet[\s_-]+of|field[\s_-]+of|bunch[\s_-]+of|garland[\s_-]+of|crown[\s_-]+of)[\s_-]+$/iu;
 
 function escape(text: string): string {
   return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -286,6 +367,8 @@ export interface BlockedReason {
   sexual?: string;
   /** The saved character drawn as a minor that an explicit request named. */
   character?: string;
+  /** The word or phrase in the request that matched the saved minor character. */
+  matched?: string;
 }
 
 /** The refusal, with what triggered it riding in the message after `|`. */
@@ -294,6 +377,7 @@ export function blockedError(reason: BlockedReason): Error {
   if (reason.character) parts.push(`character=${reason.character}`);
   if (reason.minor) parts.push(`minor=${reason.minor}`);
   if (reason.sexual) parts.push(`sexual=${reason.sexual}`);
+  if (reason.matched) parts.push(`matched=${reason.matched}`);
   return new Error(parts.join("|"));
 }
 
@@ -304,9 +388,12 @@ export function parseBlocked(message: string): BlockedReason | null {
   const reason: BlockedReason = {};
   for (const part of message.slice(at).split("|").slice(1)) {
     const eq = part.indexOf("=");
+    if (eq <= 0) continue;
     const key = part.slice(0, eq);
     const value = part.slice(eq + 1).trim();
-    if (value && (key === "minor" || key === "sexual" || key === "character")) reason[key] = value;
+    if (value && (key === "minor" || key === "sexual" || key === "character" || key === "matched")) {
+      reason[key] = value;
+    }
   }
   return reason;
 }
@@ -403,16 +490,40 @@ export function savedCharactersForRequest<T extends { name: string; prompt: stri
 ): T[] {
   if (rating !== "explicit") return characters.slice();
   const said = texts.join("\n");
-  const explicit = explicitTerm(said) !== null;
+  const explicit = explicitTerm(said);
   // Memory notes count too: "she is 15" there makes the card a minor.
   const minorOf = characters.map((c) => clearMinorTerm(`${c.name}\n${c.prompt}\n${c.notes ?? ""}`));
-  const words = characters.map((c) => nameWords(c.name));
-  const explained = new Set<string>();
-  characters.forEach((c, i) => {
-    if (minorOf[i]) return;
-    const own = words[i].filter((w) => !words.some((other, j) => j !== i && other.includes(w)));
-    if (own.some((w) => saysWord(w, said))) for (const w of words[i]) explained.add(w);
+  const parsed = characters.map((c) => splitVariantName(c.name));
+  const bareNorms = parsed.map((p) => normalize(p.bare));
+  const bareWordsList = bareNorms.map((b) => b.split(/[^\p{L}\p{N}]+/u).filter(Boolean));
+  const idWords = parsed.map((p) => identifyingNameWords(p.bare));
+
+  // Only minor cards' words block an adult card from explaining a shared word
+  // (so adult variants like "Miki Hiiragi (swimsuit)" do not cancel out "Miki").
+  const minorWordSet = new Set<string>();
+  characters.forEach((_c, i) => {
+    if (!minorOf[i]) return;
+    for (const w of idWords[i]) minorWordSet.add(w);
   });
+
+  const explainedWords = new Set<string>();
+  const explainedBares = new Set<string>();
+  characters.forEach((_c, i) => {
+    if (minorOf[i]) return;
+    const own = idWords[i].filter((w) => !minorWordSet.has(w));
+    const ownMatched = own.some((w) => findCharacterWord(w, said) !== null);
+    const bareMatched = bareNorms[i] !== "" && findCharacterPhrase(parsed[i].bare, said) !== null;
+    const qualifiersAllowBare =
+      parsed[i].qualifiers.length === 0 ||
+      parsed[i].qualifiers.some((q) => findCharacterPhrase(q, said) !== null);
+    if (ownMatched || (bareMatched && qualifiersAllowBare)) {
+      for (const w of idWords[i]) explainedWords.add(w);
+      if (bareMatched && qualifiersAllowBare && bareNorms[i]) {
+        explainedBares.add(bareNorms[i]);
+      }
+    }
+  });
+
   const kept: T[] = [];
   characters.forEach((c, i) => {
     const minor = minorOf[i];
@@ -420,32 +531,146 @@ export function savedCharactersForRequest<T extends { name: string; prompt: stri
       kept.push(c);
       return;
     }
-    if (explicit && words[i].some((w) => !explained.has(w) && saysWord(w, said))) {
-      throw blockedError({ character: c.name.trim(), minor });
+    if (!explicit) return;
+
+    const { bare, qualifiers } = parsed[i];
+    const bareNorm = bareNorms[i];
+    const phraseHit = bare ? findCharacterPhrase(bare, said) : null;
+    if (phraseHit) {
+      if (!(bareNorm && explainedBares.has(bareNorm))) {
+        throw blockedError({ character: c.name.trim(), minor, sexual: explicit, matched: phraseHit });
+      }
+      const matchedQual = qualifiers.find((q) => findCharacterPhrase(q, said) !== null);
+      if (matchedQual) {
+        throw blockedError({
+          character: c.name.trim(),
+          minor,
+          sexual: explicit,
+          matched: `${phraseHit} (${matchedQual})`,
+        });
+      }
+    }
+
+    if (bareWordsList[i].length >= 2) {
+      for (const w of idWords[i]) {
+        if (explainedWords.has(w)) continue;
+        const wordHit = findCharacterWord(w, said);
+        if (wordHit) {
+          throw blockedError({ character: c.name.trim(), minor, sexual: explicit, matched: wordHit });
+        }
+      }
     }
   });
   return kept;
 }
 
-/** The words of a saved character's name that can identify them. */
-function nameWords(name: string): string[] {
-  return normalize(name.replace(/\([^)]*\)/g, " "))
-    .split(/[^\p{L}\p{N}]+/u)
-    .filter((w) => w.length >= 3 && !NAME_STOPWORDS.has(w));
+function splitVariantName(name: string): { bare: string; qualifiers: string[] } {
+  const qualifiers: string[] = [];
+  const bare = name
+    .normalize("NFKC")
+    .replace(/\(([^)]*)\)/g, (_whole, inner: string) => {
+      const q = normalize(inner).replace(/\s+/g, " ").trim();
+      if (q) qualifiers.push(q);
+      return " ";
+    })
+    .replace(/\s+/g, " ")
+    .trim();
+  return { bare, qualifiers };
 }
 
-function saysWord(word: string, text: string): boolean {
-  return termPattern([word], "iu").test(normalize(text));
+/** Identifying words (>= 3 chars, non-generic) from a character's bare name. */
+function identifyingNameWords(bare: string): string[] {
+  const seen = new Set<string>();
+  const words: string[] = [];
+  for (const w of normalize(bare).split(/[^\p{L}\p{N}]+/u)) {
+    if (w.length >= 3 && !GENERIC_SINGLE_NAME_WORDS.has(w) && !seen.has(w)) {
+      seen.add(w);
+      words.push(w);
+    }
+  }
+  return words;
+}
+
+function normalizeForCharacter(text: string): string {
+  return normalize(text).replace(/(?<![\p{L}\p{N}])artist:[\p{L}\p{N}_().-]+/gu, " ");
+}
+
+function hasNonCharDisambiguator(after: string): boolean {
+  const disambig = /^(?:_|\s*)\(\s*([\p{L}\p{N}]+)/u.exec(after)?.[1];
+  return Boolean(disambig && NON_CHAR_DISAMBIGUATORS.has(disambig));
+}
+
+function isNonCharacterWordContext(before: string, after: string): boolean {
+  if (/[\p{L}\p{N}]-$/u.test(before)) return true;
+  if (/^-[\p{L}\p{N}]/u.test(after) && !HONORIFIC_SUFFIX_RE.test(after)) return true;
+  if (hasNonCharDisambiguator(after)) return true;
+  if (NON_CHAR_FOLLOWING_RE.test(after)) return true;
+  if (NON_CHAR_PRECEDING_RE.test(before)) return true;
+  return false;
+}
+
+function findCharacterWord(word: string, text: string): string | null {
+  const t = normalizeForCharacter(text);
+  const re = new RegExp(`(?<![\\p{L}\\p{N}])${escape(word)}(?![\\p{L}\\p{N}])`, "giu");
+  for (const m of t.matchAll(re)) {
+    const start = m.index ?? 0;
+    const before = t.slice(0, start);
+    const after = t.slice(start + m[0].length);
+    if (isNonCharacterWordContext(before, after)) continue;
+    if (negated(t, start)) continue;
+    return m[0];
+  }
+  return null;
+}
+
+function findCharacterPhrase(bare: string, text: string): string | null {
+  const rawWords = normalize(bare)
+    .split(/[^\p{L}\p{N}]+/u)
+    .filter(Boolean);
+  if (rawWords.length === 0) return null;
+  if (rawWords.length === 1) {
+    return rawWords[0].length >= 3 ? findCharacterWord(rawWords[0], text) : null;
+  }
+  const candidates: string[][] = [rawWords];
+  if (
+    rawWords.length === 2 &&
+    rawWords[0].length >= 3 &&
+    rawWords[1].length >= 3 &&
+    !GENERIC_SINGLE_NAME_WORDS.has(rawWords[0]) &&
+    !GENERIC_SINGLE_NAME_WORDS.has(rawWords[1])
+  ) {
+    candidates.push([rawWords[1], rawWords[0]]);
+  }
+  const t = normalizeForCharacter(text);
+  for (const parts of candidates) {
+    const re = new RegExp(
+      `(?<![\\p{L}\\p{N}])${parts.map(escape).join("[\\s_-]+")}(?![\\p{L}\\p{N}])`,
+      "giu",
+    );
+    for (const m of t.matchAll(re)) {
+      const start = m.index ?? 0;
+      const after = t.slice(start + m[0].length);
+      if (hasNonCharDisambiguator(after)) continue;
+      if (negated(t, start)) continue;
+      return m[0];
+    }
+  }
+  return null;
 }
 
 /**
- * Whether `text` refers to a saved character by name: any word of it with
- * three or more letters that is not a common word, so "Julie" finds "Julie
- * Evergreen". A variant's label in brackets ("Julie (swimsuit)") is not part
- * of the name.
+ * Whether `text` refers to a saved character by name: either the full bare
+ * name phrase matches, or (for multi-word names) an identifying non-generic
+ * word of 3+ letters matches outside non-character/negated contexts.
+ * A variant's label in brackets ("Julie (swimsuit)") is not part of the name.
  */
 export function namesCharacter(name: string, text: string): boolean {
-  return nameWords(name).some((w) => saysWord(w, text));
+  const { bare } = splitVariantName(name);
+  if (!bare) return false;
+  if (findCharacterPhrase(bare, text) !== null) return true;
+  const words = normalize(bare).split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+  if (words.length < 2) return false;
+  return identifyingNameWords(bare).some((w) => findCharacterWord(w, text) !== null);
 }
 
 /**

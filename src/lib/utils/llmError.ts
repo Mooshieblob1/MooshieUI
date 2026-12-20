@@ -36,6 +36,13 @@ export function mapLlmError(msg: string): string {
   const blocked = parseBlocked(msg);
   if (blocked) {
     // Name what tripped it, so a false positive is plain to see.
+    if (blocked.character && blocked.minor && blocked.matched && blocked.sexual)
+      return locale.t("prompt_assistant.blocked_minor_character_matched", {
+        matched: blocked.matched,
+        name: blocked.character,
+        minor: blocked.minor,
+        sexual: blocked.sexual,
+      });
     if (blocked.character && blocked.minor)
       return locale.t("prompt_assistant.blocked_minor_character", { name: blocked.character, minor: blocked.minor });
     if (blocked.minor && blocked.sexual)

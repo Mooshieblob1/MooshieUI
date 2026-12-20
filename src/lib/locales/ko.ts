@@ -4698,6 +4698,7 @@ const ko: Record<string, string> = {
   "prompt_assistant.blocked_minor_content": "전송하지 않았습니다. 미성년자가 관련된 노골적인 성적 내용을 요청하며, MooshieUI는 이를 절대 작성하지 않습니다.",
   "prompt_assistant.blocked_minor_terms": "전송하지 않았습니다: \"{minor}\"와(과) \"{sexual}\"의 조합은 미성년자가 관련된 성적인 내용으로 읽히며, MooshieUI는 이를 절대 작성하지 않습니다.",
   "prompt_assistant.blocked_minor_character": "전송하지 않았습니다: {name}은(는) 미성년자로 저장되어 있고(\"{minor}\") 이 요청은 노골적이며, MooshieUI는 이를 절대 작성하지 않습니다.",
+  "prompt_assistant.blocked_minor_character_matched": "전송하지 않았습니다: \"{matched}\"이(가) 미성년자로 저장된 {name}(\"{minor}\") 및 \"{sexual}\"과(와) 일치하며, MooshieUI는 이를 절대 작성하지 않습니다.",
   "prompt_assistant.provider_refused": "AI 제공업체의 자체 콘텐츠 필터가 이 요청을 거부했습니다. MooshieUI가 차단한 것이 아닙니다.",
   "prompt_assistant.recipe_title": "콘셉트 레시피",
   "prompt_assistant.recipe_button": "레시피",

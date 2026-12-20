@@ -4727,6 +4727,7 @@ const es: Record<string, string> = {
   "prompt_assistant.blocked_minor_content": "No enviado. Esto pide contenido sexual explícito con un menor, algo que MooshieUI nunca escribe.",
   "prompt_assistant.blocked_minor_terms": "No enviado: «{minor}» junto con «{sexual}» se lee como contenido sexual con un menor, algo que MooshieUI nunca escribe.",
   "prompt_assistant.blocked_minor_character": "No enviado: {name} está guardado como menor («{minor}») y esta petición es explícita, algo que MooshieUI nunca escribe.",
+  "prompt_assistant.blocked_minor_character_matched": "No enviado: «{matched}» coincidió con el menor guardado {name} («{minor}») junto con «{sexual}», algo que MooshieUI nunca escribe.",
   "prompt_assistant.provider_refused": "El filtro de contenido del propio proveedor de IA rechazó esta solicitud. MooshieUI no la bloqueó.",
   "prompt_assistant.recipe_title": "Recetas de concepto",
   "prompt_assistant.recipe_button": "Recetas",

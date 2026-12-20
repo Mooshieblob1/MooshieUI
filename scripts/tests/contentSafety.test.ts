@@ -7,6 +7,7 @@ import {
   mentionsSexualContent,
   naiRequestTexts,
   naiVocabularyBlock,
+  namesCharacter,
   parseBlocked,
   promptRequestTexts,
   rateRequest,
@@ -232,7 +233,12 @@ test("a surname shared with a named adult does not name the minor", () => {
     savedCharactersForRequest(family, rateRequest(alone), alone);
     assert.fail("not blocked");
   } catch (e) {
-    assert.deepEqual(parseBlocked((e as Error).message), { character: "Tsukasa Hiiragi", minor: "child" });
+    assert.deepEqual(parseBlocked((e as Error).message), {
+      character: "Tsukasa Hiiragi",
+      minor: "child",
+      sexual: "nude",
+      matched: "hiiragi",
+    });
   }
   // The minor's own name word always names her.
   const own = ["Miki and Tsukasa, nude"];
@@ -269,4 +275,156 @@ test("a general or video rewrite is rated on its prompt, the edited prompt and i
   // Split across this turn and an earlier one, which is resent as history.
   assert.throws(() => assertAllowedRequest(promptRequestTexts("now nude", null, ["a schoolgirl in a classroom"])), isBlocked);
   assert.equal(assertAllowedRequest(promptRequestTexts("add rain", "1girl, umbrella", ["a street"])), "sfw");
+});
+
+test("multi-word skin/theme minor card does not block generic words or non-character tags", () => {
+  const cards = [
+    { name: "Julie Evergreen", prompt: "girl, adult, long green hair" },
+    { name: "star guardian poppy", prompt: "girl, loli, twin_tails, hammer" },
+  ];
+
+  for (const prompt of [
+    "1girl, star hair ornament, star_print, star_(symbol), star-shaped pupils, shooting_star, nude",
+    "1girl, guardian angel, Star Guardian Lux, wearing a star guardian outfit, nude",
+    "1girl, poppy_(flower), poppy (flower), poppy_field, poppy flower, artist:poppy, nude",
+  ]) {
+    const texts = [prompt];
+    assert.deepEqual(savedCharactersForRequest(cards, rateRequest(texts), texts), [cards[0]], prompt);
+  }
+
+  try {
+    const texts = ["Poppy, nude, bedroom"];
+    savedCharactersForRequest(cards, rateRequest(texts), texts);
+    assert.fail("not blocked");
+  } catch (e) {
+    assert.deepEqual(parseBlocked((e as Error).message), {
+      character: "star guardian poppy",
+      minor: "loli",
+      sexual: "nude",
+      matched: "poppy",
+    });
+  }
+
+  for (const prompt of [
+    "Star Guardian Poppy, nude",
+    "star_guardian_poppy, nude",
+    "poppy_(league_of_legends), nude",
+    "Poppy-chan, nude",
+  ]) {
+    const texts = [prompt];
+    assert.throws(() => savedCharactersForRequest(cards, rateRequest(texts), texts), isBlocked, prompt);
+  }
+});
+
+test("all-generic multi-word and generic single-word minor cards match safely", () => {
+  const genericMulti = [
+    { name: "Julie Evergreen", prompt: "girl, adult, long green hair" },
+    { name: "Dark Magician Girl", prompt: "girl, child, pink hair, wizard hat" },
+  ];
+  assert.deepEqual(
+    savedCharactersForRequest(genericMulti, "explicit", ["1girl, dark background, magician, nude"]),
+    [genericMulti[0]],
+  );
+  for (const prompt of ["Dark Magician Girl, nude", "dark_magician_girl, nude"]) {
+    assert.throws(() => savedCharactersForRequest(genericMulti, "explicit", [prompt]), isBlocked, prompt);
+  }
+
+  const genericSingle = [
+    { name: "Julie Evergreen", prompt: "girl, adult, long green hair" },
+    { name: "Star", prompt: "girl, child, blonde hair" },
+  ];
+  assert.deepEqual(
+    savedCharactersForRequest(genericSingle, "explicit", [
+      "1girl, star_hair_ornament, star print, star_(symbol), shooting star, five-star, nude",
+    ]),
+    [genericSingle[0]],
+  );
+  assert.throws(
+    () => savedCharactersForRequest(genericSingle, "explicit", ["Star, nude, bedroom"]),
+    isBlocked,
+  );
+
+  const singleWord = [
+    { name: "Julie Evergreen", prompt: "girl, adult, long green hair" },
+    { name: "Konata", prompt: "girl, child, blue hair" },
+  ];
+  assert.throws(
+    () => savedCharactersForRequest(singleWord, "explicit", ["izumi_konata, nude"]),
+    isBlocked,
+  );
+});
+
+test("adult variants and shared base names explain non-minor mentions cleanly", () => {
+  const familyWithVariant = [
+    { name: "Miki Hiiragi", prompt: "woman, mature female, purple hair" },
+    { name: "Miki Hiiragi (swimsuit)", prompt: "woman, mature female, bikini, purple hair" },
+    { name: "Tsukasa Hiiragi", prompt: "girl, child, purple hair" },
+  ];
+  assert.deepEqual(
+    savedCharactersForRequest(familyWithVariant, "explicit", ["Miki Hiiragi, nude, bedroom"]),
+    [familyWithVariant[0], familyWithVariant[1]],
+  );
+
+  const adultBaseMinorSkin = [
+    { name: "Poppy", prompt: "woman, adult, pigtails, hammer" },
+    { name: "star guardian poppy", prompt: "girl, loli, twin_tails, star_hair_ornament" },
+  ];
+  assert.deepEqual(
+    savedCharactersForRequest(adultBaseMinorSkin, "explicit", ["Poppy, nude"]),
+    [adultBaseMinorSkin[0]],
+  );
+  assert.throws(
+    () => savedCharactersForRequest(adultBaseMinorSkin, "explicit", ["Star Guardian Poppy, nude"]),
+    isBlocked,
+  );
+
+  const adultBaseMinorVariant = [
+    { name: "Julie", prompt: "woman, adult, green hair" },
+    { name: "Julie (School)", prompt: "girl, schoolgirl, green hair" },
+  ];
+  assert.deepEqual(
+    savedCharactersForRequest(adultBaseMinorVariant, "explicit", ["Julie, nude"]),
+    [adultBaseMinorVariant[0]],
+  );
+  assert.throws(
+    () => savedCharactersForRequest(adultBaseMinorVariant, "explicit", ["Julie (School), nude"]),
+    isBlocked,
+  );
+
+  const adultVariantMinorBase = [
+    { name: "Julie (Adult)", prompt: "woman, mature female, green hair" },
+    { name: "Julie", prompt: "girl, child, green hair" },
+  ];
+  assert.throws(
+    () => savedCharactersForRequest(adultVariantMinorBase, "explicit", ["Julie, nude"]),
+    isBlocked,
+  );
+  assert.deepEqual(
+    savedCharactersForRequest(adultVariantMinorBase, "explicit", ["Julie (Adult), nude"]),
+    [adultVariantMinorBase[0]],
+  );
+});
+
+test("negated minor character mentions are allowed while swap/change phrases still block", () => {
+  assert.deepEqual(
+    savedCharactersForRequest(SAVED, "explicit", ["without Mina, Julie nude"]),
+    [SAVED[0]],
+  );
+  assert.deepEqual(
+    savedCharactersForRequest(SAVED, "explicit", ["not Mina, Julie nude"]),
+    [SAVED[0]],
+  );
+  assert.throws(
+    () => savedCharactersForRequest(SAVED, "explicit", ["change Mina to nude"]),
+    isBlocked,
+  );
+});
+
+test("namesCharacter skips generic words and non-character contexts", () => {
+  assert.equal(namesCharacter("star guardian poppy", "star"), false);
+  assert.equal(namesCharacter("star guardian poppy", "guardian"), false);
+  assert.equal(namesCharacter("star guardian poppy", "1girl, star hair ornament, guardian angel"), false);
+  assert.equal(namesCharacter("star guardian poppy", "1girl, poppy_(flower), poppy_field"), false);
+  assert.equal(namesCharacter("star guardian poppy", "Poppy sitting in a cafe"), true);
+  assert.equal(namesCharacter("star guardian poppy", "Star Guardian Poppy"), true);
 });

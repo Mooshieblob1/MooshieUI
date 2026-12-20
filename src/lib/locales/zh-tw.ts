@@ -4698,6 +4698,7 @@ const zhTw: Record<string, string> = {
   "prompt_assistant.blocked_minor_content": "未傳送。此請求涉及未成年人的露骨色情內容，MooshieUI 絕不會撰寫此類內容。",
   "prompt_assistant.blocked_minor_terms": "未傳送：「{minor}」與「{sexual}」組合起來被視為涉及未成年人的色情內容，MooshieUI 絕不會撰寫此類內容。",
   "prompt_assistant.blocked_minor_character": "未傳送：{name} 被儲存為未成年人（「{minor}」），而此請求是露骨內容，MooshieUI 絕不會撰寫此類內容。",
+  "prompt_assistant.blocked_minor_character_matched": "未傳送：「{matched}」符合被儲存為未成年人的 {name}（「{minor}」）與「{sexual}」，MooshieUI 絕不會撰寫此類內容。",
   "prompt_assistant.provider_refused": "AI 服務商自身的內容過濾器拒絕了此請求，並非 MooshieUI 攔截。",
   "prompt_assistant.recipe_title": "概念配方",
   "prompt_assistant.recipe_button": "配方",

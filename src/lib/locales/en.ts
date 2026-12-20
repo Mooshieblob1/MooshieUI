@@ -4838,6 +4838,7 @@ const en: Record<string, string> = {
   "prompt_assistant.blocked_minor_content": "Not sent. This asks for explicit sexual content involving a minor, which MooshieUI never writes.",
   "prompt_assistant.blocked_minor_terms": "Not sent: \"{minor}\" with \"{sexual}\" reads as sexual content involving a minor, which MooshieUI never writes.",
   "prompt_assistant.blocked_minor_character": "Not sent: {name} is saved as a minor (\"{minor}\") and this request is explicit, which MooshieUI never writes.",
+  "prompt_assistant.blocked_minor_character_matched": "Not sent: \"{matched}\" matched saved minor {name} (\"{minor}\") with \"{sexual}\", which MooshieUI never writes.",
   "prompt_assistant.provider_refused": "The AI provider's own content filter declined this request. MooshieUI did not block it.",
   "prompt_assistant.recipe_title": "Concept recipes",
   "prompt_assistant.recipe_button": "Recipes",

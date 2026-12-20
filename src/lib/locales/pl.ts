@@ -4747,6 +4747,7 @@ const pl: Record<string, string> = {
   "prompt_assistant.blocked_minor_content": "Nie wysłano. To prośba o jednoznacznie seksualne treści z udziałem nieletniego, których MooshieUI nigdy nie pisze.",
   "prompt_assistant.blocked_minor_terms": "Nie wysłano: „{minor}” razem z „{sexual}” wygląda na treści seksualne z udziałem nieletniego, których MooshieUI nigdy nie pisze.",
   "prompt_assistant.blocked_minor_character": "Nie wysłano: {name} jest zapisany jako nieletni („{minor}”), a ta prośba jest dosadna, czego MooshieUI nigdy nie pisze.",
+  "prompt_assistant.blocked_minor_character_matched": "Nie wysłano: „{matched}” dopasowano do zapisanego jako nieletni {name} („{minor}”) razem z „{sexual}”, czego MooshieUI nigdy nie pisze.",
   "prompt_assistant.provider_refused": "Własny filtr treści dostawcy AI odrzucił to żądanie. Nie zablokował go MooshieUI.",
   "prompt_assistant.recipe_title": "Przepisy koncepcji",
   "prompt_assistant.recipe_button": "Przepisy",

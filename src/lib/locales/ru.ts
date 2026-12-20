@@ -4698,6 +4698,7 @@ const ru: Record<string, string> = {
   "prompt_assistant.blocked_minor_content": "Не отправлено. Запрос касается откровенно сексуального контента с участием несовершеннолетнего, а MooshieUI такое никогда не пишет.",
   "prompt_assistant.blocked_minor_terms": "Не отправлено: «{minor}» вместе с «{sexual}» читается как сексуальный контент с участием несовершеннолетнего, а MooshieUI такое никогда не пишет.",
   "prompt_assistant.blocked_minor_character": "Не отправлено: {name} сохранён как несовершеннолетний («{minor}»), а запрос откровенный, а MooshieUI такое никогда не пишет.",
+  "prompt_assistant.blocked_minor_character_matched": "Не отправлено: «{matched}» совпало с сохранённым как несовершеннолетний {name} («{minor}») вместе с «{sexual}», а MooshieUI такое никогда не пишет.",
   "prompt_assistant.provider_refused": "Собственный фильтр контента ИИ-провайдера отклонил этот запрос. MooshieUI его не блокировал.",
   "prompt_assistant.recipe_title": "Рецепты концептов",
   "prompt_assistant.recipe_button": "Рецепты",
