@@ -72,19 +72,6 @@
             onchange={() => animeScene.saveSettings()}
           />
         </div>
-        <label class="flex items-start gap-2 select-none {animeScene.designLocked ? 'cursor-not-allowed' : 'cursor-pointer'}">
-          <input
-            type="checkbox"
-            class="w-4 h-4 mt-0.5 rounded accent-amber-500"
-            checked={animeScene.isMinor}
-            disabled={animeScene.designLocked}
-            onchange={(e) => animeScene.setMinor((e.target as HTMLInputElement).checked)}
-          />
-          <span>
-            <span class="text-xs text-neutral-200 block">{locale.t("scene.character.minor")}</span>
-            <span class="text-[10px] text-neutral-500">{locale.t("scene.character.minor_desc")}</span>
-          </span>
-        </label>
       </section>
 
       <SceneVoicePanel />

@@ -12,7 +12,6 @@ const SHARED_KEYS = new Set([
   "showNovelaiUsage",
   "naiEnhanceLanguage",
   "naiEnhanceKeepArtists",
-  "naiEnhanceMinorRule",
   "naiEnhanceScaleChoice",
   "naiEnhanceMagnitude",
   "outputBitDepth",

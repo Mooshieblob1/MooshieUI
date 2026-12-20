@@ -36,7 +36,7 @@ import {
   type PendingLearnedFact,
 } from "./characterMemory.js";
 import { matchCharacterCardsInText } from "./characterPreciseRefLogic.js";
-import { clearMinorTerm, naiRequestTexts, promptRequestTexts, rateRequest, savedCharactersForRequest } from "./contentSafety.js";
+import { naiRequestTexts, promptRequestTexts, savedCharactersForRequest } from "./contentSafety.js";
 import { hasLivePromptContent, joinReply } from "./enhanceChat.js";
 import { withImageMarker } from "./enhancerSession.js";
 import {
@@ -415,44 +415,24 @@ function file(
   if (at === null) enhanceChat.fail(flow, locale.t("prompt_assistant.couldnt_enhance"), request, tabId);
 }
 
-/**
- * Guard against mixing an unrelated explicit request with an untouched minor
- * prompt sitting in the live editor boxes when "Include current prompt" is off.
- */
-function safePassiveLivePrompt(
-  texts: readonly string[],
-  livePositiveTexts: readonly string[],
-): boolean {
-  const baseRating = rateRequest(texts);
-  if (baseRating === "blocked") return false;
-  const withLive = rateRequest(texts, livePositiveTexts);
-  if (withLive === "blocked") return false;
-  if (baseRating === "explicit" && withLive === "suggestive_minor") return false;
-  return true;
-}
-
 async function runGeneral(request: ChatRequest, signal: AbortSignal, tabId: string | null): Promise<void> {
   const { text, references: refs } = request;
   const snap = currentPromptSnapshot();
   const includeExisting = Boolean(request.includeExisting && hasLivePromptContent("general", snap));
   const existing = includeExisting ? (generation.positivePrompt ?? "") : null;
-  // Saved characters the request refers to bring their memory notes. The
-  // minor check reads the notes too, as it does for the V5 roster. Earlier
+  // Saved characters the request refers to bring their memory notes. Earlier
   // turns of the session are sent along, so they are rated too.
   const earlierUserTurns = enhancerSessions.turns("enhance", tabId ?? undefined).map((t) => t.user);
   const texts = promptRequestTexts(text, existing, earlierUserTurns);
   const rawLive = !existing ? (generation.positivePrompt ?? "").trim() : "";
-  const livePrompt = rawLive && safePassiveLivePrompt(texts, [rawLive]) ? rawLive : undefined;
+  const livePrompt = rawLive || undefined;
   const notes = memoryNotes(texts, existing ?? "");
   const noted =
     notes.size === 0
       ? []
       : savedCharactersForRequest(
           savedCharacters.currentCharacters
-            .filter((c) => notes.has(c.id) || !clearMinorTerm(`${c.name}\n${c.prompt}`))
             .map((c) => ({ id: c.id, name: c.name, prompt: c.prompt, notes: notes.get(c.id) ?? "" })),
-          rateRequest(texts),
-          texts,
         ).filter((c) => notes.has(c.id));
   const recipeMatchTexts = promptRequestTexts(
     text,
@@ -504,10 +484,8 @@ async function runH3(request: ChatRequest, signal: AbortSignal, tabId: string | 
   const snap = currentPromptSnapshot();
   const includeExisting = Boolean(request.includeExisting && hasLivePromptContent("h3", snap));
   const existing = includeExisting ? (generation.positivePrompt ?? "") : null;
-  const earlierH3Turns = enhancerSessions.turns("h3", tabId ?? undefined).map((t) => t.user);
-  const texts = promptRequestTexts(text, existing, earlierH3Turns);
   const rawLive = !existing ? (generation.positivePrompt ?? "").trim() : "";
-  const livePrompt = rawLive && safePassiveLivePrompt(texts, [rawLive]) ? rawLive : null;
+  const livePrompt = rawLive || null;
   const result = await promptAssistant.enhanceForH3(
     text,
     buildH3Context({
@@ -603,7 +581,6 @@ async function runGenericiseNai(request: ChatRequest, signal: AbortSignal, tabId
       language,
       references: request.references.map((r) => r.label),
       keptArtists: kept,
-      minorRule: generation.naiEnhanceMinorRule,
     },
     request.references.map((r) => r.base64),
     signal,
@@ -720,22 +697,16 @@ async function runNai(request: ChatRequest, signal: AbortSignal, tabId: string |
   // When ticked and non-empty, the message is applied as an explicit edit to
   // these fields. Never construct `existing` when all boxes are empty.
   const existing = includeExisting ? snap : null;
-  // Rated here as well as in the store, because only this side has the saved
-  // characters themselves: an explicit request leaves out the ones drawn as
-  // minors, and refuses when it names one.
+  // The saved characters themselves live on this side, so the roster that
+  // rides along is built here.
   const earlierNaiSessions = enhancerSessions.turns("nai", tabId ?? undefined);
   const earlierNaiTurns = earlierNaiSessions.map((t) => t.user);
   const earlierNaiAssistantTurns = earlierNaiSessions.map((t) => t.assistant);
   const texts = naiRequestTexts(text, existing, earlierNaiTurns);
-  const livePrompt =
-    !existing && hasLivePromptContent("nai", snap) && safePassiveLivePrompt(texts, [snap.base, ...snap.characters])
-      ? snap
-      : null;
+  const livePrompt = !existing && hasLivePromptContent("nai", snap) ? snap : null;
   const notes = memoryNotes(texts, existing ? [existing.base, ...existing.characters].join("\n") : "");
   const roster = savedCharactersForRequest(
     savedCharacters.currentCharacters.map((c) => ({ ...c, notes: notes.get(c.id) ?? "" })),
-    rateRequest(texts),
-    texts,
   );
   const activeCharacterIds = generation.novelaiSettings.director_references
     .filter((ref) => ref.enabled !== false && ref.source_character_id)
@@ -778,7 +749,6 @@ async function runNai(request: ChatRequest, signal: AbortSignal, tabId: string |
       language,
       references: refs.map((r) => r.label),
       keptArtists: kept,
-      minorRule: generation.naiEnhanceMinorRule,
       recipes: renderUserRecipesDirective(activeRecipes, "nai") || undefined,
       // NovelAI mode, so these are the characters saved under NovelAI.
       savedCharacters: naiSavedCharacterDirective(

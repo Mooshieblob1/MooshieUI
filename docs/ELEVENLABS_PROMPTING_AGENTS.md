@@ -37,10 +37,8 @@ Official sources, checked 2026-10-11:
   1,000 characters, in the voice's mood. Three previews are billed once.
 - **E7 [secondary, prototype].** Voice Design refuses some descriptions with
   `blocked_generation`, including ones describing minors. A refusal is shown
-  to the user and never retried automatically. When the character is flagged
-  as a minor, it is final: the scene locks Voice Design for that character,
-  the minor flag cannot be turned off, and no builder rewrites an age or
-  re-describes the character to get past the filter.
+  to the user as it comes and never retried automatically. No builder rewrites
+  an age or re-describes the character to get past the filter.
 - **E8 [official].** Premade voices expire 2026-12-31; designed and cloned
   voices persist. Saving a designed voice uses a voice slot.
 

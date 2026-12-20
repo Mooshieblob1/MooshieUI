@@ -105,16 +105,10 @@ export interface NaiPromptContext {
   keptArtists?: string[];
   /**
    * What the request is about, from `rateRequest` over the user's own words.
-   * Picks the vocabulary block: only `explicit` hears the explicit tag list,
-   * and `minor` adds the rule that keeps a child non-sexual. Absent is `sfw`.
-   * A `blocked` request never gets this far.
+   * Picks the vocabulary block: only `explicit` hears the explicit tag list.
+   * Absent is `sfw`.
    */
   rating?: ContentRating;
-  /**
-   * Whether a `minor` request carries the rule that keeps a child non-sexual.
-   * The user's NAI Enhance toggle; absent is on.
-   */
-  minorRule?: boolean;
   /** Model tier controlling system prompt verbosity (`"full"` preserves the complete spec). */
   tier?: EffectiveLlmTier;
   /** Raw user request text used to slice only relevant rule modules on smaller tiers. */
@@ -724,7 +718,7 @@ export function naiRewriteSystemPromptParts(ctx: NaiPromptContext): { cached: st
   if (tier === "full") {
     const cached = [
       SHARED_RULES,
-      naiVocabularyBlock(ctx.rating ?? "sfw", ctx.minorRule ?? true),
+      naiVocabularyBlock(ctx.rating ?? "sfw"),
       SHARED_RULES_TAIL,
       VARIANT_BLOCKS[ctx.variant],
       QUALITY_TAGS,
@@ -757,7 +751,7 @@ export function naiRewriteSystemPromptParts(ctx: NaiPromptContext): { cached: st
       : "";
   const cached = [
     COMPACT_CORE_RULES,
-    naiVocabularyBlock(ctx.rating ?? "sfw", ctx.minorRule ?? true),
+    naiVocabularyBlock(ctx.rating ?? "sfw"),
     COMPACT_VARIANT[ctx.variant],
     compactUcDirective(ctx.ucPreset),
     mods.multiChar ? COMPACT_MULTI_CHAR : "",
@@ -956,7 +950,6 @@ Use an empty dialogue list for a silent panel. Write a panel only when it has a 
 export interface NaiComicContext {
   variant: NaiVariant;
   rating?: ContentRating;
-  minorRule?: boolean;
   language: NaiLanguage;
 }
 
@@ -964,7 +957,7 @@ export interface NaiComicContext {
 export function naiComicSystemPrompt(ctx: NaiComicContext): string {
   return [
     SHARED_RULES,
-    naiVocabularyBlock(ctx.rating ?? "sfw", ctx.minorRule ?? true),
+    naiVocabularyBlock(ctx.rating ?? "sfw"),
     SHARED_RULES_TAIL,
     `MODEL: V5 ${variantLabel(ctx.variant)}`,
     naiLanguageDirective(ctx.language),

@@ -31,8 +31,6 @@ pub struct KeyframeRequest {
     /// Framing, pose, expression and setting for this shot.
     pub shot_tags: String,
     pub aspect: String,
-    #[serde(default)]
-    pub minor: bool,
 }
 
 /// A canvas of at most one megapixel on NovelAI's 64-pixel grid for each
@@ -48,59 +46,9 @@ pub fn size_for(aspect: &str) -> (u32, u32) {
     }
 }
 
-/// Words that describe a body's shape or exposure. Dropped for a character
-/// flagged as a minor (research doc, section 3 lesson 3), matched as whole
-/// words so `glasses` never matches `ass`.
-const MINOR_BLOCKED_WORDS: &[&str] = &[
-    "breast",
-    "breasts",
-    "cleavage",
-    "boob",
-    "boobs",
-    "underboob",
-    "sideboob",
-    "chest",
-    "thigh",
-    "thighs",
-    "hip",
-    "hips",
-    "waist",
-    "curvy",
-    "plump",
-    "voluptuous",
-    "busty",
-    "thick",
-    "ass",
-    "butt",
-    "navel",
-    "midriff",
-    "nipple",
-    "nipples",
-    "skindentation",
-    "nsfw",
-    "nude",
-    "naked",
-    "sexy",
-    "seductive",
-    "lingerie",
-    "underwear",
-    "panties",
-    "bra",
-    "swimsuit",
-    "bikini",
-    "cameltoe",
-    "bulge",
-];
-
-fn blocked_for_minor(tag: &str) -> bool {
-    tag.split(|c: char| !c.is_ascii_alphanumeric())
-        .filter(|w| !w.is_empty())
-        .any(|w| MINOR_BLOCKED_WORDS.contains(&w.to_ascii_lowercase().as_str()))
-}
-
 /// Split, trim and dedupe comma-separated tags. V4.5 prompts must be ASCII
 /// (rule N4), so anything else is refused rather than silently dropped.
-pub fn clean_tags(tags: &str, minor: bool) -> Result<Vec<String>, String> {
+pub fn clean_tags(tags: &str) -> Result<Vec<String>, String> {
     if !tags.is_ascii() {
         return Err(
             "NovelAI V4.5 tags must be plain ASCII. Write them in English tags, not Japanese."
@@ -109,9 +57,6 @@ pub fn clean_tags(tags: &str, minor: bool) -> Result<Vec<String>, String> {
     }
     let mut out: Vec<String> = Vec::new();
     for tag in tags.split(',').map(str::trim).filter(|t| !t.is_empty()) {
-        if minor && blocked_for_minor(tag) {
-            continue;
-        }
         if !out.iter().any(|t| t.eq_ignore_ascii_case(tag)) {
             out.push(tag.to_string());
         }
@@ -126,11 +71,11 @@ pub fn build_params(
     reference_png: String,
     seed: i64,
 ) -> Result<GenerationParams, String> {
-    let mut tags = clean_tags(&request.character_tags, request.minor)?;
+    let mut tags = clean_tags(&request.character_tags)?;
     if tags.is_empty() {
         return Err("Add the character's appearance tags first.".into());
     }
-    for tag in clean_tags(&request.shot_tags, request.minor)? {
+    for tag in clean_tags(&request.shot_tags)? {
         if !tags.iter().any(|t| t.eq_ignore_ascii_case(&tag)) {
             tags.push(tag);
         }
@@ -153,12 +98,7 @@ pub fn build_params(
     .map_err(|e| format!("Could not build the keyframe request: {e}"))?;
     Ok(GenerationParams {
         positive_prompt: tags.join(", "),
-        // Minors always carry nsfw in Undesired Content (lesson 3).
-        negative_prompt: if request.minor {
-            "nsfw".into()
-        } else {
-            String::new()
-        },
+        negative_prompt: String::new(),
         checkpoint: KEYFRAME_MODEL.into(),
         width,
         height,
@@ -242,29 +182,26 @@ pub async fn start(
 mod tests {
     use super::*;
 
-    fn request(minor: bool) -> KeyframeRequest {
+    fn request() -> KeyframeRequest {
         KeyframeRequest {
             reference: "a.jxl".into(),
             character_tags: "1girl, short black hair, red ribbon, large breasts, glasses".into(),
             shot_tags: "medium shot, arms crossed, classroom, short black hair".into(),
             aspect: "16:9".into(),
-            minor,
         }
     }
 
     #[test]
-    fn a_minor_loses_body_shape_tags_and_gets_nsfw_in_uc() {
-        let p = build_params(&request(true), "AAAA".into(), 1).unwrap();
-        assert!(!p.positive_prompt.contains("breasts"));
+    fn tags_pass_through_as_written() {
+        let p = build_params(&request(), "AAAA".into(), 1).unwrap();
+        assert!(p.positive_prompt.contains("large breasts"));
         assert!(p.positive_prompt.contains("glasses"));
-        assert_eq!(p.negative_prompt, "nsfw");
-        let adult = build_params(&request(false), "AAAA".into(), 1).unwrap();
-        assert!(adult.positive_prompt.contains("large breasts"));
+        assert_eq!(p.negative_prompt, "");
     }
 
     #[test]
     fn tags_keep_their_order_and_drop_repeats() {
-        let p = build_params(&request(false), "AAAA".into(), 1).unwrap();
+        let p = build_params(&request(), "AAAA".into(), 1).unwrap();
         assert!(p.positive_prompt.starts_with("1girl, short black hair"));
         assert_eq!(p.positive_prompt.matches("short black hair").count(), 1);
         assert!(p.positive_prompt.ends_with("classroom"));
@@ -272,7 +209,7 @@ mod tests {
 
     #[test]
     fn the_request_uses_precise_reference_on_v45() {
-        let p = build_params(&request(false), "AAAA".into(), 7).unwrap();
+        let p = build_params(&request(), "AAAA".into(), 7).unwrap();
         let nai = p.novelai.as_ref().unwrap();
         assert_eq!(nai.model, KEYFRAME_MODEL);
         assert_eq!(nai.director_references.len(), 1);
@@ -305,7 +242,7 @@ mod tests {
 
     #[test]
     fn non_ascii_tags_are_refused() {
-        let mut r = request(false);
+        let mut r = request();
         r.shot_tags = "教室".into();
         assert!(build_params(&r, "AAAA".into(), 1).is_err());
         r.shot_tags = String::new();

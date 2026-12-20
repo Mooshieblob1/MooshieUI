@@ -1035,7 +1035,6 @@ async function askForPanels(ordered: ComicPanel[], instruction: string): Promise
     naiComicSystemPrompt({
       variant,
       rating,
-      minorRule: generation.naiEnhanceMinorRule,
       language: resolveNaiLanguage(generation.naiEnhanceLanguage, said.join("\n")),
     }),
     notes,

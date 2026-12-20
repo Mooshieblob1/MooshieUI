@@ -62,13 +62,7 @@ pub struct SceneSpec {
     pub shots: Vec<ShotSpec>,
     pub ambience: String,
     pub ending_state: String,
-    /// Adds age-appropriate constraints (research doc, section 10).
-    pub minor: bool,
 }
-
-/// Constraints every minor-flagged scene carries, also after a user edit.
-pub const MINOR_CONSTRAINTS: &str =
-    "age-appropriate everyday scene, fully clothed, nothing suggestive";
 
 pub const MIN_SECONDS: u32 = 4;
 pub const MAX_SECONDS: u32 = 30;
@@ -307,9 +301,6 @@ pub fn build(spec: &SceneSpec) -> Result<String, String> {
     if spec.continuous {
         constraints.push("no cuts");
     }
-    if spec.minor {
-        constraints.push(MINOR_CONSTRAINTS);
-    }
     sections.push(format!("Constraints: {}.", constraints.join(", ")));
 
     Ok(sections.join("\n\n"))
@@ -358,7 +349,6 @@ mod tests {
             ],
             ambience: "quiet classroom ambience".into(),
             ending_state: "Aoi looks away, cheeks puffed".into(),
-            minor: false,
         }
     }
 
@@ -434,17 +424,6 @@ mod tests {
             "Aoi's mouth moves only at 1.6-3.2, 3.7-5 seconds and is closed in between.",
         );
         assert!(!text.contains("mouth moves only during this line"));
-    }
-
-    #[test]
-    fn a_minor_gets_age_appropriate_constraints() {
-        let mut s = spec();
-        assert!(!build(&s).unwrap().contains("nothing suggestive"));
-        s.minor = true;
-        let text = build(&s).unwrap();
-        let constraints = &text[index(&text, "Constraints:")..];
-        assert!(constraints.contains("fully clothed"));
-        assert!(constraints.contains("nothing suggestive"));
     }
 
     #[test]

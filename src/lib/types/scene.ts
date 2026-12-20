@@ -135,7 +135,6 @@ export interface SceneRequest {
   starting_state: string;
   ending_state: string;
   ambience: string;
-  minor: boolean;
   voice_id: string;
   lines: SceneLineInput[];
   shots: SceneShotInput[];
@@ -206,7 +205,6 @@ export interface KeyframeRequest {
   character_tags: string;
   shot_tags: string;
   aspect: string;
-  minor: boolean;
 }
 
 export interface SfxRequest {

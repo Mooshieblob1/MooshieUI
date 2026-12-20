@@ -6,8 +6,7 @@
 //!
 //! The builder only assembles what the user wrote. It never adds, changes or
 //! removes an age, so a refusal from ElevenLabs is about what the user
-//! actually described (rule E7: for a character flagged as a minor, that
-//! refusal is final).
+//! actually described (rule E7).
 
 use serde::{Deserialize, Serialize};
 
