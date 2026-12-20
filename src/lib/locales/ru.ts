@@ -3620,8 +3620,6 @@ const ru: Record<string, string> = {
   "settings.developer.title": "Developer",
   "settings.developer.force_checkpoints": "Force-show checkpoints tab",
   "settings.developer.force_checkpoints_desc": "Shows the Checkpoints tab in the bottom panel even when fewer than 10 checkpoints are installed.",
-  "settings.developer.terminal_log": "Show terminal log panel",
-  "settings.developer.terminal_log_desc": "Adds a live log viewer to the sidebar showing ComfyUI output and app messages. Useful for diagnosing errors.",
   "settings.restart_required": "Требуется перезапуск ComfyUI, чтобы изменения вступили в силу.",
 
   "settings.gpu.loading": "Загрузка информации о GPU…",
@@ -6729,5 +6727,24 @@ const ru: Record<string, string> = {
   "extension_import.media_loaded": "Медиафайл загружен из браузера",
   "extension_import.gallery_not_found": "Изображение не найдено в галерее",
   "extension_import.action_failed": "Не удалось выполнить действие расширения браузера",
+
+  "nav.logs": "Логи",
+  "shortcuts.action.terminal_log": "Показать или скрыть живые логи",
+  "terminal.tab_console": "Консоль",
+  "terminal.filter_placeholder": "Фильтр...",
+  "terminal.errors_only": "Ошибки",
+  "terminal.errors_only_title": "Показывать только ошибки и трассировки",
+  "terminal.export_btn": "экспорт",
+  "terminal.export_title": "Экспортировать полный диагностический отчет",
+  "terminal.copied_btn": "скопировано",
+  "terminal.empty_filtered": "Нет подходящих строк лога.",
+  "terminal.empty_console": "Сообщений консоли браузера пока нет.",
+  "terminal.view_logs": "Открыть логи",
+  "terminal.open_logs": "Открыть живые логи",
+  "notifications.generation_failed.title": "Ошибка генерации",
+  "notifications.generation_lost.title": "Генерация потеряна",
+  "notifications.oom_restart.title": "Нехватка VRAM - перезапуск ComfyUI",
+  "preview.generation_failed": "Ошибка генерации",
+  "preview.dismiss_error": "Скрыть ошибку",
 };
 export default ru;

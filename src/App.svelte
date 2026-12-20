@@ -100,6 +100,9 @@
   import { promptAssistant } from "./lib/stores/promptAssistant.svelte.js";
   import { notifications } from "./lib/stores/notifications.svelte.js";
   import NotificationBell from "./lib/components/ui/NotificationBell.svelte";
+  import TerminalLog from "./lib/components/ui/TerminalLog.svelte";
+  import { terminalLog } from "./lib/stores/terminalLog.svelte.js";
+  import { formatExecutionErrorSummary } from "./lib/utils/terminalLog.js";
   import ShortcutCheatSheetModal from "./lib/components/ui/ShortcutCheatSheetModal.svelte";
   import { shortcuts } from "./lib/stores/shortcuts.svelte.js";
   import { formatCombo, isTypingTarget } from "./lib/utils/shortcuts.js";
@@ -616,6 +619,13 @@
     if (shortcuts.matches("global.cheat_sheet", e)) {
       e.preventDefault();
       shortcuts.openCheatSheet();
+      return;
+    }
+    if (shortcuts.matches("global.terminal_log", e)) {
+      if (terminalLog.canView) {
+        e.preventDefault();
+        terminalLog.toggle();
+      }
     }
   }
 
@@ -1031,6 +1041,11 @@
   let authChecked = $state(false);
   let userRole = $state<"admin" | "moderator" | "user" | "anonymous">("admin");
   let canUseModelhub = $state(true);
+
+  $effect(() => {
+    terminalLog.canView =
+      isTauri || (authChecked && (userRole === "admin" || userRole === "moderator"));
+  });
   let loginUser = $state("");
   let loginPass = $state("");
   let loginError = $state<string | null>(null);
@@ -3800,6 +3815,7 @@
         if (data.persisted === false) {
           const rawPath = typeof data.video_path === "string" ? data.video_path : null;
           if (!rawPath) return;
+          progress.clearError();
           progress.addPendingVideo(rawPath, {
             fps: videoFps ?? null,
             frameCount: typeof data.frame_count === "number" ? data.frame_count : 0,
@@ -3831,6 +3847,7 @@
 
         // Play it in the progress preview. The gallery URL is Range-served, so
         // the preview never buffers the whole clip.
+        progress.clearError();
         progress.lastOutputVideo = await gallery.loadFullImage(videoFilename);
         progress.lastOutputVideoFps = videoFps ?? null;
         progress.lastOutputVideoFilename = videoFilename;
@@ -3927,6 +3944,7 @@
       }),
       ipcListen("comfyui:execution_error", (event: any) => {
         const data = event.payload;
+        terminalLog.noteError();
         if (music.handleEvent("execution_error", data)) return;
         if (model3d.handleEvent("execution_error", data)) return;
         console.error("Execution error:", event.payload);
@@ -3944,7 +3962,32 @@
           generation.styleReferenceImage = null;
           generation.saveSettings();
         }
-        gallery.showToast(toastMsg, "error", classified.durationMs ? { durationMs: classified.durationMs } : false);
+        const failedItem = data.prompt_id
+          ? progress.pendingPrompts.find((p: any) => p.promptId === data.prompt_id)
+          : progress.activePrompt ?? progress.pendingPrompts[0];
+        const summary = formatExecutionErrorSummary(data, toastMsg);
+        progress.setError({
+          message: toastMsg,
+          detail: summary.detail && summary.detail !== toastMsg ? summary.detail : undefined,
+          nodeType: summary.nodeType,
+          mode: failedItem?.mode,
+          timestamp: Date.now(),
+        });
+        notifications.addLocalNotification({
+          title: locale.t("notifications.generation_failed.title"),
+          body: summary.detail && summary.detail !== toastMsg ? `${toastMsg}\n\n${summary.detail}` : toastMsg,
+          kind: "error",
+          action: "open_logs",
+        });
+        gallery.showToast(toastMsg, "error", {
+          durationMs: Math.max(classified.durationMs ?? 8000, 8000),
+          ...(terminalLog.canView
+            ? {
+                actionLabel: locale.t("terminal.view_logs"),
+                onAction: () => terminalLog.openLog("comfyui"),
+              }
+            : {}),
+        });
         void maybeOsNotify(
           locale.t("notifications.os.generation_error.title"),
           locale.t("notifications.os.generation_error.body"),
@@ -3982,6 +4025,13 @@
         // Image success is handled via executing node=null.
       }),
       ipcListen("comfyui:oom_restart", () => {
+        terminalLog.noteError();
+        notifications.addLocalNotification({
+          title: locale.t("notifications.oom_restart.title"),
+          body: locale.t("settings.performance.oom_restarting_toast"),
+          kind: "warning",
+          action: "open_logs",
+        });
         gallery.showToast(locale.t("settings.performance.oom_restarting_toast"), "warning", {
           durationMs: 6000,
         });
@@ -4072,12 +4122,30 @@
                   generation.styleReferenceImage = null;
                   generation.saveSettings();
                 }
-                gallery.showToast(
-                  failedStyleTransfer
-                    ? locale.t("generation.style_transfer.failed_no_output")
-                    : locale.t("app.generation_lost"),
-                  "error",
-                );
+                const lostMsg = failedStyleTransfer
+                  ? locale.t("generation.style_transfer.failed_no_output")
+                  : locale.t("app.generation_lost");
+                progress.setError({
+                  message: lostMsg,
+                  mode: item.mode,
+                  timestamp: Date.now(),
+                });
+                terminalLog.noteError();
+                notifications.addLocalNotification({
+                  title: locale.t("notifications.generation_lost.title"),
+                  body: lostMsg,
+                  kind: "error",
+                  action: "open_logs",
+                });
+                gallery.showToast(lostMsg, "error", {
+                  durationMs: 8000,
+                  ...(terminalLog.canView
+                    ? {
+                        actionLabel: locale.t("terminal.view_logs"),
+                        onAction: () => terminalLog.openLog("comfyui"),
+                      }
+                    : {}),
+                });
                 // Recovery found nothing to show. A no-op for anything that
                 // isn't this prompt's Style Creator card, but without it the
                 // card's spinner would run forever.
@@ -4687,6 +4755,40 @@
 
     <NotificationBell onOpenSettings={() => (currentPage = "settings")} />
 
+    {#if terminalLog.canView}
+      <button
+        type="button"
+        class="relative w-8 h-8 rounded-lg flex items-center justify-center transition-colors mx-auto {terminalLog.open
+          ? 'bg-indigo-600 text-white'
+          : 'text-neutral-400 hover:bg-neutral-800 hover:text-neutral-200'}"
+        onclick={() => terminalLog.toggle()}
+        aria-pressed={terminalLog.open}
+        title="{locale.t('nav.logs')} ({formatCombo(shortcuts.effectiveCombo('global.terminal_log'))})"
+        aria-label={locale.t('nav.logs')}
+      >
+        <svg
+          xmlns="http://www.w3.org/2000/svg"
+          class="w-4.5 h-4.5"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="2"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+          aria-hidden="true"
+        >
+          <polyline points="4 17 10 11 4 5" />
+          <line x1="12" y1="19" x2="20" y2="19" />
+        </svg>
+        {#if terminalLog.unreadErrors > 0 && !terminalLog.open}
+          <span
+            class="absolute -top-0.5 -right-0.5 w-2.5 h-2.5 rounded-full bg-red-500 ring-2 ring-neutral-900 pointer-events-none"
+            aria-hidden="true"
+          ></span>
+        {/if}
+      </button>
+    {/if}
+
     <!-- Keyboard shortcuts cheat sheet -->
     <button
       type="button"
@@ -4815,6 +4917,9 @@
     {/if}
     </div>
   </main>
+  {#if terminalLog.canView && terminalLog.open}
+    <TerminalLog onclose={() => terminalLog.close()} />
+  {/if}
   </div>
 </div>
 <MusicBottomPlayer onOpen={() => { music.view = "generate"; currentPage = "music"; }} />

@@ -12223,30 +12223,104 @@ mod queue_reorder_tests {
     }
 }
 
-/// Recent log lines for the developer-mode terminal panel.
+/// Recent log lines for the live terminal log panel.
 ///
-/// `source` selects the buffer: `"comfyui"` tails the ComfyUI stderr log file
-/// the child process writes to, `"app"` returns the Rust ring buffer that
-/// `log_buffer` fills (the same lines the diagnostics export embeds). Unknown
-/// sources yield an empty list rather than an error so a stale frontend cannot
-/// break the poll loop.
-#[cfg(feature = "desktop")]
-#[tauri::command]
-pub async fn get_logs(source: String, lines: Option<usize>) -> Result<Vec<String>, AppError> {
+/// `source` selects the buffer: `"comfyui"` tails the ComfyUI stdout/stderr log
+/// file(s) the child process writes to, `"app"` returns the Rust ring buffer
+/// that `log_buffer` fills (the same lines the diagnostics export embeds).
+/// Unknown sources yield an empty list rather than an error so a stale
+/// frontend cannot break the poll loop.
+#[cfg(any(feature = "desktop", feature = "server"))]
+pub async fn get_logs_internal(
+    state: &AppState,
+    source: &str,
+    lines: Option<usize>,
+) -> Vec<String> {
     const DEFAULT_LINES: usize = 500;
     let want = lines.unwrap_or(DEFAULT_LINES).clamp(1, 2000);
-    let out = match source.as_str() {
-        "comfyui" => crate::comfyui::process::read_comfyui_log_tail(want)
-            .map(|text| text.lines().map(str::to_string).collect())
-            .unwrap_or_default(),
+    match source {
+        "comfyui" => {
+            let legacy_running = state.comfyui_process.lock().await.is_some();
+            let worker_logs: Vec<(u32, String, std::path::PathBuf)> = state
+                .gpu_manager
+                .workers_snapshot()
+                .into_iter()
+                .filter(|w| !w.is_remote())
+                .filter_map(|w| {
+                    let path = crate::comfyui::process::comfyui_stderr_log_path(Some(w.id))?;
+                    if path.is_file() {
+                        Some((w.id, w.label(), path))
+                    } else {
+                        None
+                    }
+                })
+                .collect();
+
+            tokio::task::spawn_blocking(move || {
+                let legacy_path = crate::comfyui::process::comfyui_stderr_log_path(None);
+                let use_legacy = legacy_running
+                    || worker_logs.is_empty()
+                    || legacy_path
+                        .as_ref()
+                        .and_then(|lp| lp.metadata().ok()?.modified().ok())
+                        .is_some_and(|legacy_mtime| {
+                            worker_logs.iter().all(|(_, _, wp)| {
+                                wp.metadata()
+                                    .ok()
+                                    .and_then(|m| m.modified().ok())
+                                    .is_some_and(|worker_mtime| legacy_mtime > worker_mtime)
+                            })
+                        });
+
+                if use_legacy {
+                    return crate::comfyui::process::read_comfyui_log_tail(want)
+                        .map(|text| text.lines().map(str::to_string).collect())
+                        .unwrap_or_default();
+                }
+                if worker_logs.len() == 1 {
+                    return crate::comfyui::process::read_log_tail_from_path(
+                        &worker_logs[0].2,
+                        want,
+                    )
+                    .map(|text| text.lines().map(str::to_string).collect())
+                    .unwrap_or_default();
+                }
+                let per_worker = (want / worker_logs.len()).max(50);
+                let mut combined = Vec::new();
+                for (wid, label, path) in worker_logs {
+                    if let Some(text) =
+                        crate::comfyui::process::read_log_tail_from_path(&path, per_worker)
+                    {
+                        if !combined.is_empty() {
+                            combined.push(String::new());
+                        }
+                        combined.push(format!("=== Worker {} ({}) ===", wid, label));
+                        combined.extend(text.lines().map(str::to_string));
+                    }
+                }
+                let start = combined.len().saturating_sub(want);
+                combined[start..].to_vec()
+            })
+            .await
+            .unwrap_or_default()
+        }
         "app" => {
             let all = crate::log_buffer::snapshot_rust();
             let start = all.len().saturating_sub(want);
             all[start..].to_vec()
         }
         _ => Vec::new(),
-    };
-    Ok(out)
+    }
+}
+
+#[cfg(feature = "desktop")]
+#[tauri::command]
+pub async fn get_logs(
+    state: tauri::State<'_, Arc<AppState>>,
+    source: String,
+    lines: Option<usize>,
+) -> Result<Vec<String>, AppError> {
+    Ok(get_logs_internal(&state, &source, lines).await)
 }
 
 #[cfg(test)]

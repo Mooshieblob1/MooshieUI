@@ -21,6 +21,70 @@ fn now_epoch_ms() -> u64 {
         .as_millis() as u64
 }
 
+pub(crate) fn format_execution_error_log(
+    worker_label: Option<&str>,
+    data: &serde_json::Value,
+) -> String {
+    let prompt_id = data
+        .get("prompt_id")
+        .and_then(|v| v.as_str())
+        .unwrap_or("unknown");
+    let node_type = data
+        .get("node_type")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty());
+    let node_id = data
+        .get("node_id")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty());
+    let exc_type = data
+        .get("exception_type")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or("ExecutionError");
+    let exc_msg = data
+        .get("exception_message")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("(no exception message)");
+
+    let prefix = match worker_label {
+        Some(w) => format!("ComfyUI execution_error ({w}, prompt={prompt_id}"),
+        None => format!("ComfyUI execution_error (prompt={prompt_id}"),
+    };
+    let node_part = match (node_type, node_id) {
+        (Some(nt), Some(ni)) => format!(", node={nt}#{ni}"),
+        (Some(nt), None) => format!(", node={nt}"),
+        (None, Some(ni)) => format!(", node=#{ni}"),
+        (None, None) => String::new(),
+    };
+
+    let tb_lines: Vec<&str> = match data.get("traceback") {
+        Some(serde_json::Value::Array(arr)) => arr
+            .iter()
+            .filter_map(|v| v.as_str())
+            .flat_map(|s| s.lines())
+            .map(str::trim_end)
+            .filter(|l| !l.trim().is_empty())
+            .collect(),
+        Some(serde_json::Value::String(s)) => s
+            .lines()
+            .map(str::trim_end)
+            .filter(|l| !l.trim().is_empty())
+            .collect(),
+        _ => Vec::new(),
+    };
+    let tb_tail = if tb_lines.is_empty() {
+        String::new()
+    } else {
+        let start = tb_lines.len().saturating_sub(3);
+        format!(" | traceback: {}", tb_lines[start..].join(" | "))
+    };
+
+    format!("{prefix}{node_part}): {exc_type}: {exc_msg}{tb_tail}")
+}
+
 pub(crate) fn is_oom_execution_error(data: &serde_json::Value) -> bool {
     let exc_type = data
         .get("exception_type")
@@ -1102,6 +1166,7 @@ pub async fn connect_websocket(
                             let event_name = format!("comfyui:{}", event_type);
                             emit(&event_name, data.clone());
                             if event_type == "execution_error" {
+                                log::error!("{}", format_execution_error_log(None, data));
                                 maybe_trigger_oom_restart(
                                     &ws_state,
                                     data,
@@ -1495,6 +1560,11 @@ pub async fn connect_websocket_headless(
                                             current_prompt_id = Some(prompt_id.to_string());
                                         }
                                     }
+                                    "execution_error" => {
+                                        if current_prompt_id.as_deref() == Some(prompt_id) {
+                                            current_prompt_id = None;
+                                        }
+                                    }
                                     _ => {}
                                 }
                             }
@@ -1502,6 +1572,7 @@ pub async fn connect_websocket_headless(
                             let event_name = format!("comfyui:{}", event_type);
                             emit(&event_name, data.clone());
                             if event_type == "execution_error" {
+                                log::error!("{}", format_execution_error_log(None, data));
                                 maybe_trigger_oom_restart(
                                     &ws_state,
                                     data,
@@ -1910,6 +1981,10 @@ async fn connect_websocket_for_worker_inner(
 
                             let event_name = format!("comfyui:{}", event_type);
                             emit(&event_name, data.clone());
+                            if event_type == "execution_error" {
+                                let label = format!("Worker {}", worker_id);
+                                log::error!("{}", format_execution_error_log(Some(&label), data));
+                            }
                             if event_type == "execution_error" && !worker_is_remote {
                                 maybe_trigger_oom_restart(
                                     &ws_state,
@@ -2152,6 +2227,30 @@ mod tests {
         assert!(super::try_claim_oom_restart_slot(&last, 100_000, 60_000));
         assert!(!super::try_claim_oom_restart_slot(&last, 159_999, 60_000));
         assert!(super::try_claim_oom_restart_slot(&last, 160_000, 60_000));
+    }
+
+    #[test]
+    fn format_execution_error_log_captures_node_exception_and_traceback_tail() {
+        let payload = serde_json::json!({
+            "prompt_id": "abc-123",
+            "node_type": "MooshieSaveVideo",
+            "node_id": "42",
+            "exception_type": "RuntimeError",
+            "exception_message": "ffmpeg exited with status 1",
+            "traceback": [
+                "  File \"nodes.py\", line 10, in save\n",
+                "    raise RuntimeError(\"ffmpeg failed\")\n",
+                "  File \"ffmpeg.py\", line 88, in encode\n",
+                "RuntimeError: ffmpeg exited with status 1\n"
+            ]
+        });
+        let msg = super::format_execution_error_log(Some("Worker 0"), &payload);
+        assert!(msg.contains("Worker 0"));
+        assert!(msg.contains("prompt=abc-123"));
+        assert!(msg.contains("node=MooshieSaveVideo#42"));
+        assert!(msg.contains("RuntimeError: ffmpeg exited with status 1"));
+        assert!(msg.contains("ffmpeg.py"));
+        assert!(!msg.contains("nodes.py"));
     }
 }
 

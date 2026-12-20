@@ -2427,9 +2427,9 @@ export async function exportLogsContent(): Promise<string> {
   return res.content;
 }
 
-// Recent log lines for the developer-mode terminal panel. `source` is "comfyui"
-// (ComfyUI stderr tail) or "app" (Rust ring buffer). Desktop only: the panel is
-// gated behind `isTauri`, and browser mode has no equivalent local log file.
+// Recent log lines for the live terminal log panel. `source` is "comfyui"
+// (ComfyUI stdout/stderr tail) or "app" (Rust ring buffer). Available on desktop
+// and to admin/moderator users in browser mode.
 export async function getLogs(source: "comfyui" | "app", lines?: number): Promise<string[]> {
   return await ipcInvoke<string[]>("get_logs", { source, lines });
 }

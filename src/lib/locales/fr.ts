@@ -3646,8 +3646,6 @@ const fr: Record<string, string> = {
   "settings.developer.title": "Developer",
   "settings.developer.force_checkpoints": "Force-show checkpoints tab",
   "settings.developer.force_checkpoints_desc": "Shows the Checkpoints tab in the bottom panel even when fewer than 10 checkpoints are installed.",
-  "settings.developer.terminal_log": "Show terminal log panel",
-  "settings.developer.terminal_log_desc": "Adds a live log viewer to the sidebar showing ComfyUI output and app messages. Useful for diagnosing errors.",
   "settings.restart_required": "Nécessite un redémarrage de ComfyUI pour prendre effet.",
 
   "settings.gpu.loading": "Chargement des infos GPU…",
@@ -6755,5 +6753,24 @@ const fr: Record<string, string> = {
   "extension_import.media_loaded": "Media charge depuis le navigateur",
   "extension_import.gallery_not_found": "Image introuvable dans la galerie",
   "extension_import.action_failed": "Echec de l'action de l'extension navigateur",
+
+  "nav.logs": "Journaux",
+  "shortcuts.action.terminal_log": "Afficher/masquer les journaux en direct",
+  "terminal.tab_console": "Console",
+  "terminal.filter_placeholder": "Filtrer...",
+  "terminal.errors_only": "Erreurs",
+  "terminal.errors_only_title": "Afficher uniquement les erreurs et traces",
+  "terminal.export_btn": "exporter",
+  "terminal.export_title": "Exporter le rapport complet de diagnostic",
+  "terminal.copied_btn": "copie",
+  "terminal.empty_filtered": "Aucune ligne correspondante.",
+  "terminal.empty_console": "Aucun message de console pour le moment.",
+  "terminal.view_logs": "Voir les journaux",
+  "terminal.open_logs": "Ouvrir les journaux en direct",
+  "notifications.generation_failed.title": "Echec de la generation",
+  "notifications.generation_lost.title": "Generation perdue",
+  "notifications.oom_restart.title": "VRAM saturee - redemarrage de ComfyUI",
+  "preview.generation_failed": "Echec de la generation",
+  "preview.dismiss_error": "Ignorer l'erreur",
 };
 export default fr;

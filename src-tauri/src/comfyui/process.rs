@@ -1641,11 +1641,12 @@ pub async fn start_comfyui_process_with_generation(
         cmd.arg(arg);
     }
 
-    // Force UTF-8 stdio so custom nodes that print Unicode symbols
-    // (e.g. Untwisting-RoPE progress markers) don't crash on Windows
-    // with cp1252/ANSI encoding errors.
+    // Force UTF-8 and unbuffered stdio so custom nodes that print Unicode
+    // symbols (e.g. Untwisting-RoPE progress markers) don't crash on Windows
+    // with cp1252/ANSI encoding errors and output streams immediately to logs.
     cmd.env("PYTHONUTF8", "1");
     cmd.env("PYTHONIOENCODING", "utf-8");
+    cmd.env("PYTHONUNBUFFERED", "1");
 
     // Persist GPU kernel / compile caches across app restarts.
     //
@@ -1703,11 +1704,9 @@ pub async fn start_comfyui_process_with_generation(
         f
     });
 
-    cmd.stdout(std::process::Stdio::null())
-        .stderr(match log_file {
-            Some(f) => std::process::Stdio::from(f),
-            None => std::process::Stdio::null(),
-        })
+    let (stdout_stdio, stderr_stdio) = stdio_from_log_file(log_file);
+    cmd.stdout(stdout_stdio)
+        .stderr(stderr_stdio)
         .kill_on_drop(!config.keep_alive);
 
     drop(port_reservation);
@@ -1887,18 +1886,131 @@ pub async fn wait_for_ready_for_generation(
     Err(AppError::ConnectionFailed(msg))
 }
 
-/// Read the last N lines from the ComfyUI stderr log file for diagnostics.
-pub fn read_comfyui_log_tail(lines: usize) -> Option<String> {
-    let log_path = comfyui_stderr_log_path(None)?;
-    let content = std::fs::read_to_string(&log_path).ok()?;
-    let all_lines: Vec<&str> = content.lines().collect();
-    let start = all_lines.len().saturating_sub(lines);
-    let tail: Vec<&str> = all_lines[start..].to_vec();
+/// Route both stdout and stderr of a spawned ComfyUI process into the same log
+/// file so `print()` statements and library progress output are captured
+/// alongside Python tracebacks.
+fn stdio_from_log_file(
+    log_file: Option<std::fs::File>,
+) -> (std::process::Stdio, std::process::Stdio) {
+    match log_file {
+        Some(f) => {
+            let stdout = match f.try_clone() {
+                Ok(cloned) => std::process::Stdio::from(cloned),
+                Err(e) => {
+                    log::warn!("Could not clone ComfyUI log handle for stdout: {}", e);
+                    std::process::Stdio::null()
+                }
+            };
+            (stdout, std::process::Stdio::from(f))
+        }
+        None => (std::process::Stdio::null(), std::process::Stdio::null()),
+    }
+}
+
+fn strip_ansi_escapes(s: &str) -> String {
+    let bytes = s.as_bytes();
+    let mut out = String::with_capacity(s.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == 0x1b && i + 1 < bytes.len() {
+            if bytes[i + 1] == b'[' {
+                // CSI: ESC [ <param/intermediate 0x20..=0x3F>* <final 0x40..=0x7E>
+                let mut j = i + 2;
+                while j < bytes.len() && (0x20..=0x3f).contains(&bytes[j]) {
+                    j += 1;
+                }
+                if j < bytes.len() && (0x40..=0x7e).contains(&bytes[j]) {
+                    i = j + 1;
+                    continue;
+                }
+            } else if bytes[i + 1] == b']' {
+                // OSC: ESC ] ... (BEL | ESC \)
+                let mut j = i + 2;
+                let mut terminated_end = None;
+                while j < bytes.len() {
+                    if bytes[j] == 0x07 {
+                        terminated_end = Some(j + 1);
+                        break;
+                    }
+                    if bytes[j] == 0x1b && j + 1 < bytes.len() && bytes[j + 1] == b'\\' {
+                        terminated_end = Some(j + 2);
+                        break;
+                    }
+                    j += 1;
+                }
+                if let Some(end) = terminated_end {
+                    i = end;
+                    continue;
+                }
+            }
+        }
+        let ch = s[i..].chars().next().unwrap();
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
+
+/// Strip ANSI escapes and collapse bare `\r` progress overwrites (e.g. `tqdm`)
+/// to their final non-empty segment.
+fn clean_terminal_line(raw: &str) -> String {
+    let no_ansi = strip_ansi_escapes(raw);
+    if !no_ansi.contains('\r') {
+        return no_ansi;
+    }
+    no_ansi
+        .rsplit('\r')
+        .find(|seg| !seg.is_empty())
+        .unwrap_or("")
+        .to_string()
+}
+
+/// Read and clean the last `lines` lines from a ComfyUI log file, seeking near
+/// the tail on large files and tolerating non-UTF-8 bytes.
+pub fn read_log_tail_from_path(path: &std::path::Path, lines: usize) -> Option<String> {
+    use std::io::{Read, Seek, SeekFrom};
+
+    if lines == 0 {
+        return None;
+    }
+    const MAX_TAIL_BYTES: u64 = 256 * 1024;
+
+    let mut file = std::fs::File::open(path).ok()?;
+    let len = file.metadata().ok()?.len();
+    let truncated_head = len > MAX_TAIL_BYTES;
+    if truncated_head {
+        file.seek(SeekFrom::End(-(MAX_TAIL_BYTES as i64))).ok()?;
+    }
+
+    let mut buf = Vec::new();
+    file.read_to_end(&mut buf).ok()?;
+    let slice = if truncated_head {
+        match buf.iter().position(|&b| b == b'\n') {
+            Some(pos) => &buf[pos + 1..],
+            None => &buf[..],
+        }
+    } else {
+        &buf[..]
+    };
+
+    let text = String::from_utf8_lossy(slice);
+    let mut cleaned: Vec<String> = text.split('\n').map(clean_terminal_line).collect();
+    if cleaned.last().is_some_and(|l| l.is_empty()) {
+        cleaned.pop();
+    }
+    let start = cleaned.len().saturating_sub(lines);
+    let tail = &cleaned[start..];
     if tail.is_empty() {
         None
     } else {
         Some(tail.join("\n"))
     }
+}
+
+/// Read the last N lines from the ComfyUI stderr/stdout log file for diagnostics.
+pub fn read_comfyui_log_tail(lines: usize) -> Option<String> {
+    let log_path = comfyui_stderr_log_path(None)?;
+    read_log_tail_from_path(&log_path, lines)
 }
 
 pub async fn stop_comfyui_process(state: &AppState) -> Result<(), AppError> {
@@ -2190,11 +2302,12 @@ pub async fn start_worker_process(
         cmd.arg(arg);
     }
 
-    // Force UTF-8 stdio so custom nodes that print Unicode symbols
-    // (e.g. Untwisting-RoPE progress markers) don't crash on Windows
-    // with cp1252/ANSI encoding errors.
+    // Force UTF-8 and unbuffered stdio so custom nodes that print Unicode
+    // symbols (e.g. Untwisting-RoPE progress markers) don't crash on Windows
+    // with cp1252/ANSI encoding errors and output streams immediately to logs.
     cmd.env("PYTHONUTF8", "1");
     cmd.env("PYTHONIOENCODING", "utf-8");
+    cmd.env("PYTHONUNBUFFERED", "1");
 
     // Pin to specific GPU
     cmd.env("CUDA_VISIBLE_DEVICES", worker.gpu_index.to_string());
@@ -2240,11 +2353,9 @@ pub async fn start_worker_process(
         f
     });
 
-    cmd.stdout(std::process::Stdio::null())
-        .stderr(match log_file {
-            Some(f) => std::process::Stdio::from(f),
-            None => std::process::Stdio::null(),
-        })
+    let (stdout_stdio, stderr_stdio) = stdio_from_log_file(log_file);
+    cmd.stdout(stdout_stdio)
+        .stderr(stderr_stdio)
         .kill_on_drop(!config.keep_alive);
 
     drop(port_reservation);
@@ -2348,12 +2459,7 @@ pub async fn wait_for_worker_ready(
                         let mut status = worker.status.write().await;
                         *status = WorkerStatus::Error;
                         let log_excerpt = comfyui_stderr_log_path(Some(worker.id))
-                            .and_then(|log_path| std::fs::read_to_string(log_path).ok())
-                            .map(|content| {
-                                let lines: Vec<&str> = content.lines().collect();
-                                let start = lines.len().saturating_sub(20);
-                                lines[start..].join("\n")
-                            });
+                            .and_then(|log_path| read_log_tail_from_path(&log_path, 20));
                         let msg = match log_excerpt {
                             Some(log) => format!(
                                 "Worker {} (GPU {}): process exited with {} — {}",
@@ -3282,5 +3388,79 @@ mod highvram_conflict_tests {
                 "{extra} must suppress --reserve-vram"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod log_tail_tests {
+    use super::{clean_terminal_line, read_log_tail_from_path, stdio_from_log_file};
+    use std::io::Write;
+
+    #[test]
+    fn clean_terminal_line_strips_ansi_and_collapses_carriage_returns() {
+        assert_eq!(
+            clean_terminal_line("\x1b[31mERROR:\x1b[0m something failed"),
+            "ERROR: something failed"
+        );
+        assert_eq!(
+            clean_terminal_line("\x1b]0;ComfyUI\x07\x1b[32m10%\x1b[0m\r\x1b[32m100%\x1b[0m\r"),
+            "100%"
+        );
+        assert_eq!(clean_terminal_line("line with crlf\r"), "line with crlf");
+        assert_eq!(clean_terminal_line("\r\r"), "");
+    }
+
+    #[test]
+    fn stdio_from_log_file_clones_handle_for_stdout_and_stderr() {
+        let dir = std::env::temp_dir().join(format!("mooshieui-log-stdio-{}", std::process::id()));
+        std::fs::remove_dir_all(&dir).ok();
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("combined.log");
+
+        let file = std::fs::File::create(&path).unwrap();
+        let (stdout, stderr) = stdio_from_log_file(Some(file));
+        drop(stdout);
+        drop(stderr);
+
+        let mut f1 = std::fs::File::create(&path).unwrap();
+        let mut f2 = f1.try_clone().unwrap();
+        writeln!(f1, "from stdout").unwrap();
+        writeln!(f2, "from stderr").unwrap();
+        drop(f1);
+        drop(f2);
+
+        let content = std::fs::read_to_string(&path).unwrap();
+        assert!(content.contains("from stdout"));
+        assert!(content.contains("from stderr"));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn read_log_tail_from_path_handles_large_files_and_non_utf8() {
+        let dir = std::env::temp_dir().join(format!("mooshieui-log-tail-{}", std::process::id()));
+        std::fs::remove_dir_all(&dir).ok();
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("comfyui.log");
+
+        {
+            let mut f = std::fs::File::create(&path).unwrap();
+            let filler = "x".repeat(512);
+            for i in 0..600 {
+                writeln!(f, "line-{i:04} {filler}").unwrap();
+            }
+            f.write_all(b"invalid-\xff-\xfe-utf8\n").unwrap();
+            f.write_all(b"10%\r50%\r100%\r\n").unwrap();
+            f.write_all(b"\x1b[31mRuntimeError: boom\x1b[0m\n").unwrap();
+        }
+
+        let tail = read_log_tail_from_path(&path, 4).unwrap();
+        let lines: Vec<&str> = tail.lines().collect();
+        assert_eq!(lines.len(), 4);
+        assert!(lines[0].starts_with("line-0599 "));
+        assert!(lines[1].starts_with("invalid-"));
+        assert_eq!(lines[2], "100%");
+        assert_eq!(lines[3], "RuntimeError: boom");
+
+        std::fs::remove_dir_all(&dir).ok();
     }
 }

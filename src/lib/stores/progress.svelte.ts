@@ -21,6 +21,14 @@ export interface QueuedPrompt {
   restored?: boolean;
 }
 
+export interface LastGenerationError {
+  message: string;
+  detail?: string;
+  nodeType?: string;
+  mode?: GenerationMode;
+  timestamp: number;
+}
+
 type ModeOutputs = Record<GenerationMode, string | null>;
 
 function emptyModeOutputs(): ModeOutputs {
@@ -137,6 +145,17 @@ class ProgressStore {
    * null when the server is idle. Set from `mooshie:server_progress` events.
    */
   serverProgress = $state<{ value: number; max: number } | null>(null);
+
+  /** Most recent generation failure, kept visible after transient toasts fade. */
+  lastError = $state<LastGenerationError | null>(null);
+
+  setError(err: LastGenerationError): void {
+    this.lastError = err;
+  }
+
+  clearError(): void {
+    this.lastError = null;
+  }
 
   // --- Derived getters ---
 
@@ -407,6 +426,7 @@ class ProgressStore {
     params: GenerationParams | null = null,
     workerId?: number,
   ) {
+    this.lastError = null;
     const existingIdx = this.pendingPrompts.findIndex((p) => p.promptId === promptId);
     if (existingIdx >= 0) {
       const existing = this.pendingPrompts[existingIdx];
@@ -520,6 +540,10 @@ class ProgressStore {
         this.setLastOutputForMode(item.mode, this.previewImage, item.tabId);
       }
       this.previewImage = null;
+    }
+
+    if (hasFinalImage) {
+      this.lastError = null;
     }
 
     return item;

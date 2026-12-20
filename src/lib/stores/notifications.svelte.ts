@@ -15,6 +15,8 @@ export interface Notification {
   /** When true, title/body are locale keys; params supplies interpolation. */
   i18n?: boolean;
   params?: Record<string, unknown>;
+  /** Optional action button shown inside the full notification modal. */
+  action?: "open_logs";
 }
 
 type NotificationInput = {
@@ -25,6 +27,7 @@ type NotificationInput = {
   /** When true, title/body are locale keys; params supplies interpolation. */
   i18n?: boolean;
   params?: Record<string, unknown>;
+  action?: "open_logs";
 };
 
 function loadLocalNotifications(): Notification[] {
@@ -45,6 +48,7 @@ function loadLocalNotifications(): Notification[] {
         target: n.target ?? "local",
         read: Boolean(n.read),
         local: true,
+        action: n.action === "open_logs" ? ("open_logs" as const) : undefined,
       }));
   } catch {
     return [];
@@ -134,6 +138,7 @@ class NotificationStore {
       local: true,
       i18n: input.i18n,
       params: input.params,
+      action: input.action,
     };
     this.localNotifications = [notification, ...this.localNotifications].slice(0, MAX_LOCAL_NOTIFICATIONS);
     saveLocalNotifications(this.localNotifications);

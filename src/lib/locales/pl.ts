@@ -3886,8 +3886,6 @@ const pl: Record<string, string> = {
   "settings.developer.title": "Deweloper",
   "settings.developer.force_checkpoints": "Wymuś pokazywanie zakładki Checkpoint",
   "settings.developer.force_checkpoints_desc": "Pokazuje zakładkę Checkpoint w dolnym panelu nawet gdy zainstalowano mniej niż 10 checkpointów.",
-  "settings.developer.terminal_log": "Pokaż panel dziennika terminala",
-  "settings.developer.terminal_log_desc": "Dodaje podgląd dziennika na żywo do paska bocznego, pokazując dane wyjściowe ComfyUI i komunikaty aplikacji. Przydatne do diagnozowania błędów.",
   "settings.restart_required": "Wymaga ponownego uruchomienia ComfyUI, aby wprowadzić zmiany.",
 
   "settings.gpu.loading": "Ładowanie informacji o GPU…",
@@ -6768,5 +6766,24 @@ const pl: Record<string, string> = {
   "extension_import.media_loaded": "Wczytano multimedia z przegladarki",
   "extension_import.gallery_not_found": "Nie znaleziono obrazu w galerii",
   "extension_import.action_failed": "Nie udalo sie wykonac akcji rozszerzenia przegladarki",
+
+  "nav.logs": "Dzienniki",
+  "shortcuts.action.terminal_log": "Przelacz podglad dziennikow",
+  "terminal.tab_console": "Konsola",
+  "terminal.filter_placeholder": "Filtruj...",
+  "terminal.errors_only": "Bledy",
+  "terminal.errors_only_title": "Pokazuj tylko bledy i slady stosu",
+  "terminal.export_btn": "eksportuj",
+  "terminal.export_title": "Eksportuj pelny pakiet diagnostyczny",
+  "terminal.copied_btn": "skopiowano",
+  "terminal.empty_filtered": "Brak pasujacych linii dziennika.",
+  "terminal.empty_console": "Brak komunikatow konsoli przegladarki.",
+  "terminal.view_logs": "Zobacz dzienniki",
+  "terminal.open_logs": "Otworz dzienniki na zywo",
+  "notifications.generation_failed.title": "Generowanie nie powiodlo sie",
+  "notifications.generation_lost.title": "Generowanie utracone",
+  "notifications.oom_restart.title": "Brak pamieci VRAM - restart ComfyUI",
+  "preview.generation_failed": "Generowanie nie powiodlo sie",
+  "preview.dismiss_error": "Zamknij blad",
 };
 export default pl;

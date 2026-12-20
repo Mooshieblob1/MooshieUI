@@ -3645,8 +3645,6 @@ const ja: Record<string, string> = {
   "settings.developer.title": "Developer",
   "settings.developer.force_checkpoints": "Force-show checkpoints tab",
   "settings.developer.force_checkpoints_desc": "Shows the Checkpoints tab in the bottom panel even when fewer than 10 checkpoints are installed.",
-  "settings.developer.terminal_log": "Show terminal log panel",
-  "settings.developer.terminal_log_desc": "Adds a live log viewer to the sidebar showing ComfyUI output and app messages. Useful for diagnosing errors.",
   "settings.restart_required": "反映するには ComfyUI の再起動が必要です。",
 
   "settings.gpu.loading": "GPU 情報を読み込み中…",
@@ -6754,5 +6752,24 @@ const ja: Record<string, string> = {
   "extension_import.media_loaded": "ブラウザからメディアを読み込みました",
   "extension_import.gallery_not_found": "ギャラリーに画像が見つかりませんでした",
   "extension_import.action_failed": "ブラウザ拡張機能のアクション処理に失敗しました",
+
+  "nav.logs": "ログ",
+  "shortcuts.action.terminal_log": "ライブログ表示の切り替え",
+  "terminal.tab_console": "コンソール",
+  "terminal.filter_placeholder": "フィルター...",
+  "terminal.errors_only": "エラーのみ",
+  "terminal.errors_only_title": "エラーとトレースバックのみを表示",
+  "terminal.export_btn": "エクスポート",
+  "terminal.export_title": "診断ログをすべてエクスポート",
+  "terminal.copied_btn": "コピー済み",
+  "terminal.empty_filtered": "一致するログ行がありません。",
+  "terminal.empty_console": "ブラウザコンソールのメッセージはまだありません。",
+  "terminal.view_logs": "ログを見る",
+  "terminal.open_logs": "ライブログを開く",
+  "notifications.generation_failed.title": "生成に失敗しました",
+  "notifications.generation_lost.title": "生成が失われました",
+  "notifications.oom_restart.title": "VRAM不足 - ComfyUIを再起動中",
+  "preview.generation_failed": "生成に失敗しました",
+  "preview.dismiss_error": "エラーを閉じる",
 };
 export default ja;

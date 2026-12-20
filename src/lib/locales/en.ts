@@ -3970,8 +3970,6 @@ const en: Record<string, string> = {
   "settings.developer.title": "Developer",
   "settings.developer.force_checkpoints": "Force-show checkpoints tab",
   "settings.developer.force_checkpoints_desc": "Shows the Checkpoints tab in the bottom panel even when fewer than 10 checkpoints are installed.",
-  "settings.developer.terminal_log": "Show terminal log panel",
-  "settings.developer.terminal_log_desc": "Adds a live log viewer to the sidebar showing ComfyUI output and app messages. Useful for diagnosing errors.",
   "settings.restart_required": "Requires a restart of ComfyUI to take effect.",
 
   "settings.gpu.loading": "Loading GPU info…",
@@ -6683,5 +6681,24 @@ const en: Record<string, string> = {
   "extension_import.media_loaded": "Loaded media from browser",
   "extension_import.gallery_not_found": "Image not found in gallery",
   "extension_import.action_failed": "Failed to handle browser extension action",
+
+  "nav.logs": "Logs",
+  "shortcuts.action.terminal_log": "Toggle live logs",
+  "terminal.tab_console": "Console",
+  "terminal.filter_placeholder": "Filter...",
+  "terminal.errors_only": "Errors",
+  "terminal.errors_only_title": "Show only errors and tracebacks",
+  "terminal.export_btn": "export",
+  "terminal.export_title": "Export full diagnostic bundle",
+  "terminal.copied_btn": "copied",
+  "terminal.empty_filtered": "No matching log lines.",
+  "terminal.empty_console": "No browser console messages yet.",
+  "terminal.view_logs": "View logs",
+  "terminal.open_logs": "Open Live Logs",
+  "notifications.generation_failed.title": "Generation failed",
+  "notifications.generation_lost.title": "Generation lost",
+  "notifications.oom_restart.title": "Out of VRAM - restarting ComfyUI",
+  "preview.generation_failed": "Generation failed",
+  "preview.dismiss_error": "Dismiss error",
 };
 export default en;
