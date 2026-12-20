@@ -78,3 +78,25 @@ export function escapeEmphasisMarks(text: string): string {
 export function unescapeEmphasisMarks(text: string): string {
   return text.replace(/\\([+-])/g, "$1");
 }
+
+/**
+ * Format a Danbooru-style tag name for insertion into a prompt box.
+ *
+ * Replaces underscores with spaces, optionally escapes parentheses (`\(` / `\)`)
+ * for backends where bare parens trigger attention weighting (ComfyUI/A1111), and
+ * runs `escapeEmphasisMarks` last so trailing `+`/`-` runs survive send-time
+ * InvokeAI emphasis parsing (e.g. ComfyUI `moon knight \(disney+\)` is shielded
+ * by `\)`, whereas NovelAI `moon knight (disney\+)` escapes the `+` until
+ * `translatePromptWeightSyntax(..., "novelai")` strips `\+` back to `+`).
+ */
+export function formatTagForPrompt(
+  name: string,
+  options?: { escapeParens?: boolean },
+): string {
+  const escapeParens = options?.escapeParens ?? true;
+  const spaced = name.replace(/_/g, " ");
+  const withParens = escapeParens
+    ? spaced.replace(/\(/g, "\\(").replace(/\)/g, "\\)")
+    : spaced;
+  return escapeEmphasisMarks(withParens);
+}

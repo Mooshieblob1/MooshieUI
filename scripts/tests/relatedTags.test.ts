@@ -9,12 +9,20 @@ test("normalizePromptTag strips weights, emphasis and underscores", () => {
   assert.equal(normalizePromptTag("-1::hat::"), "hat");
   assert.equal(normalizePromptTag("[blurry]"), "blurry");
   assert.equal(normalizePromptTag("hatsune_miku_\\(append\\)"), "hatsune miku (append)");
+  assert.equal(normalizePromptTag("alien (movie)"), "alien (movie)");
+  assert.equal(normalizePromptTag("1.2::alien (movie)::"), "alien (movie)");
+  assert.equal(normalizePromptTag("{{alien (movie)}}"), "alien (movie)");
+  assert.equal(normalizePromptTag("(alien (movie):1.2)"), "alien (movie)");
+  assert.equal(normalizePromptTag("vertin (reverse:1999)"), "vertin (reverse:1999)");
   assert.equal(normalizePromptTag(" ( ) "), "");
 });
 
 test("promptTagSet collects every tag across lines", () => {
   const set = promptTagSet("1girl, (red hair:1.1)\n{smile}");
   assert.deepEqual([...set].sort(), ["1girl", "red hair", "smile"]);
+  const groupSet = promptTagSet("1girl, alien (movie), (a, hatsune miku (vocaloid):1.2)");
+  assert.ok(groupSet.has("alien (movie)"));
+  assert.ok(groupSet.has("hatsune miku (vocaloid)"));
 });
 
 test("insertTagAfter puts the tag after the selected one", () => {

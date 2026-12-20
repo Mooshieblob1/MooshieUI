@@ -3,7 +3,21 @@ import test from "node:test";
 import { getUnknownTagRanges } from "../../src/lib/utils/promptSpellcheck.ts";
 
 // A tiny stand-in for the Danbooru taglist, normalized the way the store does it.
-const KNOWN = new Set(["1girl", "2girls", "solo", "smile", "rain", "night", "hat", "silver_hair", "hug", "headpat", "long_hair"]);
+const KNOWN = new Set([
+  "1girl",
+  "2girls",
+  "solo",
+  "smile",
+  "rain",
+  "night",
+  "hat",
+  "silver_hair",
+  "hug",
+  "headpat",
+  "long_hair",
+  "alien_(movie)",
+  "vertin_(reverse:1999)",
+]);
 const isKnown = (name: string) => KNOWN.has(name.toLowerCase().trim().replace(/\s+/g, "_"));
 
 function flagged(raw: string, dialect: "danbooru" | "novelai" = "danbooru"): string[] {
@@ -52,4 +66,11 @@ test("NovelAI-only tokens stay unknown to the danbooru dialect", () => {
 test("the caret's piece is never flagged", () => {
   const raw = "1girl, smie";
   assert.deepEqual(getUnknownTagRanges(raw, isKnown, raw.length, "danbooru"), []);
+});
+
+test("unescaped Danbooru parenthesized tags validate in novelai dialect", () => {
+  assert.deepEqual(
+    flagged("1girl, alien (movie), vertin (reverse:1999), 1.2::alien (movie)::", "novelai"),
+    [],
+  );
 });

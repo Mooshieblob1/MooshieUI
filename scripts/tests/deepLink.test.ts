@@ -11,7 +11,7 @@ import {
 } from "../../src/lib/utils/deepLink.ts";
 
 const comfyFormat = (tag: string) => `@${artistTagPromptBody(tag)}`;
-const naiFormat = (tag: string) => artistTagPromptBody(tag);
+const naiFormat = (tag: string) => artistTagPromptBody(tag, { escapeParens: false });
 
 test("parses single unweighted artist deep link and optional source", () => {
   const parsed = parseArtistDeepLink("mooshieui://artist?tags=%40dairi&source=anima-gallery");
@@ -50,10 +50,15 @@ test("formats ComfyUI paren-escaped and NovelAI weighted tokens with digit guard
 
   const nai = parsed.tokens.map((t) => formatDeepLinkArtistToken(t, naiFormat, true));
   assert.deepEqual(nai, [
-    "mitsu \\(mitsu art\\)",
-    "1.2::mitsu \\(mitsu art\\)::",
+    "mitsu (mitsu art)",
+    "1.2::mitsu (mitsu art)::",
     "1.2::as109,::",
   ]);
+  assert.equal(artistTagPromptBody("tetsurou_(fe+)", { escapeParens: false }), "tetsurou (fe\\+)");
+  assert.equal(
+    artistTagPromptBody("mitsu_\\(mitsu_art\\)", { escapeParens: false }),
+    "mitsu (mitsu art)",
+  );
 });
 
 test("collapses neutral 1.0 weight and rejects invalid/out-of-range weights", () => {

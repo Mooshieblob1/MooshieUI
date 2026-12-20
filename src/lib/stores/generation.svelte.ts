@@ -2053,7 +2053,7 @@ class GenerationStore {
    * replaced rather than doubled.
    */
   formatArtistTag(tag: string): string {
-    return this.artistTagPrefix + artistTagPromptBody(tag);
+    return this.artistTagPrefix + artistTagPromptBody(tag, { escapeParens: !this.isNovelAi });
   }
 
   /** Character prompts that would actually be sent. */
@@ -4424,7 +4424,11 @@ class GenerationStore {
         steps: this.novelAiFaceDetailSteps,
       },
       multi_char_pr: { ...this.novelaiSettings.multi_char_pr },
-      characters,
+      characters: characters.map((c) => ({
+        ...c,
+        prompt: translatePromptWeightSyntax(c.prompt, "novelai"),
+        negative_prompt: translatePromptWeightSyntax(c.negative_prompt, "novelai"),
+      })),
       model: this.checkpoint,
       action,
       outpaint_upscale_2x: false,
