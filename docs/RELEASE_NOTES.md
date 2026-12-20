@@ -1,3 +1,17 @@
+## What's New in v2.4.30
+
+### Live Logs
+- **Live terminal log drawer**: open it any time from the sidebar **Logs** button (`Ctrl+Shift+L`), **Settings → About → Troubleshooting → Open Live Logs**, the mobile **More** menu, or the **View logs** link on error toasts, notifications and preview banners. ComfyUI's full output now streams into the log, the drawer has **ComfyUI**, **App** and **Console** tabs with an **Errors** filter, and generation failures (execution errors, lost generations, OOM restarts) persist as a dismissible banner and notification history instead of disappearing with the toast.
+
+### Prompt & Scene Handling
+- **Requests pass through as written**: the enhance flows, Prompt Assistant and the scene pipeline no longer rewrite or filter requests for minor characters. Saved-character tags and keyframe tags go through unchanged, the SFW/explicit rating still steers the NovelAI vocabulary block, and provider refusals surface as they are. The **Minors rule** option and the scene's **This character is a minor** flag are gone from the UI.
+- **NovelAI tag parentheses**: autocomplete, Related Tags and spellcheck now insert Danbooru tags with unescaped parentheses in NovelAI mode (`alien (movie)` instead of `alien \(movie\)`); ComfyUI and A1111 escaping is unchanged.
+
+### ComfyUI v0.49.0
+- **Pin updated to v0.49.0**: brings ACE Music V1 Flash, Seamless Tiling nodes (Flux, Ideogram, Krea, MOSS, Qwen Image, Z image and Minimax Image), Spark attention on 20/16-series GPUs, FLUX 3.1 video nodes, plus fixes and optimizations.
+
+---
+
 ## What's New in v2.4.29
 
 v2.4.28 was tagged but never published. Everything below ships in this release, including the changes from v2.4.28.
