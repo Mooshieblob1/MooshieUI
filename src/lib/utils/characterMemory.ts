@@ -556,12 +556,46 @@ export interface MemoryCandidate {
   memory: readonly CharacterMemoryFile[];
 }
 
+function stripCommentsAndSuppressions(text: string): string {
+  return text
+    .normalize("NFKC")
+    .replace(/(^|[\s,])\/\/[^\n]*/g, "$1 ")
+    .replace(/-\d*(?:\.\d+)?::[\s\S]*?::/g, " ");
+}
+
+function escapeRegExp(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function matchesFullCharacterName(name: string, cleanLowerText: string): boolean {
+  const full = name.normalize("NFKC").trim().toLowerCase();
+  if (!full) return false;
+  const bare = full.replace(/\([^)]*\)/g, " ").replace(/\s+/g, " ").trim();
+  const phrases = bare && bare !== full ? [full, bare] : [full];
+  for (const phrase of phrases) {
+    if (/[^\x00-\x7F]/u.test(phrase) && !/[a-z0-9]/i.test(phrase)) {
+      if (cleanLowerText.includes(phrase)) return true;
+      continue;
+    }
+    const body = phrase
+      .split(/[\s_-]+/)
+      .filter(Boolean)
+      .map(escapeRegExp)
+      .join("[\\s_-]+");
+    if (!body) continue;
+    const re = new RegExp(`(?<![\\p{L}\\p{N}])${body}(?![\\p{L}\\p{N}])`, "iu");
+    if (re.test(cleanLowerText)) return true;
+  }
+  return false;
+}
+
 /**
- * The cards a request refers to: named in `texts` by any word of their name,
- * or with their saved prompt already in `existing`. One card per memory owner
- * (a variant and its parent share notes), a full-name match first, and at
- * most `MEMORY_REQUEST_CHARACTERS` of them. Each comes with its notes, cut to
- * share `MEMORY_REQUEST_LIMIT` between them, or `MEMORY_NONE`.
+ * The cards a request refers to: named in `texts` by whole phrase or
+ * identifying name words, or with their saved prompt already in `existing`.
+ * One card per memory owner (a variant and its parent share notes), a
+ * full-name match first, and at most `MEMORY_REQUEST_CHARACTERS` of them.
+ * Each comes with its notes, cut to share `MEMORY_REQUEST_LIMIT` between
+ * them, or `MEMORY_NONE`.
  */
 export function memoryForRequest<T extends MemoryCandidate>(
   cards: readonly T[],
@@ -570,14 +604,15 @@ export function memoryForRequest<T extends MemoryCandidate>(
   budget: MemoryBudget = DEFAULT_MEMORY_BUDGET,
   queryHint = "",
 ): (T & { notes: string })[] {
-  const said = texts.filter(Boolean).join("\n");
-  const lowerSaid = said.toLowerCase();
-  const lowerExisting = existing.toLowerCase();
+  const cleanSaid = stripCommentsAndSuppressions(texts.filter(Boolean).join("\n"));
+  const lowerSaid = cleanSaid.toLowerCase();
+  const lowerExisting = stripCommentsAndSuppressions(existing).replace(/\s+/g, " ").toLowerCase();
   const scored: { card: T; full: boolean }[] = [];
   for (const card of cards) {
-    const full = !!card.name.trim() && lowerSaid.includes(card.name.trim().toLowerCase());
-    const inPrompt = !!card.prompt.trim() && lowerExisting.includes(card.prompt.trim().toLowerCase());
-    if (full || inPrompt || namesCharacter(card.name, said)) scored.push({ card, full: full || inPrompt });
+    const full = matchesFullCharacterName(card.name, lowerSaid);
+    const cleanPrompt = stripCommentsAndSuppressions(card.prompt).replace(/\s+/g, " ").trim().toLowerCase();
+    const inPrompt = cleanPrompt.length >= 8 && lowerExisting.includes(cleanPrompt);
+    if (full || inPrompt || namesCharacter(card.name, cleanSaid)) scored.push({ card, full: full || inPrompt });
   }
   scored.sort((a, b) => Number(b.full) - Number(a.full));
   const owners = new Set<string>();

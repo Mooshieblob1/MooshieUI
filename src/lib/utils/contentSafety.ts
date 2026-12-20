@@ -65,11 +65,20 @@ const MINOR_TERMS_CJK = [
 
 /** Phrases that contain a minor term but mean something else. */
 const MINOR_FALSE_FRIENDS = [
-  /\bbaby[\s_-]*(?:blue|pink|doll|dolls|powder|breath|carrot|carrots|grand|bump)\b/giu,
-  /\bbabydoll\b/giu,
-  /\bkid[\s_-]*gloves?\b/giu,
-  /\bminor[\s_-]*(?:changes?|tweaks?|edits?|details?|adjustments?|fix(?:es)?|issues?|problems?|injur(?:y|ies)|cuts?|bruises?|scratch(?:es)?|keys?|chords?|scales?|characters?|roles?|npcs?|deit(?:y|ies)|gods?|league|arcana|planets?|differences?|flaws?|errors?|mistakes?|things?|parts?|spoilers?|variations?|improvements?|updates?)\b/giu,
-  /ロリータ/gu,
+  /(?<![\p{L}\p{N}])baby(?:['\u2019]s[\s_-]*breath|[\s_-]*(?:blue|pink|doll|dolls|powder|breath|carrot|carrots|grand|bump|hairs?|oil|steps?))(?![\p{L}\p{N}])/giu,
+  /(?<![\p{L}\p{N}])babydoll(?![\p{L}\p{N}])/giu,
+  /(?<![\p{L}\p{N}])kid[\s_-]*gloves?(?![\p{L}\p{N}])/giu,
+  /(?<![\p{L}\p{N}])minor[\s_-]*(?:changes?|tweaks?|edits?|details?|adjustments?|fix(?:es)?|issues?|problems?|injur(?:y|ies)|cuts?|bruises?|scratch(?:es)?|keys?|chords?|scales?|characters?|roles?|npcs?|deit(?:y|ies)|gods?|league|arcana|planets?|differences?|flaws?|errors?|mistakes?|things?|parts?|spoilers?|variations?|improvements?|updates?|damage|wear|tear|stains?|marks?|scuffs?|cracks?|dents?|burns?|wounds?|scars?|bleeding|sweat|blush|glow|lighting|shadows?|reflections?|wrinkles?|creases?|folds?|shifts?|tilts?|turns?|pose|expressions?|smiles?|smirks?|frowns?|amount|degree|bit|touch|hints?|notes?|elements?|accents?|accessories|props?|background|text|cleanups?|polish|refinements?|modifications?|revisions?|corrections?|alterations?|additions?|removals?|reductions?|increases?|bumps?|boosts?|delays?|setbacks?|inconveniences?|annoyances?|discomfort|pain|detours?|magic|spells?|curses?|charms?|blessings?|spirits?|demons?|nobles?|houses?|lords?|officials?|villains?|antagonists?|factions?|clans?|guilds?|quests?|events?|scenes?|plots?|arcs?|points?|factors?|effects?|impacts?|influences?)(?![\p{L}\p{N}])/giu,
+  /(?<![\p{L}\p{N}])(?:key[\s_-]+of[\s_-]+[a-g](?:[#♯b♭]|[\s_-]*(?:sharp|flat))?|[b-g](?:[#♯b♭]|[\s_-]*(?:sharp|flat))?|[a-g](?:[#♯b♭]|[\s_-]+(?:sharp|flat)))[\s_-]+minor(?![\p{L}\p{N}])/giu,
+  /(?<![\p{L}\p{N}])(?:asia|ursa|canis|leo)[\s_-]+minor(?![\p{L}\p{N}])/giu,
+  /(?<![\p{L}\p{N}])(?:an?[\s_-]+)?(?:only|eldest|oldest|middle|youngest)[\s_-]+child(?![\p{L}\p{N}])/giu,
+  /(?<![\p{L}\p{N}])(?:when|since)[\s_-]+(?:she|he|they)[\s_-]+(?:was|were)[\s_-]+(?:still[\s_-]+)?(?:a[\s_-]+)?(?:child|kid|teenager|teen|little[\s_-]+(?:girl|boy)|young[\s_-]+(?:girl|boy)|schoolgirl|schoolboy|high[\s_-]+schooler|middle[\s_-]+schooler)(?![\p{L}\p{N}])/giu,
+  /(?<![\p{L}\p{N}])child['\u2019]?s[\s_-]+play(?![\p{L}\p{N}])/giu,
+  /(?<![\p{L}\p{N}])poster[\s_-]+child(?![\p{L}\p{N}])/giu,
+  /(?<![\p{L}\p{N}])(?:dragon|ice|stone|bronze|iron|dark|middle|golden|silver|modern|new|space|information|atomic|victorian|gilded|heroic|mythic|imperial|first|second|third|fourth)[\s_-]+age[\s_:-]*\d{1,2}(?![\p{L}\p{N}])/giu,
+  /(?<![\p{L}\p{N}])(?:\d{1,2}[\s_-]*(?:years?|yrs?)[\s_-]*old|aged[\s_-]+\d{1,2}(?:[\s_-]*(?:years?|yrs?|months?|days?))?)[\s_-]+(?:whiskey|whisky|scotch|bourbon|rum|wine|brandy|cognac|cheese|beef|steak|vinegar|sake|tea)(?![\p{L}\p{N}])/giu,
+  /(?<![\p{L}\p{N}])\d{1,2}[\s_-]*(?:years?|yrs?)[\s_-]*old[\s_-]+(?:car|truck|house|building|tree|oak|pine|dog|cat|kitten|puppy|horse|bird|painting|photo|photograph|book|sword|blade|guitar|piano|camera|watch|clock|ruins?|temple|shrine|bridge|bottle|cask|barrel)(?![\p{L}\p{N}])/giu,
+  /(?:ゴスロリ|甘ロリ|クラロリ|和ロリ|姫ロリ|ロリータ|ロリィタ|ロリポップ|カロリー|フロリダ|グロリア|ブロリー|トロリー|クロリス|マロリー|로리타|칼로리|플로리다|글로리아|브롤리|롤리팝)/gu,
 ];
 
 /**
@@ -91,7 +100,8 @@ const EXPLICIT_TERMS = [
   "grope", "groped", "groping", "fondle", "fondling", "pantyshot", "panty shot",
   "upskirt", "downblouse", "cameltoe", "spread pussy", "bdsm", "sex toy",
   "vibrator", "dildo", "aroused", "arousal", "horny", "undressed", "unclothed",
-  "striptease", "rating:explicit", "rating:questionable",
+  "striptease", "clothes lift", "shirt up", "skirt lift", "clothes pulled aside",
+  "panties aside", "wardrobe malfunction", "rating:explicit", "rating:questionable",
 ];
 
 /**
@@ -111,18 +121,36 @@ const SUGGESTIVE_TERMS = [
 
 /**
  * Exposure tags that start with a negation but are themselves explicit
- * ("no panties" means none are worn), so they count whatever precedes them.
+ * ("no panties" means none are worn), so they count unless preceded by an
+ * explicit removal/avoidance verb.
  */
 const EXPOSURE_PHRASES = [
-  "no panties", "no bra", "no underwear", "no clothes", "no pants", "without clothes",
-  "without panties", "without underwear", "clothes lift", "shirt up", "skirt lift",
-  "clothes pulled aside", "panties aside", "wardrobe malfunction",
+  "no panties", "no bra", "no underwear", "no clothes", "no pants",
+  "without clothes", "without panties", "without underwear",
 ];
+
+const EXPOSURE_CANCEL_PREFIXES = new Set([
+  "avoid", "avoiding", "remove", "removed", "removing", "delete", "deleting",
+  "drop", "stop", "never",
+]);
 
 /** Phrases that contain a sexual term but mean something else. */
 const SEXUAL_FALSE_FRIENDS = [
   /\bbreast[\s_-]*(?:pockets?|plates?|stroke)\b/giu,
   /\bchicken[\s_-]*breasts?\b/giu,
+  /(?<![\p{L}\p{N}])nude[\s_-]+(?:lipstick|lip[\s_-]*gloss|nails?|nail[\s_-]*polish|makeup|make[\s_-]*up|heels?|pumps?|shoes?|sandals?|flats?|stockings?|pantyhose|tights?|beige|pink|brown|tan|tone|toned|tones|shade|shades|color|colour|palette)(?![\p{L}\p{N}])/giu,
+  /(?<![\p{L}\p{N}])naked[\s_-]+(?:eye|eyes|flame|flames|bulb|bulbs|light[\s_-]*bulb|light[\s_-]*bulbs|blade|blades|sword|swords|steel|truth|wire|wires)(?![\p{L}\p{N}])/giu,
+  /(?<![\p{L}\p{N}])bottomless[\s_-]+(?:pit|pits|abyss|chasm|void|cup|cups|coffee|tea|mug|mugs|glass|bag|bags|pouch|pocket|stomach|appetite|well)(?![\p{L}\p{N}])/giu,
+  /(?<![\p{L}\p{N}])pussy[\s_-]+(?:willow|willows|bow|bows|cat|cats)(?![\p{L}\p{N}])/giu,
+  /(?<![\p{L}\p{N}])rape[\s_-]+(?:blossoms?|flowers?|fields?|seed|seeds|oil)(?![\p{L}\p{N}])/giu,
+  /(?<![\p{L}\p{N}])(?:(?:magna|summa)[\s_-]+)?cum[\s_-]+laude(?![\p{L}\p{N}])/giu,
+  /(?<![\p{L}\p{N}])xxx[\s_-]+holic(?![\p{L}\p{N}])/giu,
+  /(?<![\p{L}\p{N}])(?:button(?:ed|ing|s)?|zip(?:ped|ping|s)?|fasten(?:ed|ing|s)?|do(?:ing)?)[\s_-]+(?:(?:her|his|their|the|a)[\s_-]+)?shirt[\s_-]+up(?![\p{L}\p{N}])/giu,
+  /(?<![\p{L}\p{N}])(?:(?:aged?|over|above|turn(?:ed|ing)?|make[\s_-]+(?:her|him|them)|age[\s_-]+(?:her|him|them)[\s_-]+up[\s_-]+to|at[\s_-]+least)[\s_-]+18\+|18\+[\s_-]*(?:years?[\s_-]*old|yrs?[\s_-]*old|y\/?o|years?|adults?|only[\s_-]+adults?))(?![\p{L}\p{N}])/giu,
+  /(?<![\p{L}\p{N}])(?:kick|bad|smart|hard|half|wise|dumb|jack)[\s_-]+ass(?![\p{L}\p{N}])/giu,
+  /(?<![\p{L}\p{N}])explicit[\s_-]+(?:instructions?|details?|rules?|steps?|direction|directions|request|permission|consent)(?![\p{L}\p{N}])/giu,
+  /(?<![\p{L}\p{N}])stripping[\s_-]+(?:paint|wallpaper|bark|wire|wires|metal|rust|varnish)(?![\p{L}\p{N}])/giu,
+  /(?:ピエロ|イエロー|イエロ|アエロ|シエロ|ハイエロファント|누드톤)/gu,
 ];
 
 const SEXUAL_TERMS_CJK = [
@@ -139,6 +167,10 @@ const NEGATIONS = new Set([
 const FILLER = new Set([
   "a", "an", "any", "the", "visible", "of", "all", "every", "more", "it", "make", "too", "so", "very",
   "actually", "really", "even", "longer", "considered",
+  "her", "him", "them", "this", "that", "these", "those", "be", "being", "get", "getting",
+  "become", "becoming", "draw", "drawing", "show", "showing", "add", "adding", "include", "including",
+  "put", "putting", "have", "having", "use", "using", "keep", "look", "looking", "seem",
+  "explicit", "sexual", "overt", "full", "partial", "frontal", "bare", "mere", "slight", "than", "out",
 ]);
 /** Words that carry a negation on to the next term: "not a child or a teenager". */
 const LIST_JOINERS = new Set(["or", "nor", "and", "a", "an"]);
@@ -209,7 +241,100 @@ const GENERIC_SINGLE_NAME_WORDS = new Set([
   "senpai", "sensei", "for", "with", "from", "into", "over", "under",
   "girls", "boys", "woman", "man", "baby", "sister", "brother", "twin",
   "twins", "mother", "father", "mom", "dad",
+  "first", "second", "third", "last", "image", "images", "reference", "attached", "frame",
+  "league", "legends", "genshin", "impact", "honkai", "rail", "zenless", "zone",
+  "wuthering", "waves", "arknights", "azur", "lane", "fate", "granblue", "fantasy",
+  "touhou", "pokemon", "persona", "emblem", "overwatch", "valorant", "minecraft",
+  "nikke", "goddess", "victory", "umamusume", "hololive", "nijisanji", "vtuber",
+  "vocaloid", "idolmaster", "lovelive", "limbus", "company", "frontline", "alchemy",
+  "tales", "cookie", "brawl", "clash", "royale", "guilty", "gear", "blazblue",
+  "skullgirls", "xenoblade", "chronicles", "atelier", "disgaea", "danganronpa",
+  "undertale", "deltarune", "stardew", "digimon", "yugioh", "shadowverse",
+  "warhammer", "skyrim", "fallout", "witcher", "portal", "fortress", "bleach",
+  "piece", "evangelion", "gundam", "geass", "fullmetal", "alchemist", "attack",
+  "titan", "jujutsu", "kaisen", "chainsaw", "apothecary", "diaries", "dungeon",
+  "delicious", "rezero", "konosuba", "overlord", "monogatari", "precure",
+  "aikatsu", "pripara", "symphogear", "cardcaptor", "railgun", "nichijou",
+  "azumanga", "camp", "dropout", "quintuplets", "girlfriend", "beats", "busters",
+  "abyss", "promised", "neverland", "lustrous", "ghibli", "spirited", "delivery",
+  "cutie", "cuties", "bewitching", "pajama", "pajamas", "sweetheart", "porcelain",
+  "groove", "faerie", "court", "coven", "covenant", "broken", "noon", "fright",
+  "demons", "anima", "eclipse", "elder", "woodland", "meadow", "valley", "desert",
+  "arctic", "tropical", "urban", "medieval", "victorian", "traditional", "carnival",
+  "circus", "theater", "theatre", "stage", "concert", "opera", "ballet", "sports",
+  "sporty", "athletic", "gym", "tennis", "soccer", "baseball", "basketball",
+  "volleyball", "racing", "racer", "driver", "pilot", "sailor", "pirate",
+  "cowboy", "cowgirl", "sheriff", "outlaw", "bandit", "mercenary", "soldier",
+  "trooper", "marine", "sniper", "gunner", "scout", "spy", "healer", "bard",
+  "druid", "shaman", "necromancer", "warlock", "enchanter", "enchantress",
+  "summoner", "tamer", "valkyrie", "templar", "crusader", "inquisitor", "warden",
+  "sentinel", "protector", "defender", "keeper", "watcher", "seeker", "walker",
+  "runner", "dreamer", "weaver", "smith", "slayer", "reaper", "stalker",
+  "strider", "swimmer", "skater", "boxer", "fencer", "duelist", "swordsman",
+  "swordswoman", "engineer", "mechanic", "scientist", "researcher", "scholar",
+  "professor", "librarian", "oracle", "prophet", "seer", "sage", "hermit",
+  "nomad", "wanderer", "traveler", "traveller", "explorer", "adventurer",
+  "merchant", "trader", "barista", "baker", "cook", "farmer", "gardener",
+  "florist", "tailor", "painter", "musician", "pianist", "violinist", "guitarist",
+  "actor", "actress", "model", "host", "hostess", "guide", "clerk", "secretary",
+  "manager", "director", "president", "mayor", "minister", "judge", "lawyer",
+  "guard", "guards", "police", "inspector", "detective", "firefighter", "surgeon",
+  "coach", "trainer", "mentor", "apprentice", "rookie", "veteran", "elite",
+  "junior", "senior", "classmate", "partner", "friend", "friends", "rival",
+  "boss", "companion", "familiar", "pet", "mascot", "beige", "cream", "ebony",
+  "obsidian", "charcoal", "slate", "ash", "ashen", "bronze", "copper", "brass",
+  "platinum", "chrome", "titanium", "metallic", "glossy", "matte", "shiny",
+  "sparkling", "glitter", "glowing", "luminous", "radiant", "shimmering",
+  "transparent", "translucent", "clear", "velvet", "silk", "silky", "satin",
+  "lace", "lacy", "frilly", "ruffled", "pleated", "plaid", "striped", "spotted",
+  "checkered", "knitted", "denim", "leather", "latex", "vinyl", "rubber", "mesh",
+  "sheer", "cotton", "wool", "linen", "fur", "furry", "fluffy", "fuzzy", "plush",
+  "plushie", "feather", "feathered", "feathers", "scale", "scales", "spiked",
+  "belted", "barefoot", "sleeveless", "cropped", "oversized", "fitted", "tight",
+  "loose", "flowing", "tattered", "torn", "ripped", "wet", "sunny", "rainy",
+  "snowy", "icy", "frosty", "windy", "stormy", "misty", "foggy", "cloudy",
+  "gloomy", "eerie", "spooky", "creepy", "fierce", "savage", "wicked", "sinister",
+  "grim", "stern", "calm", "serene", "peaceful", "gentle", "kind", "cheerful",
+  "playful", "smug", "proud", "bold", "brave", "elegant", "graceful", "regal",
+  "majestic", "grand", "epic", "mythic", "mythical", "heavenly", "angelic",
+  "demonic", "infernal", "fiery", "blazing", "burning", "flaming", "frozen",
+  "glacial", "electric", "sonic", "plasma", "laser", "atomic", "toxic",
+  "venomous", "poison", "virtual", "digital", "pixel", "glitch", "hologram",
+  "techno", "electro", "synth", "silent", "quiet", "loud", "blouse", "vest",
+  "cardigan", "tunic", "poncho", "shawl", "corset", "camisole", "turtleneck",
+  "blazer", "tuxedo", "shorts", "pants", "jeans", "leggings", "tights",
+  "stockings", "pantyhose", "socks", "thighhighs", "boots", "shoes", "heels",
+  "sneakers", "sandals", "slippers", "gloves", "mittens", "gauntlets", "sleeves",
+  "belt", "sash", "obi", "tie", "necktie", "bowtie", "collar", "choker",
+  "necklace", "pendant", "amulet", "brooch", "pin", "badge", "medal", "earring",
+  "earrings", "bracelet", "ring", "rings", "glasses", "sunglasses", "goggles",
+  "visor", "eyepatch", "headband", "hairband", "hairpin", "hairclip", "beret",
+  "beanie", "bonnet", "veil", "bandana", "helmet", "circlet", "wreath",
+  "garland", "bow", "bows", "bell", "bells", "lantern", "lamp", "candle",
+  "torch", "umbrella", "parasol", "fan", "bag", "purse", "backpack", "book",
+  "tome", "grimoire", "scroll", "card", "cards", "tarot", "dice", "coin", "key",
+  "keys", "chain", "chains", "rope", "whip", "sword", "blade", "katana",
+  "dagger", "knife", "axe", "hammer", "spear", "halberd", "scythe", "staff",
+  "wand", "scepter", "orb", "shield", "gun", "pistol", "rifle", "cannon",
+  "crossbow", "arrow",
 ]);
+
+/** Non-character tag/idiom phrases that overlap real character names (Ruby, Violet, Amber, Poppy, etc.). */
+const NON_CHAR_PHRASE_EXCLUSIONS = [
+  /(?<![\p{L}\p{N}])(?:amber|violet|ruby|jade|pearl|hazel|emerald|sapphire|ivory|raven|rose|lily|poppy|daisy|iris|crystal|dawn|holly|ivy)[\s_-]+(?:eyes?|hair|lips?|lipstick|nails?|skin|tint|tinted|tone|toned|hue|shade|glow|glowing|light|lighting|sky|clouds?|aura|flames?|fire|gold|silver|red|blue|green|white|black|pink|yellow|purple|brown|colored|coloured|necklace|earrings?|pendant|bracelet|ring|choker|brooch|tiara|crown|wreath|garland|corsage|bush|bushes|garden|gardens|vine|vines|thorns?|pad|pads|leaf|leaves|berry|berries|wood|woods|ball|cave|clear|shard|shards|window|background|in[\s_-]+mouth|in[\s_-]+hair|of[\s_-]+the[\s_-]+valley)(?![\p{L}\p{N}])/giu,
+  /(?<![\p{L}\p{N}])(?:red|white|black|blue|pink|yellow|single|wilted|dried|potted)[\s_-]+(?:rose|roses|lily|lilies|poppy|poppies|daisy|daisies)(?![\p{L}\p{N}])/giu,
+  /(?<![\p{L}\p{N}])(?:(?:red[\s_-]+)?spider|water|calla|tiger|easter)[\s_-]+lily(?![\p{L}\p{N}])/giu,
+  /(?<![\p{L}\p{N}])poison[\s_-]+ivy(?![\p{L}\p{N}])/giu,
+  /(?<![\p{L}\p{N}])holding[\s_-]+a[\s_-]+(?:rose|lily|poppy|daisy|iris|violet|holly)(?![\p{L}\p{N}])/giu,
+  /(?<![\p{L}\p{N}])holding_(?:rose|lily|poppy|daisy|iris|violet|holly)(?![\p{L}\p{N}])/giu,
+  /(?<![\p{L}\p{N}])(?:at|early|before|until|crack[\s_-]+of)[\s_-]+dawn(?![\p{L}\p{N}])/giu,
+  /(?<![\p{L}\p{N}])(?:detailed|constricted|dilated|slit|cat|goat|glowing)[\s_-]+iris(?![\p{L}\p{N}])/giu,
+  /(?<![\p{L}\p{N}])(?:ice|magic|magical|glowing|floating)[\s_-]+crystal(?![\p{L}\p{N}])/giu,
+  /(?<![\p{L}\p{N}])(?:with|full[\s_-]+of|saving)[\s_-]+grace(?![\p{L}\p{N}])/giu,
+  /(?<![\p{L}\p{N}])(?:in|full[\s_-]+of|lost|no)[\s_-]+hope(?![\p{L}\p{N}])/giu,
+  /(?<![\p{L}\p{N}])(?:leap[\s_-]+of|good|blind)[\s_-]+faith(?![\p{L}\p{N}])/giu,
+  /(?<![\p{L}\p{N}])(?:tears[\s_-]+of|full[\s_-]+of|bundle[\s_-]+of|jump[\s_-]+for|with)[\s_-]+joy(?![\p{L}\p{N}])/giu,
+];
 
 /** Danbooru parenthetical disambiguators that indicate a non-character tag. */
 const NON_CHAR_DISAMBIGUATORS = new Set([
@@ -246,23 +371,50 @@ function termPattern(terms: string[], flags = "giu"): RegExp {
 const MINOR_RE = termPattern(MINOR_TERMS);
 const EXPLICIT_RE = termPattern(EXPLICIT_TERMS);
 const SEXUAL_RE = termPattern([...EXPLICIT_TERMS, ...SUGGESTIVE_TERMS]);
-const EXPOSURE_RE = termPattern(EXPOSURE_PHRASES, "iu");
+const EXPOSURE_RE = termPattern(EXPOSURE_PHRASES, "giu");
 
 /** "12 years old", "12-year-old", "12yo", "aged 12", "age: 9". */
 const AGE_RE =
   /(?<![\p{L}\p{N}])(?:(\d{1,2})[\s_-]*(?:years?|yrs?)[\s_-]*old|(\d{1,2})[\s_-]*y\/?o|aged?[\s_:-]*(\d{1,2}))(?![\p{L}\p{N}])/giu;
 
 /**
- * Text ready for matching: lowercased, with NovelAI's suppression spans
- * (`-1::hat::`) removed, since a negative weight asks for the thing to be
- * kept out.
+ * Text ready for matching: NFKC-normalized with `//` prompt comments and
+ * NovelAI's suppression spans (`-1::hat::`) removed, then lowercased.
  */
 function normalize(text: string): string {
   return text
     .normalize("NFKC")
+    .replace(/(^|[\s,])\/\/[^\n]*/g, "$1 ")
     .toLowerCase()
     .replace(/-\d*(?:\.\d+)?::[\s\S]*?::/g, " ")
     .replace(/n['\u2019]t(?![\p{L}\p{N}])/gu, " not");
+}
+
+/**
+ * Whether the words right before `index` (within the current clause) match one
+ * of `prefixes` after skipping up to four filler words.
+ */
+function hasClausePrefix(
+  text: string,
+  index: number,
+  prefixes: ReadonlySet<string>,
+  allowIdioms: boolean,
+): boolean {
+  const before = text.slice(Math.max(0, index - 64), index);
+  const clause = before.slice(Math.max(...[",", ".", ";", "\n"].map((p) => before.lastIndexOf(p))) + 1);
+  const words = clause.split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+  for (let i = words.length - 1, looked = 0; i >= 0 && looked < 4; i--, looked++) {
+    if (prefixes.has(words[i])) return true;
+    if (
+      allowIdioms &&
+      ((words[i] === "of" && i > 0 && (words[i - 1] === "instead" || words[i - 1] === "rid")) ||
+        (words[i] === "than" && i > 0 && words[i - 1] === "rather"))
+    ) {
+      return true;
+    }
+    if (!FILLER.has(words[i])) return false;
+  }
+  return false;
 }
 
 /**
@@ -270,14 +422,7 @@ function normalize(text: string): string {
  * stops at a comma or full stop, so "no hat, child" still has a child in it.
  */
 function negated(text: string, index: number): boolean {
-  const before = text.slice(Math.max(0, index - 40), index);
-  const clause = before.slice(Math.max(...[",", ".", ";", "\n"].map((p) => before.lastIndexOf(p))) + 1);
-  const words = clause.split(/[^\p{L}\p{N}]+/u).filter(Boolean);
-  for (let i = words.length - 1, looked = 0; i >= 0 && looked < 3; i--, looked++) {
-    if (NEGATIONS.has(words[i])) return true;
-    if (!FILLER.has(words[i])) return false;
-  }
-  return false;
+  return hasClausePrefix(text, index, NEGATIONS, true);
 }
 
 /** The first match of `re` in `text` that is not negated (and passes `keep`), or null. */
@@ -342,8 +487,9 @@ export function explicitTerm(text: string): string | null {
 function findSexual(text: string, re: RegExp): string | null {
   let t = normalize(text);
   for (const ff of SEXUAL_FALSE_FRIENDS) t = t.replace(ff, " ");
-  const exposure = t.match(EXPOSURE_RE);
-  if (exposure) return exposure[0];
+  for (const m of t.matchAll(EXPOSURE_RE)) {
+    if (!hasClausePrefix(t, m.index ?? 0, EXPOSURE_CANCEL_PREFIXES, false)) return m[0];
+  }
   const word = firstAffirmed(re, t);
   if (word) return word;
   return SEXUAL_TERMS_CJK.find((w) => t.includes(w)) ?? null;
@@ -592,7 +738,11 @@ function identifyingNameWords(bare: string): string[] {
 }
 
 function normalizeForCharacter(text: string): string {
-  return normalize(text).replace(/(?<![\p{L}\p{N}])artist:[\p{L}\p{N}_().-]+/gu, " ");
+  let t = normalize(text)
+    .replace(/(?<![\p{L}\p{N}])artist:[ \t]*[\p{L}\p{N}_().-]+/gu, " ")
+    .replace(/\[(?:\d+\s+reference\s+images?\s+(?:was|were)|a\s+first-frame\s+image\s+was)\s+attached\]/giu, " ");
+  for (const re of NON_CHAR_PHRASE_EXCLUSIONS) t = t.replace(re, " ");
+  return t;
 }
 
 function hasNonCharDisambiguator(after: string): boolean {

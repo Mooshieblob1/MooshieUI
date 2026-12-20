@@ -57,3 +57,27 @@ test("buildPendingLearnedFacts filters duplicates and matches owners for review"
   assert.equal(pending[0].fact, "Wears a red scarf in winter");
   assert.equal(pending[0].keep, true);
 });
+
+test("memoryForRequest requires whole-word boundaries and strips prompt comments", () => {
+  const cards = [
+    { id: "rin", ownerId: "rin", name: "Rin", prompt: "1girl, black hair", memory: [file("f1", "notes.md", "Loves ramen")] },
+    { id: "ai", ownerId: "ai", name: "Ai", prompt: "1girl, idol", memory: [file("f2", "notes.md", "Sings on stage")] },
+    { id: "leo", ownerId: "leo", name: "Leo", prompt: "1boy, blonde", memory: [file("f3", "notes.md", "Carries a shield")] },
+    { id: "rem", ownerId: "rem", name: "Rem", prompt: "1girl, blue hair", memory: [file("f4", "notes.md", "Maid uniform")] },
+    { id: "ana", ownerId: "ana", name: "Ana", prompt: "1girl, scarf", memory: [file("f5", "notes.md", "Quiet archer")] },
+    { id: "sakura", ownerId: "sakura", name: "桜", prompt: "1girl, pink kimono", memory: [file("f6", "notes.md", "Fox ears")] },
+    { id: "alice", ownerId: "alice", name: "Alice", prompt: "1girl, mage hat", memory: [file("f7", "notes.md", "Casts ice spells")] },
+    { id: "bob", ownerId: "bob", name: "Bob", prompt: "1boy, jacket", memory: [file("f8", "notes.md", "Wears goggles")] },
+  ];
+
+  assert.deepEqual(
+    memoryForRequest(cards, ["1girl, wearing earrings in spring, long hair in the rain, leotard, remove hat, holding a katana, // Alice"]),
+    [],
+  );
+
+  const realHits = memoryForRequest(cards, ["Rin sitting at a cafe, 桜が笑っている, Alice, Bob"]);
+  assert.deepEqual(
+    realHits.map((c) => c.id),
+    ["rin", "sakura", "alice", "bob"],
+  );
+});
