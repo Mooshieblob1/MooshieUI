@@ -43,9 +43,13 @@
 //!
 //! - **Bare parentheses.** `hatsune_miku_(vocaloid)` is a Danbooru tag, not
 //!   emphasis. The frontend translator does not treat `(tag)` as a weight
-//!   either, so neither does this.
+//!   either, so neither does this. Paired escaped parentheses (`\(` / `\)`)
+//!   are unescaped for NovelAI, which reads parentheses literally and lets
+//!   stray backslashes interfere with tag parsing.
 //! - **`{tag}` and `[tag]`.** NovelAI understands both natively.
 //! - **Prompts already in NovelAI syntax.** The conversion is idempotent.
+
+const MAX_ABS_WEIGHT: f64 = 10.0;
 
 /// Rewrite a prompt from ComfyUI/A1111 weight syntax into NovelAI syntax.
 pub fn to_novelai(prompt: &str) -> String {
@@ -55,7 +59,7 @@ pub fn to_novelai(prompt: &str) -> String {
     // `distribute` can fold into the outer one.
     loop {
         let Some(group) = find_innermost_weighted(&out) else {
-            return out;
+            return unescape_parentheses(&out);
         };
         let content = &out[group.content.clone()];
         let replacement = match emphasis_brackets(content, group.weight) {
@@ -64,6 +68,47 @@ pub fn to_novelai(prompt: &str) -> String {
         };
         out.replace_range(group.span, &replacement);
     }
+}
+
+/// Remove backslashes from balanced `\(` ... `\)` pairs so NovelAI receives
+/// literal Danbooru parentheses instead of escape sequences. Unpaired escapes
+/// (such as kaomojis like `\(^o^)/`) and even-backslash sequences (`\\(a\\)`)
+/// are left untouched.
+fn unescape_parentheses(text: &str) -> String {
+    if !text.contains('\\') {
+        return text.to_string();
+    }
+    let bytes = text.as_bytes();
+    let mut open_slashes: Vec<usize> = Vec::new();
+    let mut drop_slash = vec![false; bytes.len()];
+
+    for (i, &b) in bytes.iter().enumerate() {
+        match b {
+            b'(' if is_escaped(bytes, i) => open_slashes.push(i - 1),
+            b')' if is_escaped(bytes, i) => {
+                if let Some(open_slash) = open_slashes.pop() {
+                    drop_slash[open_slash] = true;
+                    drop_slash[i - 1] = true;
+                }
+            }
+            _ => {}
+        }
+    }
+
+    if !drop_slash.iter().any(|&d| d) {
+        return text.to_string();
+    }
+
+    let mut out = String::with_capacity(text.len());
+    let mut start = 0usize;
+    for (i, &should_drop) in drop_slash.iter().enumerate() {
+        if should_drop {
+            out.push_str(&text[start..i]);
+            start = i + 1;
+        }
+    }
+    out.push_str(&text[start..]);
+    out
 }
 
 /// An innermost `(content:weight)` group located in a prompt.
@@ -95,11 +140,20 @@ fn find_innermost_weighted(text: &str) -> Option<WeightedGroup> {
                 let Some(colon) = inner.rfind(':') else {
                     continue;
                 };
-                let weight: f64 = match inner[colon + 1..].trim().parse() {
-                    Ok(w) => w,
-                    // No trailing number, so this is an ordinary parenthesised
-                    // phrase or a Danbooru tag. Leave it be.
-                    Err(_) => continue,
+                let raw_weight = inner[colon + 1..].trim();
+                let weight: f64 = if !raw_weight.is_empty()
+                    && raw_weight
+                        .bytes()
+                        .all(|b| b.is_ascii_digit() || matches!(b, b'.' | b'-' | b'+'))
+                {
+                    match raw_weight.parse::<f64>() {
+                        Ok(w) if w.is_finite() && w.abs() <= MAX_ABS_WEIGHT => w,
+                        _ => continue,
+                    }
+                } else {
+                    // No trailing numeric weight, or magnitude exceeds weight
+                    // bounds (e.g. `vertin (reverse:1999)`). Leave it be.
+                    continue;
                 };
                 let content_start = start + 1;
                 return Some(WeightedGroup {
@@ -531,9 +585,41 @@ mod tests {
     }
 
     #[test]
-    fn escaped_parentheses_are_left_alone() {
-        let tag = r"hatsune_miku_\(vocaloid\)";
-        assert_eq!(to_novelai(tag), tag);
+    fn escaped_parentheses_are_unescaped_for_novelai() {
+        assert_eq!(
+            to_novelai(r"hatsune_miku_\(vocaloid\)"),
+            "hatsune_miku_(vocaloid)"
+        );
+        assert_eq!(to_novelai(r"alien \(movie\)"), "alien (movie)");
+    }
+
+    #[test]
+    fn unpaired_kaomoji_backslash_paren_stays_intact() {
+        assert_eq!(to_novelai(r"\(^o^)/"), r"\(^o^)/");
+        assert_eq!(
+            to_novelai(r"alien \(movie\), \(^o^)/"),
+            r"alien (movie), \(^o^)/"
+        );
+    }
+
+    #[test]
+    fn nested_escaped_parentheses_are_unescaped() {
+        assert_eq!(to_novelai(r"foo \(bar \(baz\)\)"), "foo (bar (baz))");
+    }
+
+    #[test]
+    fn even_backslash_before_paren_is_not_an_escape() {
+        assert_eq!(to_novelai(r"\\(a\\)"), r"\\(a\\)");
+    }
+
+    #[test]
+    fn colon_year_inside_danbooru_parens_is_not_a_weight() {
+        let bare = "vertin (reverse:1999)";
+        assert_eq!(to_novelai(bare), bare);
+        assert_eq!(to_novelai(r"vertin \(reverse:1999\)"), bare);
+        assert_eq!(to_novelai(&to_novelai(r"vertin \(reverse:1999\)")), bare);
+        assert_eq!(to_novelai("(tag:inf)"), "(tag:inf)");
+        assert_eq!(to_novelai("(tag:NaN)"), "(tag:NaN)");
     }
 
     #[test]
@@ -592,10 +678,11 @@ mod tests {
     }
 
     #[test]
-    fn a_style_fragment_keeps_its_escaped_parentheses() {
-        // The style store escapes Danbooru parentheses before weighting.
+    fn a_style_fragment_unescapes_its_parentheses() {
+        // The style store escapes Danbooru parentheses before weighting for
+        // ComfyUI; NovelAI receives literal parentheses instead.
         let src = "(hoshino_\\(artist\\):1.2)";
-        assert_eq!(to_novelai(src), r"1.2::hoshino_\(artist\)::");
+        assert_eq!(to_novelai(src), "1.2::hoshino_(artist)::");
     }
     #[test]
     fn from_novelai_expands_a_weighted_run() {

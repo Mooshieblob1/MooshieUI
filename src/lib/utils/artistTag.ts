@@ -49,11 +49,19 @@ export function artistTagBody(tag: string): string {
  * The prompt-facing form of an artist tag: the comparable body with any
  * trailing `+`/`-` run escaped, so an artist whose name ends in one (`k+`,
  * `neverland+`, `grs-`) is not rewritten to `(k:1.10)` by the send-time
- * emphasis translator. `formatArtistTag()` on the generation store adds the
- * mode's sigil on top of this.
+ * emphasis translator. Pass `{ escapeParens: false }` for NovelAI, which reads
+ * bare parentheses literally. `formatArtistTag()` on the generation store
+ * adds the mode's sigil on top of this.
  */
-export function artistTagPromptBody(tag: string): string {
-  return escapeEmphasisMarks(artistTagBody(tag));
+export function artistTagPromptBody(
+  tag: string,
+  options?: { escapeParens?: boolean },
+): string {
+  const escapeParens = options?.escapeParens ?? true;
+  const body = artistTagBody(tag);
+  return escapeEmphasisMarks(
+    escapeParens ? body : body.replace(/\\([()])/g, "$1"),
+  );
 }
 
 /** Case-insensitive comparison of two artist tags, ignoring sigil and spacing. */

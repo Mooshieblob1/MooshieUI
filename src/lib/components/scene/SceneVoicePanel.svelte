@@ -102,16 +102,8 @@
   <div class="border-t border-neutral-800 pt-4 space-y-3">
     <h3 class="text-xs font-medium text-neutral-300">{locale.t("scene.voice.design_title")}</h3>
 
-    {#if animeScene.designLocked}
-      <div class="rounded-lg border border-amber-800/60 bg-amber-950/30 p-3 space-y-1" role="status">
-        <p class="text-xs text-amber-200">{locale.t("scene.voice.design_locked")}</p>
-        {#if animeScene.designLockedMessage}
-          <p class="text-[10px] text-amber-300/80">{animeScene.designLockedMessage}</p>
-        {/if}
-      </div>
-    {:else}
-      <p class="text-[10px] text-neutral-500">{locale.t("scene.voice.design_desc")}</p>
-      <div class="grid gap-2 sm:grid-cols-2">
+    <p class="text-[10px] text-neutral-500">{locale.t("scene.voice.design_desc")}</p>
+    <div class="grid gap-2 sm:grid-cols-2">
         {#each briefFields as field (field.key)}
           <div class={field.key === "delivery" ? "sm:col-span-2" : ""}>
             <label class="text-[10px] text-neutral-400 block mb-0.5" for={`scene-brief-${field.key}`}>{locale.t(field.labelKey)}</label>
@@ -152,7 +144,6 @@
       {#if animeScene.designBlocked}
         <p class="text-[10px] text-amber-400" role="status">{animeScene.designBlocked}</p>
       {/if}
-    {/if}
 
     {#if animeScene.designError}
       <p class="text-[10px] text-red-400">{animeScene.designError}</p>

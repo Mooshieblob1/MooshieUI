@@ -771,12 +771,6 @@ class GenerationStore {
    */
   naiEnhanceKeepArtists = $state(false);
   /**
-   * Send the keep-minors-non-sexual rule with a V5 enhance whose prompt
-   * mentions a child. On by default; some providers refuse SFW school and
-   * family scenes with it in. The minor + sexual refusal stays either way.
-   */
-  naiEnhanceMinorRule = $state(true);
-  /**
    * What the last NovelAI image Enhance was run with. The Enhance modal opens
    * on these, so someone who always enhances at 1.5x / magnitude 4 is not
    * reset to the defaults every launch. Written only when an enhance is
@@ -2059,7 +2053,7 @@ class GenerationStore {
    * replaced rather than doubled.
    */
   formatArtistTag(tag: string): string {
-    return this.artistTagPrefix + artistTagPromptBody(tag);
+    return this.artistTagPrefix + artistTagPromptBody(tag, { escapeParens: !this.isNovelAi });
   }
 
   /** Character prompts that would actually be sent. */
@@ -3762,8 +3756,6 @@ class GenerationStore {
       this.naiEnhanceLanguage = saved.naiEnhanceLanguage;
     if (saved.naiEnhanceKeepArtists !== undefined)
       this.naiEnhanceKeepArtists = saved.naiEnhanceKeepArtists;
-    if (saved.naiEnhanceMinorRule !== undefined)
-      this.naiEnhanceMinorRule = saved.naiEnhanceMinorRule;
     if (isEnhanceScaleChoice(saved.naiEnhanceScaleChoice))
       this.naiEnhanceScaleChoice = saved.naiEnhanceScaleChoice;
     if (typeof saved.naiEnhanceMagnitude === "number")
@@ -4113,7 +4105,6 @@ class GenerationStore {
         showNovelaiUsage: this.showNovelaiUsage,
         naiEnhanceLanguage: this.naiEnhanceLanguage,
         naiEnhanceKeepArtists: this.naiEnhanceKeepArtists,
-        naiEnhanceMinorRule: this.naiEnhanceMinorRule,
         naiEnhanceScaleChoice: this.naiEnhanceScaleChoice,
         naiEnhanceMagnitude: this.naiEnhanceMagnitude,
       });
@@ -4337,7 +4328,6 @@ class GenerationStore {
       showNovelaiUsage: this.showNovelaiUsage,
       naiEnhanceLanguage: this.naiEnhanceLanguage,
       naiEnhanceKeepArtists: this.naiEnhanceKeepArtists,
-      naiEnhanceMinorRule: this.naiEnhanceMinorRule,
       naiEnhanceScaleChoice: this.naiEnhanceScaleChoice,
       naiEnhanceMagnitude: this.naiEnhanceMagnitude,
     };
@@ -4434,7 +4424,11 @@ class GenerationStore {
         steps: this.novelAiFaceDetailSteps,
       },
       multi_char_pr: { ...this.novelaiSettings.multi_char_pr },
-      characters,
+      characters: characters.map((c) => ({
+        ...c,
+        prompt: translatePromptWeightSyntax(c.prompt, "novelai"),
+        negative_prompt: translatePromptWeightSyntax(c.negative_prompt, "novelai"),
+      })),
       model: this.checkpoint,
       action,
       outpaint_upscale_2x: false,

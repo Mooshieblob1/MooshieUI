@@ -81,7 +81,7 @@ function isWeightedExpression(raw: string, start: number, end: number): boolean 
       braceDepth === 0
     ) {
       const right = raw.slice(i + 1, end - 1).trim();
-      if (right.length > 0 && WEIGHT_SUFFIX_RE.test(right)) {
+      if (right.length > 0 && WEIGHT_SUFFIX_RE.test(right) && parseFloat(right) <= 10) {
         lastValidColon = i;
       }
     }
