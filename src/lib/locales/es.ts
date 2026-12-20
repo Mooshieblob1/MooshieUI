@@ -3695,8 +3695,6 @@ const es: Record<string, string> = {
   "settings.developer.title": "Developer",
   "settings.developer.force_checkpoints": "Force-show checkpoints tab",
   "settings.developer.force_checkpoints_desc": "Shows the Checkpoints tab in the bottom panel even when fewer than 10 checkpoints are installed.",
-  "settings.developer.terminal_log": "Show terminal log panel",
-  "settings.developer.terminal_log_desc": "Adds a live log viewer to the sidebar showing ComfyUI output and app messages. Useful for diagnosing errors.",
   "settings.restart_required": "Requiere reiniciar ComfyUI para que surta efecto.",
 
   "settings.gpu.loading": "Cargando información de GPU…",
@@ -6758,5 +6756,24 @@ const es: Record<string, string> = {
   "extension_import.media_loaded": "Archivo multimedia cargado desde el navegador",
   "extension_import.gallery_not_found": "Imagen no encontrada en la galeria",
   "extension_import.action_failed": "Error al procesar la accion de la extension",
+
+  "nav.logs": "Registros",
+  "shortcuts.action.terminal_log": "Alternar registros en vivo",
+  "terminal.tab_console": "Consola",
+  "terminal.filter_placeholder": "Filtrar...",
+  "terminal.errors_only": "Errores",
+  "terminal.errors_only_title": "Mostrar solo errores y trazas",
+  "terminal.export_btn": "exportar",
+  "terminal.export_title": "Exportar paquete completo de diagnostico",
+  "terminal.copied_btn": "copiado",
+  "terminal.empty_filtered": "No hay lineas coincidentes.",
+  "terminal.empty_console": "Aun no hay mensajes de la consola.",
+  "terminal.view_logs": "Ver registros",
+  "terminal.open_logs": "Abrir registros en vivo",
+  "notifications.generation_failed.title": "Error en la generacion",
+  "notifications.generation_lost.title": "Generacion perdida",
+  "notifications.oom_restart.title": "VRAM agotada - reiniciando ComfyUI",
+  "preview.generation_failed": "Error en la generacion",
+  "preview.dismiss_error": "Descartar error",
 };
 export default es;

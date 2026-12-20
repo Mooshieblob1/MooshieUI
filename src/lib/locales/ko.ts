@@ -3620,8 +3620,6 @@ const ko: Record<string, string> = {
   "settings.developer.title": "Developer",
   "settings.developer.force_checkpoints": "Force-show checkpoints tab",
   "settings.developer.force_checkpoints_desc": "Shows the Checkpoints tab in the bottom panel even when fewer than 10 checkpoints are installed.",
-  "settings.developer.terminal_log": "Show terminal log panel",
-  "settings.developer.terminal_log_desc": "Adds a live log viewer to the sidebar showing ComfyUI output and app messages. Useful for diagnosing errors.",
   "settings.restart_required": "적용하려면 ComfyUI를 다시 시작해야 합니다.",
 
   "settings.gpu.loading": "GPU 정보 불러오는 중…",
@@ -6729,5 +6727,24 @@ const ko: Record<string, string> = {
   "extension_import.media_loaded": "브라우저에서 미디어를 불러왔습니다",
   "extension_import.gallery_not_found": "갤러리에서 이미지를 찾을 수 없습니다",
   "extension_import.action_failed": "브라우저 확장 프로그램 작업 처리에 실패했습니다",
+
+  "nav.logs": "로그",
+  "shortcuts.action.terminal_log": "실시간 로그 패널 전환",
+  "terminal.tab_console": "콘솔",
+  "terminal.filter_placeholder": "필터...",
+  "terminal.errors_only": "오류",
+  "terminal.errors_only_title": "오류 및 트레이스백만 표시",
+  "terminal.export_btn": "내보내기",
+  "terminal.export_title": "전체 진단 로그 내보내기",
+  "terminal.copied_btn": "복사됨",
+  "terminal.empty_filtered": "일치하는 로그가 없습니다.",
+  "terminal.empty_console": "브라우저 콘솔 메시지가 아직 없습니다.",
+  "terminal.view_logs": "로그 보기",
+  "terminal.open_logs": "실시간 로그 열기",
+  "notifications.generation_failed.title": "생성 실패",
+  "notifications.generation_lost.title": "생성 작업 유실",
+  "notifications.oom_restart.title": "VRAM 부족 - ComfyUI 재시작 중",
+  "preview.generation_failed": "생성 실패",
+  "preview.dismiss_error": "오류 닫기",
 };
 export default ko;

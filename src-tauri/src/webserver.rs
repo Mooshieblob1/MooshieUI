@@ -583,6 +583,7 @@ const MODERATOR_COMMANDS: &[&str] = &[
     "stop_comfyui",
     "kill_port_process",
     "export_logs",
+    "get_logs",
     "install_pip_package",
     "install_attention_backend",
     "clear_all_queues",
@@ -6128,6 +6129,15 @@ async fn dispatch_command(
                 });
             let content = crate::commands::api::build_diagnostic_log(&state, frontend_logs).await;
             Ok(serde_json::json!({ "content": content }))
+        }
+        "get_logs" => {
+            let source = args.get("source").and_then(|v| v.as_str()).unwrap_or("");
+            let lines = args
+                .get("lines")
+                .and_then(|v| v.as_u64())
+                .map(|n| n as usize);
+            let out = crate::commands::api::get_logs_internal(&state, source, lines).await;
+            Ok(serde_json::json!(out))
         }
 
         "cancel_download" => {

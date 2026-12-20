@@ -3661,8 +3661,6 @@ const zh: Record<string, string> = {
   "settings.developer.title": "Developer",
   "settings.developer.force_checkpoints": "Force-show checkpoints tab",
   "settings.developer.force_checkpoints_desc": "Shows the Checkpoints tab in the bottom panel even when fewer than 10 checkpoints are installed.",
-  "settings.developer.terminal_log": "Show terminal log panel",
-  "settings.developer.terminal_log_desc": "Adds a live log viewer to the sidebar showing ComfyUI output and app messages. Useful for diagnosing errors.",
   "settings.restart_required": "需要重启 ComfyUI 后才会生效。",
 
   "settings.gpu.loading": "正在加载 GPU 信息…",
@@ -6730,5 +6728,24 @@ const zh: Record<string, string> = {
   "extension_import.media_loaded": "已从浏览器加载媒体",
   "extension_import.gallery_not_found": "图库中未找到该图像",
   "extension_import.action_failed": "处理浏览器扩展操作失败",
+
+  "nav.logs": "日志",
+  "shortcuts.action.terminal_log": "切换实时日志面板",
+  "terminal.tab_console": "控制台",
+  "terminal.filter_placeholder": "筛选...",
+  "terminal.errors_only": "仅错误",
+  "terminal.errors_only_title": "仅显示错误与堆栈跟踪",
+  "terminal.export_btn": "导出",
+  "terminal.export_title": "导出完整诊断日志",
+  "terminal.copied_btn": "已复制",
+  "terminal.empty_filtered": "没有匹配的日志行。",
+  "terminal.empty_console": "暂无浏览器控制台消息。",
+  "terminal.view_logs": "查看日志",
+  "terminal.open_logs": "打开实时日志",
+  "notifications.generation_failed.title": "生成失败",
+  "notifications.generation_lost.title": "生成中断丢失",
+  "notifications.oom_restart.title": "显存不足 - 正在重启 ComfyUI",
+  "preview.generation_failed": "生成失败",
+  "preview.dismiss_error": "关闭错误提示",
 };
 export default zh;

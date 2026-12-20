@@ -26,6 +26,8 @@
   import DownloadBanner from "../downloads/DownloadBanner.svelte";
   import UpdateNotification from "../updater/UpdateNotification.svelte";
   import NotificationBell from "../ui/NotificationBell.svelte";
+  import TerminalLog from "../ui/TerminalLog.svelte";
+  import { terminalLog } from "../../stores/terminalLog.svelte.js";
   import { music } from "../../stores/music.svelte.js";
   import { generation } from "../../stores/generation.svelte.js";
   import { model3d } from "../../stores/model3d.svelte.js";
@@ -171,3 +173,7 @@
 {/if}
 
 <NotificationBell sheet onOpenSettings={() => go("settings")} />
+
+{#if terminalLog.canView && terminalLog.open}
+  <TerminalLog mobile onclose={() => terminalLog.close()} />
+{/if}

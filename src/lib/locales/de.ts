@@ -3642,8 +3642,6 @@ const de: Record<string, string> = {
   "settings.developer.title": "Developer",
   "settings.developer.force_checkpoints": "Force-show checkpoints tab",
   "settings.developer.force_checkpoints_desc": "Shows the Checkpoints tab in the bottom panel even when fewer than 10 checkpoints are installed.",
-  "settings.developer.terminal_log": "Show terminal log panel",
-  "settings.developer.terminal_log_desc": "Adds a live log viewer to the sidebar showing ComfyUI output and app messages. Useful for diagnosing errors.",
   "settings.restart_required": "Erfordert einen Neustart von ComfyUI, damit die Änderung wirksam wird.",
 
   "settings.gpu.loading": "GPU-Informationen werden geladen…",
@@ -6731,5 +6729,24 @@ const de: Record<string, string> = {
   "extension_import.media_loaded": "Medien aus Browser geladen",
   "extension_import.gallery_not_found": "Bild nicht in der Galerie gefunden",
   "extension_import.action_failed": "Aktion der Browser-Erweiterung fehlgeschlagen",
+
+  "nav.logs": "Protokolle",
+  "shortcuts.action.terminal_log": "Live-Protokoll umschalten",
+  "terminal.tab_console": "Konsole",
+  "terminal.filter_placeholder": "Filtern...",
+  "terminal.errors_only": "Fehler",
+  "terminal.errors_only_title": "Nur Fehler und Tracebacks anzeigen",
+  "terminal.export_btn": "exportieren",
+  "terminal.export_title": "Vollstaendiges Diagnosepaket exportieren",
+  "terminal.copied_btn": "kopiert",
+  "terminal.empty_filtered": "Keine passenden Protokollzeilen.",
+  "terminal.empty_console": "Noch keine Browser-Konsolenmeldungen.",
+  "terminal.view_logs": "Protokolle ansehen",
+  "terminal.open_logs": "Live-Protokoll oeffnen",
+  "notifications.generation_failed.title": "Generierung fehlgeschlagen",
+  "notifications.generation_lost.title": "Generierung verloren",
+  "notifications.oom_restart.title": "VRAM erschoepft - ComfyUI wird neu gestartet",
+  "preview.generation_failed": "Generierung fehlgeschlagen",
+  "preview.dismiss_error": "Fehler verwerfen",
 };
 export default de;

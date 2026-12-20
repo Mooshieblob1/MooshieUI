@@ -7,6 +7,7 @@
   import { portal } from "../../utils/portal.js";
   import { connection } from "../../stores/connection.svelte.js";
   import { notifications } from "../../stores/notifications.svelte.js";
+  import { terminalLog } from "../../stores/terminalLog.svelte.js";
   import { comfyuiUpdate } from "../../stores/comfyuiUpdate.svelte.js";
   import { model3d } from "../../stores/model3d.svelte.js";
   import { locale } from "../../stores/locale.svelte.js";
@@ -140,6 +141,19 @@
             </span>
           {/if}
         </button>
+        {#if terminalLog.canView}
+          <button
+            type="button"
+            class="flex min-h-12 w-full items-center gap-3 border-t border-neutral-800 px-4 py-3 text-left text-sm text-neutral-200 active:bg-neutral-800"
+            onclick={() => run(() => terminalLog.openLog())}
+          >
+            <MobileNavIcon id="terminal" class="size-5 text-neutral-400" />
+            <span class="flex-1">{locale.t("nav.logs")}</span>
+            {#if terminalLog.unreadErrors > 0}
+              <span class="size-2.5 rounded-full bg-red-500" aria-hidden="true"></span>
+            {/if}
+          </button>
+        {/if}
         <button
           type="button"
           class="flex min-h-12 w-full items-center gap-3 border-t border-neutral-800 px-4 py-3 text-left text-sm text-neutral-200 active:bg-neutral-800"

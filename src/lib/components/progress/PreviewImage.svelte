@@ -1,5 +1,6 @@
 <script lang="ts">
   import { progress } from "../../stores/progress.svelte.js";
+  import { terminalLog } from "../../stores/terminalLog.svelte.js";
   import { gallery } from "../../stores/gallery.svelte.js";
   import { generation } from "../../stores/generation.svelte.js";
   import { savedCharacters } from "../../stores/savedCharacters.svelte.js";
@@ -747,6 +748,62 @@
   onloadcapture={handleMediaLoad}
   onloadedmetadatacapture={handleMediaLoad}
   class="relative shrink-0 bg-white dark:bg-neutral-900 rounded-xl border border-neutral-200 dark:border-neutral-800 flex items-center justify-center overflow-hidden group">
+  {#if !isActiveTabGenerating && progress.lastError}
+    <!-- svelte-ignore a11y_no_static_element_interactions -->
+    <div
+      class="absolute top-2 inset-x-2 z-20 flex items-start gap-2 rounded-lg border border-red-700/70 bg-red-950/95 px-3 py-2 text-xs text-red-100 shadow-lg shadow-black/40 backdrop-blur-sm"
+      role="alert"
+      onclick={(e) => e.stopPropagation()}
+      onmousedown={(e) => e.stopPropagation()}
+    >
+      <svg
+        xmlns="http://www.w3.org/2000/svg"
+        class="w-4 h-4 shrink-0 mt-0.5 text-red-400"
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        stroke-width="2"
+        stroke-linecap="round"
+        stroke-linejoin="round"
+        aria-hidden="true"
+      >
+        <circle cx="12" cy="12" r="10" />
+        <line x1="12" y1="8" x2="12" y2="12" />
+        <line x1="12" y1="16" x2="12.01" y2="16" />
+      </svg>
+      <div class="min-w-0 flex-1 space-y-0.5">
+        <p class="font-medium leading-snug text-red-100">
+          {progress.lastError.message || locale.t("preview.generation_failed")}
+        </p>
+        {#if progress.lastError.detail}
+          <p
+            class="truncate font-mono text-[11px] text-red-300/90"
+            title={progress.lastError.detail}
+          >
+            {progress.lastError.detail.split("\n")[0]}
+          </p>
+        {/if}
+      </div>
+      {#if terminalLog.canView}
+        <button
+          type="button"
+          class="shrink-0 rounded border border-red-500/50 bg-red-900/60 px-2 py-1 text-[11px] font-medium text-red-100 hover:bg-red-800/80 transition-colors cursor-pointer"
+          onclick={() => terminalLog.openLog("comfyui")}
+        >
+          {locale.t("terminal.view_logs")}
+        </button>
+      {/if}
+      <button
+        type="button"
+        class="shrink-0 rounded p-1 text-red-300/80 hover:bg-red-900/60 hover:text-white transition-colors cursor-pointer"
+        onclick={() => progress.clearError()}
+        title={locale.t("preview.dismiss_error")}
+        aria-label={locale.t("preview.dismiss_error")}
+      >
+        <svg xmlns="http://www.w3.org/2000/svg" class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+      </button>
+    </div>
+  {/if}
   {#if isActiveTabGenerating}
     {#if progress.previewImage}
       <button

@@ -45,6 +45,12 @@ export const DEFAULT_SHORTCUTS: readonly ShortcutDef[] = [
     labelKey: "shortcuts.action.cheat_sheet",
     defaultCombo: "Shift+?",
   },
+  {
+    id: "global.terminal_log",
+    scope: "global",
+    labelKey: "shortcuts.action.terminal_log",
+    defaultCombo: "Ctrl+Shift+L",
+  },
 
   // Generate
   {

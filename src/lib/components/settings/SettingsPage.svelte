@@ -2,7 +2,9 @@
   import { untrack } from "svelte";
   import { portal } from "../../utils/portal.js";
   import type { AppConfig, GpuWorkerConfig, InterrogatorModelStatus, LlmProviderState, QueueInfo, RemoteWorkerProbeResult } from "../../types/index.js";
-  import { getConfig, updateConfig, stopComfyui, startComfyui, fetchReleaseNotes, importImageDirectory, exportLogs, exportLogsContent, getGalleryPath, setGalleryPath, setStorageLimit, lanRequest, installAttentionBackend, checkAttentionBackend, clearAllQueues, getQueue, getGpuStats, testRemoteWorker, setColabIdleTimeout, stopColabWorker, getComfyuiSnapshots, rollbackComfyui, listInterrogatorModels, deleteInterrogatorModel, addCustomInterrogatorModel, removeCustomInterrogatorModel, eagleStatus, setHfToken } from "../../utils/api.js";
+  import { getConfig, updateConfig, stopComfyui, startComfyui, fetchReleaseNotes, importImageDirectory, getGalleryPath, setGalleryPath, setStorageLimit, lanRequest, installAttentionBackend, checkAttentionBackend, clearAllQueues, getQueue, getGpuStats, testRemoteWorker, setColabIdleTimeout, stopColabWorker, getComfyuiSnapshots, rollbackComfyui, listInterrogatorModels, deleteInterrogatorModel, addCustomInterrogatorModel, removeCustomInterrogatorModel, eagleStatus, setHfToken } from "../../utils/api.js";
+  import { exportDiagnosticLogsFile } from "../../utils/exportLogs.js";
+  import { terminalLog } from "../../stores/terminalLog.svelte.js";
   import type { ReleaseNote, ImportResult, AttentionBackendStatus, BackendSupport, ComfyUiSnapshotSummary } from "../../utils/api.js";
   import { connection } from "../../stores/connection.svelte.js";
   import { models } from "../../stores/models.svelte.js";
@@ -1032,45 +1034,15 @@
   let galleryPathMessage = $state<string | null>(null);
 
   async function handleExportLogs() {
-    if (isTauri) {
-      const { save: saveDialog } = await import("@tauri-apps/plugin-dialog");
-      const destination = await saveDialog({
-        title: locale.t('settings.about.save_dialog_title'),
-        defaultPath: "mooshieui-diagnostics.log",
-        filters: [{ name: locale.t("settings.about.log_files_filter"), extensions: ["log", "txt"] }],
-      });
-      if (!destination) return;
-      exportingLogs = true;
-      logExportDone = false;
-      logExportError = null;
-      try {
-        await exportLogs(destination);
-        logExportDone = true;
-        setTimeout(() => (logExportDone = false), 4000);
-      } catch (e) {
-        logExportError = String(e);
-      } finally {
-        exportingLogs = false;
-      }
-      return;
-    }
-    // Browser/server mode: fetch the diagnostic text and download it client-side.
     exportingLogs = true;
     logExportDone = false;
     logExportError = null;
     try {
-      const content = await exportLogsContent();
-      const blob = new Blob([content], { type: "text/plain" });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement("a");
-      a.href = url;
-      a.download = "mooshieui-diagnostics.log";
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      URL.revokeObjectURL(url);
-      logExportDone = true;
-      setTimeout(() => (logExportDone = false), 4000);
+      const saved = await exportDiagnosticLogsFile();
+      if (saved) {
+        logExportDone = true;
+        setTimeout(() => (logExportDone = false), 4000);
+      }
     } catch (e) {
       logExportError = String(e);
     } finally {
@@ -6099,7 +6071,16 @@
             <!-- Troubleshooting -->
             <div class="space-y-2">
               <p class="text-xs text-neutral-400">{locale.t('settings.about.troubleshooting')}</p>
-              <div class="flex items-center gap-3">
+              <div class="flex flex-wrap items-center gap-2">
+                {#if terminalLog.canView}
+                  <button
+                    type="button"
+                    onclick={() => terminalLog.openLog()}
+                    class="px-4 py-2 bg-indigo-600 hover:bg-indigo-500 text-white rounded-lg text-sm transition-colors cursor-pointer"
+                  >
+                    {locale.t('terminal.open_logs')}
+                  </button>
+                {/if}
                 <button
                   onclick={handleExportLogs}
                   disabled={exportingLogs}
@@ -6183,17 +6164,6 @@
               <div>
                 <p class="text-xs font-medium text-neutral-200">{locale.t('settings.developer.force_checkpoints')}</p>
                 <p class="text-[11px] text-neutral-500 mt-0.5">{locale.t('settings.developer.force_checkpoints_desc')}</p>
-              </div>
-            </label>
-            <label class="flex items-center gap-3 cursor-pointer select-none">
-              <input
-                type="checkbox"
-                class="w-4 h-4 rounded accent-amber-400"
-                bind:checked={generation.showTerminalLog}
-              />
-              <div>
-                <p class="text-xs font-medium text-neutral-200">{locale.t('settings.developer.terminal_log')}</p>
-                <p class="text-[11px] text-neutral-500 mt-0.5">{locale.t('settings.developer.terminal_log_desc')}</p>
               </div>
             </label>
           </div>

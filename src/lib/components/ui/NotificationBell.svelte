@@ -4,6 +4,7 @@
   import type { Notification } from "../../stores/notifications.svelte.js";
   import { locale } from "../../stores/locale.svelte.js";
   import { models } from "../../stores/models.svelte.js";
+  import { terminalLog } from "../../stores/terminalLog.svelte.js";
   import {
     KREA2_REFUSAL_LORA_NOTIF_TITLE,
     installKrea2Uncensored,
@@ -255,6 +256,19 @@
       {/if}
       <p class="text-[10px] text-neutral-600">{formatNotificationTime(notif.created_at)}</p>
       <div class="flex items-center justify-end gap-2 pt-1">
+        {#if notif.action === "open_logs" && terminalLog.canView}
+          <button
+            type="button"
+            class="px-3 py-1.5 text-xs rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white transition-colors"
+            onclick={() => {
+              openedNotification = null;
+              notifications.panelOpen = false;
+              terminalLog.openLog("comfyui");
+            }}
+          >
+            {locale.t("terminal.view_logs")}
+          </button>
+        {/if}
         {#if (isPasswordMigration(notif) || isComfyuiOutdated(notif)) && onOpenSettings}
           <button
             class="px-3 py-1.5 text-xs rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white transition-colors"
