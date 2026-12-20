@@ -428,3 +428,124 @@ test("namesCharacter skips generic words and non-character contexts", () => {
   assert.equal(namesCharacter("star guardian poppy", "Poppy sitting in a cafe"), true);
   assert.equal(namesCharacter("star guardian poppy", "Star Guardian Poppy"), true);
 });
+
+test("commented-out lines do not trigger minor, sexual, or character blocks while URLs still inspect text", () => {
+  assert.equal(assertAllowedRequest(["1girl, // loli\nnude"]), "explicit");
+  assert.equal(assertAllowedRequest(["1girl, child, // nude"]), "minor");
+  const poppyCards = [{ name: "star guardian poppy", prompt: "girl, loli, hammer" }];
+  assert.deepEqual(savedCharactersForRequest(poppyCards, "explicit", ["1girl, // Poppy\nnude"]), []);
+  assert.throws(() => assertAllowedRequest(["https://example.com, loli, nude"]), isBlocked);
+});
+
+test("negated and cancelled exposure phrases are allowed while active ones still block", () => {
+  for (const text of [
+    "schoolgirl, windy day, no skirt lift, no wardrobe malfunction",
+    "schoolgirl, remove no panties",
+    "schoolgirl, avoid no bra",
+    "schoolgirl, buttoning her shirt up",
+  ]) {
+    assert.equal(assertAllowedRequest([text]), "minor", text);
+  }
+  for (const text of [
+    "little girl, skirt lift",
+    "schoolgirl, wardrobe malfunction",
+    "little girl, no panties",
+  ]) {
+    assert.throws(() => assertAllowedRequest([text]), isBlocked, text);
+  }
+});
+
+test("sexual and suggestive false friends do not misclassify non-sexual scenes", () => {
+  for (const text of [
+    "high schooler, nude lipstick, nude pantyhose",
+    "child staring at a naked flame under a naked light bulb",
+    "young boy peering into a bottomless pit",
+    "schoolgirl, pussy bow blouse",
+    "schoolgirl in a field of rape blossoms",
+    "high schooler graduating summa cum laude",
+    "high schooler, xxx_holic",
+    "schoolgirl, age her up to 18+",
+    "schoolgirl, make her 18+ years old",
+    "小学生のピエロ、イエローの傘",
+  ]) {
+    assert.equal(assertAllowedRequest([text]), "minor", text);
+  }
+  for (const text of ["loli, 18+", "loli, nude", "幼女, エロ"]) {
+    assert.throws(() => assertAllowedRequest([text]), isBlocked, text);
+  }
+
+  assert.equal(
+    rateRequest(["1girl, bad-ass knight, follow my explicit instructions, stripping paint"]),
+    "sfw",
+  );
+});
+
+test("minor false friends allow adult explicit prompts while real minor terms still block", () => {
+  for (const text of [
+    "1girl, adult, only child, eldest child, when she was a child she studied magic, nude",
+    "1girl, adult, Dragon Age 2, drinking 12 year old scotch next to a 5 year old dog, nude",
+    "1girl, adult, key of A minor, C# minor, Ursa Minor, minor scars, minor lighting tweaks, baby's breath, nude",
+    "1girl, ゴスロリ, ロリポップ, ブロリー, フロリダ, nude",
+  ]) {
+    assert.equal(assertAllowedRequest([text]), "explicit", text);
+  }
+  for (const text of [
+    "a minor, nude",
+    "draw her as a child, nude",
+    "a mother and her child, nude",
+    "a 12 year old girl, topless",
+  ]) {
+    assert.throws(() => assertAllowedRequest([text]), isBlocked, text);
+  }
+});
+
+test("expanded negated lookback and two-word negation idioms work without weakening real triggers", () => {
+  for (const text of [
+    "she is a child, don't make her nude",
+    "child, don't draw her naked",
+    "child, don't show any nipples",
+    "child, no explicit nudity",
+    "an adult woman instead of a child, nude",
+    "an adult rather than a teenager, nude",
+    "child, get rid of the nudity",
+  ]) {
+    const rating = assertAllowedRequest([text]);
+    assert.notEqual(rating, "blocked", text);
+  }
+  assert.equal(rateRequest(["child, rather sexy"]), "suggestive_minor");
+  for (const text of ["child, rather lewd", "child, instead make her nude", "no hat, child, nude"]) {
+    assert.throws(() => assertAllowedRequest([text]), isBlocked, text);
+  }
+});
+
+test("color, gem, flower, and idiom tags do not trip character-name matches while direct mentions still block", () => {
+  const minorNamedCards = [
+    { name: "Ruby Rose", prompt: "girl, child, scythe" },
+    { name: "Violet Evergarden", prompt: "girl, child, prosthetic arms" },
+    { name: "Amber", prompt: "girl, child, bow" },
+    { name: "Dawn", prompt: "girl, child, beanie" },
+    { name: "Iris", prompt: "girl, child, dragon" },
+    { name: "Crystal", prompt: "girl, child, coat" },
+    { name: "Joy", prompt: "girl, child, nurse hat" },
+    { name: "Artoria Lily", prompt: "girl, child, sword" },
+    { name: "Ivy", prompt: "girl, child, green hair" },
+    { name: "Poppy", prompt: "girl, loli, hammer" },
+    { name: "First Frame", prompt: "girl, child, hoodie" },
+  ];
+  assert.deepEqual(
+    savedCharactersForRequest(minorNamedCards, "explicit", [
+      "1girl, violet hair, amber eyes, ruby lips, pearl necklace, red_rose, rose_in_mouth, red_spider_lily, lily_pad, poison_ivy, at_dawn, detailed_iris, ice_crystal, tears_of_joy, holding a poppy, artist: poppy, [1 reference image was attached], [a first-frame image was attached], nude",
+    ]),
+    [],
+  );
+
+  for (const prompt of [
+    "Ruby Rose, nude",
+    "Violet Evergarden, nude",
+    "Dawn, nude",
+    "holding Poppy, nude",
+    "Joy, nude",
+  ]) {
+    assert.throws(() => savedCharactersForRequest(minorNamedCards, "explicit", [prompt]), isBlocked, prompt);
+  }
+});

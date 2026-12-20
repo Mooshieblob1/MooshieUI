@@ -480,7 +480,7 @@ class EnhanceChatStore {
   }
 
   private livePromptSnapshot(): LivePromptSnapshot {
-    const boxes = generation.novelaiSettings.characters;
+    const boxes = generation.novelaiSettings.characters.filter((c) => c.enabled !== false);
     return {
       base: generation.positivePrompt ?? "",
       uc: generation.negativePrompt ?? "",
@@ -1306,6 +1306,9 @@ class EnhanceChatStore {
     if (!parsed || !variant) return null;
     const m = this.meta[at];
     const boxes = generation.novelaiSettings.characters;
+    const enabledBoxes = boxes
+      .map((box, index) => ({ box, index }))
+      .filter(({ box }) => box.enabled !== false);
     const disabled = new Set(m?.disabledCharacterRefIds ?? []);
     const refCards = this.matchedPreciseRefCards(at);
     const characterRefIds = refCards.map((c) => c.id);
@@ -1325,31 +1328,33 @@ class EnhanceChatStore {
       base: { before: generation.positivePrompt, after: parsed.base, selected: true },
       uc: { before: generation.negativePrompt, after: parsed.uc, selected: true },
       characters: [
-        ...parsed.characters.map((after, i) => ({
-          before: boxes[i]?.prompt ?? "",
-          after,
-          selected: true,
-          targetIndex: i < boxes.length ? i : null,
-          removes: false,
-          ucBefore: boxes[i]?.negative_prompt ?? "",
-          ucAfter:
-            parsed.characterUcs[i] ??
-            (m?.clearMissingCharacterUcs ? "" : (boxes[i]?.negative_prompt ?? "")),
-        })),
+        ...parsed.characters.map((after, i) => {
+          const target = enabledBoxes[i];
+          return {
+            before: target?.box.prompt ?? "",
+            after,
+            selected: true,
+            targetIndex: target ? target.index : null,
+            removes: false,
+            ucBefore: target?.box.negative_prompt ?? "",
+            ucAfter:
+              parsed.characterUcs[i] ??
+              (m?.clearMissingCharacterUcs ? "" : (target?.box.negative_prompt ?? "")),
+          };
+        }),
         // Boxes the answer came back short of. The base prompt it wrote
         // describes the cast it returned, so a box left standing puts a
         // character in the image that nothing asked for. Offered as a ticked
         // removal row rather than cleared behind the user's back, and only
-        // for boxes with something in them.
-        ...boxes
-          .map((box, i) => ({ box, i }))
+        // for enabled boxes with something in them.
+        ...enabledBoxes
           .slice(parsed.characters.length)
           .filter(({ box }) => (box.prompt ?? "").trim() !== "")
-          .map(({ box, i }) => ({
+          .map(({ box, index }) => ({
             before: box.prompt ?? "",
             after: "",
             selected: true,
-            targetIndex: i,
+            targetIndex: index,
             removes: true,
             ucBefore: box.negative_prompt ?? "",
             ucAfter: "",
@@ -1446,8 +1451,10 @@ class EnhanceChatStore {
    */
   openIsolateReview(): boolean {
     const variant = naiV5Variant(generation.checkpoint);
-    const boxes = generation.novelaiSettings.characters;
-    if (!variant || boxes.filter((b) => b.prompt.trim()).length < 2) return false;
+    const enabledBoxes = generation.novelaiSettings.characters
+      .map((box, index) => ({ box, index }))
+      .filter(({ box }) => box.enabled !== false);
+    if (!variant || enabledBoxes.filter(({ box }) => box.prompt.trim()).length < 2) return false;
     const base = generation.positivePrompt ?? "";
     const uc = generation.negativePrompt ?? "";
     const pending: NaiEnhancePending = {
@@ -1462,14 +1469,14 @@ class EnhanceChatStore {
       preserveActiveRefs: true,
       base: { before: base, after: base, selected: false },
       uc: { before: uc, after: uc, selected: false },
-      characters: boxes.map((b, i) => ({
-        before: b.prompt,
-        after: b.prompt,
+      characters: enabledBoxes.map(({ box, index }) => ({
+        before: box.prompt,
+        after: box.prompt,
         selected: false,
-        targetIndex: i,
+        targetIndex: index,
         removes: false,
-        ucBefore: b.negative_prompt,
-        ucAfter: b.negative_prompt,
+        ucBefore: box.negative_prompt,
+        ucAfter: box.negative_prompt,
       })),
     };
     const fields = outfitFields(pending);

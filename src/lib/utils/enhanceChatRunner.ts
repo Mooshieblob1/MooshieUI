@@ -36,7 +36,7 @@ import {
   type PendingLearnedFact,
 } from "./characterMemory.js";
 import { matchCharacterCardsInText } from "./characterPreciseRefLogic.js";
-import { naiRequestTexts, promptRequestTexts, rateRequest, savedCharactersForRequest } from "./contentSafety.js";
+import { clearMinorTerm, naiRequestTexts, promptRequestTexts, rateRequest, savedCharactersForRequest } from "./contentSafety.js";
 import { hasLivePromptContent, joinReply } from "./enhanceChat.js";
 import { withImageMarker } from "./enhancerSession.js";
 import {
@@ -97,7 +97,7 @@ export async function sendMessage(): Promise<void> {
 }
 
 function currentPromptSnapshot(): GenericiseCurrentPrompt {
-  const boxes = generation.novelaiSettings.characters;
+  const boxes = generation.novelaiSettings.characters.filter((c) => c.enabled !== false);
   return {
     base: generation.positivePrompt ?? "",
     uc: generation.negativePrompt ?? "",
@@ -444,13 +444,16 @@ async function runGeneral(request: ChatRequest, signal: AbortSignal, tabId: stri
   const rawLive = !existing ? (generation.positivePrompt ?? "").trim() : "";
   const livePrompt = rawLive && safePassiveLivePrompt(texts, [rawLive]) ? rawLive : undefined;
   const notes = memoryNotes(texts, existing ?? "");
-  const noted = savedCharactersForRequest(
-    savedCharacters.currentCharacters
-      .filter((c) => notes.has(c.id))
-      .map((c) => ({ id: c.id, name: c.name, prompt: c.prompt, notes: notes.get(c.id) ?? "" })),
-    rateRequest(texts),
-    texts,
-  );
+  const noted =
+    notes.size === 0
+      ? []
+      : savedCharactersForRequest(
+          savedCharacters.currentCharacters
+            .filter((c) => notes.has(c.id) || !clearMinorTerm(`${c.name}\n${c.prompt}`))
+            .map((c) => ({ id: c.id, name: c.name, prompt: c.prompt, notes: notes.get(c.id) ?? "" })),
+          rateRequest(texts),
+          texts,
+        ).filter((c) => notes.has(c.id));
   const recipeMatchTexts = promptRequestTexts(
     text,
     existing,
@@ -709,7 +712,7 @@ async function runNai(request: ChatRequest, signal: AbortSignal, tabId: string |
   const curate = enhanceChat.curate;
   const variant = curate ? "full" : current;
   const language = resolveNaiLanguage(generation.naiEnhanceLanguage, text);
-  const boxes = generation.novelaiSettings.characters;
+  const boxes = generation.novelaiSettings.characters.filter((c) => c.enabled !== false);
   const kept = await keptArtists();
   if (signal.aborted) return;
   const snap = currentPromptSnapshot();
