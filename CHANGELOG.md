@@ -1,6 +1,17 @@
 # Changelog
 
-## What's New in v2.4.28
+## What's New in v2.4.29
+
+v2.4.28 was tagged but never published. Everything below ships in this release, including the changes from v2.4.28.
+
+### Prompt Assistant & Content Safety
+- **Fewer false-positive minor-character blocks**: stopped generic words and non-character descriptors (such as `star`, `poppy`, `guard`, `sun`, `red`, `elf`, `knight`, or `fox`), single-word prefix/color/flower fragments, `//` commented-out lines, and disabled NovelAI character boxes from falsely matching saved minor character cards during Enhance requests, and hardened sexual/minor keyword matching against false friends and negated phrases (`without`, `instead of`, `rather than`).
+- **Clearer safety block messages**: when a saved minor card triggers a local block, the error message now names the matched prompt word and explicit term so unexpected triggers are easy to diagnose.
+
+### Characters Workflow
+- **Saved character sorting**: added persistent alphabetical (**Name A-Z**, **Name Z-A**) and date (**Newest first**, **Oldest first**) **Sort characters** controls across the Characters tab (including variant dropdowns), character picker modal, NovelAI character links, and Comic Cast picker.
+- **Replace-first character actions**: defaulted character cards to **Replace** with a split-button menu for targeted replacement or adding another character, plus NovelAI character box swap.
+- **Faster cleanup & browser extraction**: added 1-click **Delete** and multi-select bulk **Delete** with an **Undo** toast, and routed browser **Extract Character** imports through image-to-character extraction.
 
 ### Companion Browser Extension & Bridge
 - **Chromium and Firefox companion extension**: added the MooshieUI MV3 browser extension alongside a token-protected loopback **Browser extension bridge** (`127.0.0.1`) under **Settings > Browser extension**.
@@ -15,10 +26,6 @@
 - **BlockSparseAttention**: wired ComfyUI BlockSparseAttention (`Spark`, `Sol`, and **VSA / VSA2 (trained models)**) for video and image generation.
 - **Comfy Credits Partner models**: added **FLUX 3.1** (Image and Video) and **Nano Banana 3**, and fixed **Seedream 5.5 4K**.
 
-### Characters Workflow
-- **Replace-first character actions**: defaulted character cards to **Replace** with a split-button menu for targeted replacement or adding another character, plus NovelAI character box swap.
-- **Faster cleanup & browser extraction**: added 1-click **Delete** and multi-select bulk **Delete ({count})** with an **Undo** toast, and routed browser **Extract Character** imports through image-to-character extraction.
-
 ### Linux, Downloads & Decoding Fixes
 - **Linux ROCm, Intel XPU & CPU PyTorch setup fixed**: prioritized the selected PyTorch backend index (`--index`) over PyPI (`--default-index`) in `uv pip install` so fresh Linux AMD ROCm (as well as Intel XPU and CPU) setups install matching backend wheels instead of generic CUDA `torch`.
 - **Linux desktop video playback fixed**: streamed `.mp4` gallery videos over a per-session, token-protected `127.0.0.1` loopback HTTP server with unclamped byte-range support to work around WebKitGTK rejecting custom `gallery://` video URLs.
@@ -27,7 +34,7 @@
 - **Large JPEG XL decoding fixed**: replaced `jxl-oxide` with `jxl 0.8` so JPEG XL gallery images larger than 256 px decode reliably.
 
 ### Maintenance
-- **Dependency updates**: migrated `sysinfo` to `0.40` and updated Rust, npm, and GitHub Actions dependencies.
+- **Dependency updates**: migrated `sysinfo` to `0.40`, aligned `@tauri-apps/plugin-fs` and `@tauri-apps/plugin-dialog` with Rust `Cargo.lock`, and updated Rust, npm, and GitHub Actions dependencies.
 
 ---
 
