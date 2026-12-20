@@ -7,7 +7,9 @@ agent: agent
 
 # Release (MooshieUI)
 
-Full release path: **preflight → version bump → notes → release PR → full CI gate → merge → tag merge commit → watch Build & Release → wiki pass**.
+Only run when the user explicitly asks to cut a release; do not bump versions, open release PRs, or push tags unprompted.
+
+Full release path: **preflight (including ComfyUI pin check) -> ComfyUI pin sync PR (only if mismatched) -> version bump -> notes -> release PR -> full CI gate -> merge -> tag merge commit -> watch Build & Release -> wiki pass**.
 
 The release PR's CI is the build validation. It touches `package.json` and `src-tauri/Cargo.toml`, so it runs every check: Guardrails (`npm run build`, i18n, types), Rust desktop (fmt, clippy, `cargo test --locked`), Rust server, Dependency audit (`scripts/audit-deps.sh`) and the Apple Silicon build. Don't repeat those locally; wait for them.
 
@@ -42,17 +44,34 @@ git describe --tags --abbrev=0 origin/main          # last release tag
 gh pr list --state open --base main --json number,title,headRefName,isDraft
 gh run list --workflow macos-native.yml --branch main --limit 1
 gh run list --workflow release.yml --limit 1
+Select-String -Path src-tauri/src/comfyui_version.rs -Pattern 'pub const COMFYUI_REF'
+gh release view --repo Comfy-Org/ComfyUI --json tagName,publishedAt --jq '{tagName, publishedAt}'
 ```
 
 - **Open PRs**: if one the user expects in this release is still open or in CI, merge it first (or ask). A release cut while a PR is mid-CI ships without it.
+- **ComfyUI pin mismatch**: compare `COMFYUI_REF` in `src-tauri/src/comfyui_version.rs` against the latest `Comfy-Org/ComfyUI` release tag. If they match (or `COMFYUI_REF` is already newer), skip Step 2's ComfyUI sync. Only if there is a version mismatch, match the latest release via a dedicated PR in Step 2 before creating `release/vX.Y.Z`.
 - **Existing `release/vX.Y.Z`** on the remote: continue that PR if it is open and current; never open a second one for the same version.
 - **Version already used**: if tag `vX.Y.Z` exists (even with no published release, as with v2.3.50), pick the next patch. Tags are protected and can't be moved or deleted.
 - **Last Build & Release run failed?** Find out why before cutting another (see step 9).
 - **Bot review comments**: review bots don't currently comment on this repo. If any PR merged since the last tag does have bot comments (`gh api repos/Mooshieblob1/MooshieUI/pulls/N/comments`), triage them with [docs/BOT_REVIEW_TRIAGE.md](../../../docs/BOT_REVIEW_TRIAGE.md) (Fix / Skip / Defer). Otherwise skip this.
 
-### 2. Uncommitted code changes
+### 2. ComfyUI pin sync (only if mismatched) and uncommitted code changes
 
-A release cut from clean `main` has none, so skip this. If the user wants uncommitted changes in the release, land them through a normal PR first (**push** skill, which runs **pre-commit-check**), then come back.
+- **ComfyUI pin mismatch (skip if `COMFYUI_REF` already matches latest)**:
+  1. Run the compatibility smoke test workflow against the target tag so custom-node, `comfy-kitchen`, and Apple Silicon runtime breaks are caught before landing on `main`:
+     ```powershell
+     gh workflow run comfyui-compat.yml -f target_ref=<LATEST_TAG> -f force=true
+     $compatRun = gh run list --workflow comfyui-compat.yml --limit 1 --json databaseId --jq '.[0].databaseId'
+     gh run watch $compatRun --interval 30
+     ```
+     If `smoke-test` or `macos-smoke-test` fails, stop and fix the incompatibility (or ask the user whether to hold the pin) before releasing.
+  2. Land a normal PR on `main` (for example `chore/comfyui-bump-<LATEST_TAG>`) updating all three ComfyUI pin locations (close any superseded `bot/comfyui-bump-*` PR, since the bot only edits `comfyui_version.rs` and does not trigger required checks):
+     - `src-tauri/src/comfyui_version.rs`: `pub const COMFYUI_REF: &str = "<LATEST_TAG>";`
+     - `colab/mooshieui_colab_worker.ipynb`: markdown setup bullet (`vX.Y.Z`) and `COMFYUI_REF = "<LATEST_TAG>"`
+     - `colab/test_worker_proxy.py`: `self.assertIn('COMFYUI_REF = "<LATEST_TAG>"', code)`
+  3. Verify `cargo test --manifest-path src-tauri/Cargo.toml comfyui_version` and `python -m unittest colab/test_worker_proxy.py`, wait for PR CI to pass, and squash-merge into `main` before moving to Step 3.
+  4. Include the ComfyUI pin bump in `docs/RELEASE_NOTES.md` / `CHANGELOG.md` (Step 4) and update pinned-version mentions in the wiki (`Installation.md`, `Music-Generation.md`) during Step 11.
+- **Uncommitted code changes**: a release cut from clean `main` has none, so skip this. If the user wants uncommitted changes in the release, land them through a normal PR first (**push** skill, which runs **pre-commit-check**), then come back.
 
 ### 3. Version bump
 
@@ -179,7 +198,7 @@ git branch -D release/vX.Y.Z
 
 Skip this if the release is purely internal (CI, refactors, deps). Otherwise update the GitHub wiki, a **separate repo** (`https://github.com/Mooshieblob1/MooshieUI.wiki.git`, branch `master`, top-level `*.md`, nav `_Sidebar.md`). mooshieui.com/wiki mirrors it every 6 hours (the Sync wiki workflow in `Mooshieblob1/mooshieui-site`; run it by hand to publish sooner), so a page that only exists on the site is deleted at the next sync.
 
-1. Clone **outside** the main repo: `git clone https://github.com/Mooshieblob1/MooshieUI.wiki.git <scratch>/MooshieUI.wiki`
+1. Clone **outside** the main repo: `git clone -c core.autocrlf=false https://github.com/Mooshieblob1/MooshieUI.wiki.git <scratch>/MooshieUI.wiki`
 2. Find the page for each user-facing item in the new `## What's New in vX.Y.Z` section (`Upscaling-and-Face-Fix`, `Models-and-the-Model-Hub`, `Prompt-Assistant`, `Settings-and-Accessibility`, `Prompting-Guide`, `Generation-Basics`, `FAQ`, ...). A new area may need a new page plus a `_Sidebar.md` entry.
 3. **Verify exact UI labels against current code** (`src/lib/locales/en.ts` + the component). Match the wiki's concise, present-tense voice; don't paste changelog prose.
 4. Fix anything the release makes stale (counts, removed toggles, renamed settings).
@@ -198,7 +217,7 @@ No manual About edit: the version comes from `__APP_VERSION__` and release notes
 ## Checklist
 
 ```
-- [ ] Preflight: expected PRs merged, version unused, last release run understood
+- [ ] Preflight: expected PRs merged, ComfyUI pin checked against latest release (and synced via PR first if mismatched), version unused, last release run understood
 - [ ] package.json, package-lock.json, Cargo.toml, Cargo.lock, tauri.conf.json at X.Y.Z; verify-release-version.mjs passes
 - [ ] docs/RELEASE_NOTES.md + CHANGELOG.md have "## What's New in vX.Y.Z"
 - [ ] Every check on the release PR green, Apple Silicon included
@@ -221,3 +240,4 @@ No manual About edit: the version comes from `__APP_VERSION__` and release notes
 9. A second `release/vX.Y.Z` while one is already open
 10. Adding `Co-Authored-By` trailers to commits, PR bodies, or comments; never attribute AI assistance in git or GitHub output
 11. Shipping user-facing features without a wiki pass, or documenting a label that no longer matches `en.ts`
+12. Bumping `COMFYUI_REF` in `comfyui_version.rs` without updating `colab/mooshieui_colab_worker.ipynb` and `colab/test_worker_proxy.py`, or without running `comfyui-compat.yml` first
