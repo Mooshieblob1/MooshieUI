@@ -40,7 +40,7 @@
   } from "../../utils/promptSpellcheck.js";
   import {
     SYNTAX_ANGLE_LOOKBEHIND,
-    escapeEmphasisMarks,
+    formatTagForPrompt as formatPromptTag,
   } from "../../utils/promptSyntaxEscape.js";
   import { CLIP_CHUNK_SIZE, estimatePromptTokens, promptTokenLimit } from "../../utils/promptTokens.js";
   import { findCommentRanges, stripPromptComments, toggleLineComments } from "../../utils/promptComments.js";
@@ -118,19 +118,13 @@
   let resizeStyle = $state("");
 
   /**
-   * Format a tag name for insertion into the prompt. Escapes parentheses for
-   * models that take raw tags, plus any trailing +/- run so a name like
-   * `blood+` or `9-nine-` survives instead of being read as InvokeAI emphasis
-   * at send time. Both escapes are stripped again when the prompt is sent.
+   * Format a tag name for insertion into the prompt. NovelAI reads parentheses
+   * literally (backslashes interfere with tag parsing), while ComfyUI/A1111
+   * models escape them as `\(` / `\)`. Both modes escape trailing `+`/`-`
+   * runs so names like `blood+` or `9-nine-` survive InvokeAI translation.
    */
   function formatTagForPrompt(name: string): string {
-    // Emphasis escaping runs last, on the paren-escaped text, because that is
-    // what the translator sees: in `moon knight \(disney+\)` the `+` is already
-    // shielded by the trailing `\)`, and escaping it there would leave a stray
-    // backslash in the prompt.
-    return escapeEmphasisMarks(
-      name.replace(/_/g, " ").replace(/\(/g, "\\(").replace(/\)/g, "\\)"),
-    );
+    return formatPromptTag(name, { escapeParens: !generation.isNovelAi });
   }
 
   /** Format a tag name for display in the dropdown (always clean, no escapes). */

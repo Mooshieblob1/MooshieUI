@@ -117,3 +117,18 @@ test("treats weighted tags with angle-bracket content before the weight colon as
     { kind: "tag", clickable: true, text: "normal tag" },
   ]);
 });
+
+test("treats unescaped Danbooru parenthesized and colon-year tags as plain clickable tags", () => {
+  const raw = "1girl, alien (movie), vertin (reverse:1999)";
+  const summary = summarize(getPromptClickableSegments(raw), raw);
+
+  assert.deepEqual(summary, [
+    { kind: "tag", clickable: true, text: "1girl" },
+    { kind: "text", clickable: false, text: "," },
+    { kind: "text", clickable: false, text: " " },
+    { kind: "tag", clickable: true, text: "alien (movie)" },
+    { kind: "text", clickable: false, text: "," },
+    { kind: "text", clickable: false, text: " " },
+    { kind: "tag", clickable: true, text: "vertin (reverse:1999)" },
+  ]);
+});

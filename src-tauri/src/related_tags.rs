@@ -49,6 +49,49 @@ pub struct RelatedTags {
     pub gallery_images: usize,
 }
 
+const MAX_ABS_WEIGHT: f32 = 10.0;
+
+fn outer_parens_match(s: &str) -> bool {
+    if !s.starts_with('(') || !s.ends_with(')') {
+        return false;
+    }
+    let mut depth = 0i32;
+    for (idx, ch) in s.char_indices() {
+        match ch {
+            '(' => depth += 1,
+            ')' => {
+                depth -= 1;
+                if depth == 0 {
+                    return idx + ch.len_utf8() == s.len();
+                }
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
+fn strip_outer_emphasis(mut s: &str) -> &str {
+    loop {
+        let prev = s;
+        s = s.trim_matches(|c: char| matches!(c, '[' | ']' | '{' | '}') || c.is_whitespace());
+        if outer_parens_match(s) {
+            s = &s[1..s.len() - 1];
+        } else {
+            let opens = s.bytes().filter(|&b| b == b'(').count();
+            let closes = s.bytes().filter(|&b| b == b')').count();
+            if s.starts_with('(') && opens > closes {
+                s = &s[1..];
+            } else if s.ends_with(')') && closes > opens {
+                s = &s[..s.len() - 1];
+            }
+        }
+        if s == prev {
+            return s;
+        }
+    }
+}
+
 /// A prompt tag reduced to its plain form: weights, emphasis and NovelAI
 /// numeric weights removed, lowercased, underscores as spaces. Empty when
 /// nothing usable is left.
@@ -64,11 +107,13 @@ pub fn normalize_tag(raw: &str) -> String {
     tag = tag.replace("::", "");
     if let Some(idx) = tag.rfind(':') {
         let suffix = tag[idx + 1..].trim_end_matches([')', ']', '}']).trim();
-        if suffix.parse::<f32>().is_ok() {
-            tag.truncate(idx);
+        if let Ok(w) = suffix.parse::<f32>() {
+            if w.is_finite() && w.abs() <= MAX_ABS_WEIGHT {
+                tag.truncate(idx);
+            }
         }
     }
-    tag.trim_matches(|c: char| matches!(c, '(' | ')' | '[' | ']' | '{' | '}') || c.is_whitespace())
+    strip_outer_emphasis(&tag)
         .replace('_', " ")
         .replace('\u{1}', "(")
         .replace('\u{2}', ")")
@@ -266,6 +311,18 @@ mod tests {
         assert_eq!(
             normalize_tag("hatsune_miku_\\(append\\)"),
             "hatsune miku (append)"
+        );
+        assert_eq!(normalize_tag("alien (movie)"), "alien (movie)");
+        assert_eq!(normalize_tag("1.2::alien (movie)::"), "alien (movie)");
+        assert_eq!(normalize_tag("{{alien (movie)}}"), "alien (movie)");
+        assert_eq!(normalize_tag("(alien (movie):1.2)"), "alien (movie)");
+        assert_eq!(
+            normalize_tag("vertin (reverse:1999)"),
+            "vertin (reverse:1999)"
+        );
+        assert_eq!(
+            prompt_tag_set("(a, alien (movie):1.2)"),
+            vec!["a".to_string(), "alien (movie)".to_string()]
         );
         assert_eq!(normalize_tag("  ( ) "), "");
     }

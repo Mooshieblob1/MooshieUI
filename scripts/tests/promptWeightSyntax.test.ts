@@ -5,6 +5,7 @@ import {
   translatePromptWeightSyntax,
 } from "../../src/lib/utils/promptWeightSyntax.ts";
 import { adjustWeightText } from "../../src/lib/utils/promptWeightAdjust.ts";
+import { formatTagForPrompt } from "../../src/lib/utils/promptSyntaxEscape.ts";
 import { parseNovelAiChunks } from "../../src/lib/utils/novelaiPngMetadata.ts";
 import { getPromptClickableSegments } from "../../src/lib/utils/promptClickableRanges.ts";
 
@@ -112,4 +113,37 @@ test("a NovelAI image is imported in the weight syntax NovelAI wrote", () => {
   const characters = JSON.parse(params.mooshie_novelai_characters);
   assert.equal(characters[0].prompt, "girl, {{red hair}}, 0.8::coat::");
   assert.equal(characters[0].negative_prompt, "1.5::hat::");
+});
+
+test("Danbooru tags keep bare parentheses for NovelAI and escape them for ComfyUI", () => {
+  assert.equal(formatTagForPrompt("alien_(movie)"), "alien \\(movie\\)");
+  assert.equal(formatTagForPrompt("alien_(movie)", { escapeParens: false }), "alien (movie)");
+  assert.equal(
+    formatTagForPrompt("hatsune_miku_(vocaloid)", { escapeParens: false }),
+    "hatsune miku (vocaloid)",
+  );
+  assert.equal(
+    formatTagForPrompt("vertin_(reverse:1999)", { escapeParens: false }),
+    "vertin (reverse:1999)",
+  );
+
+  // Trailing +/- emphasis escapes still protect literal + / - runs and round-trip on send.
+  const comfyPlus = formatTagForPrompt("moon_knight_(disney+)", { escapeParens: true });
+  assert.equal(comfyPlus, "moon knight \\(disney+\\)");
+  assert.equal(translatePromptWeightSyntax(comfyPlus, "comfyui"), "moon knight \\(disney+\\)");
+
+  const naiPlus = formatTagForPrompt("moon_knight_(disney+)", { escapeParens: false });
+  assert.equal(naiPlus, "moon knight (disney\\+)");
+  assert.equal(translatePromptWeightSyntax(naiPlus, "novelai"), "moon knight (disney+)");
+
+  const bloodPlus = formatTagForPrompt("blood+", { escapeParens: false });
+  assert.equal(bloodPlus, "blood\\+");
+  assert.equal(translatePromptWeightSyntax(bloodPlus, "novelai"), "blood+");
+
+  const nineMinus = formatTagForPrompt("9-nine-", { escapeParens: false });
+  assert.equal(nineMinus, "9-nine\\-");
+  assert.equal(translatePromptWeightSyntax(nineMinus, "novelai"), "9-nine-");
+
+  assert.equal(formatTagForPrompt(":)", { escapeParens: false }), ":)");
+  assert.equal(formatTagForPrompt("+_+", { escapeParens: false }), "+ +");
 });
