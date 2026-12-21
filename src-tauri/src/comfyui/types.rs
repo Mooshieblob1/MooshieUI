@@ -304,6 +304,12 @@ pub struct GenerationParams {
     /// Up to 9 reference images for ref2va.
     #[serde(default)]
     pub video_ref_images: Vec<String>,
+    /// Up to 3 reference videos (ComfyUI input filenames) for ref2va.
+    #[serde(default)]
+    pub video_ref_videos: Vec<String>,
+    /// Pass each reference video's audio track into MiniMaxH3ReferenceToVideo.
+    #[serde(default = "default_true")]
+    pub video_ref_video_audio: bool,
     #[serde(default)]
     pub video_rife_enabled: bool,
     #[serde(default = "default_rife_multiplier")]

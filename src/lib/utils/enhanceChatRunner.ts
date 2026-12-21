@@ -494,6 +494,8 @@ async function runH3(request: ChatRequest, signal: AbortSignal, tabId: string | 
       hasFirstFrame: !!generation.videoFirstFrame,
       hasLastFrame: !!generation.videoEffectiveLastFrame,
       referenceImageCount: generation.videoRefImageFilenames.length,
+      referenceVideoCount: generation.videoUseComfyCloud ? 0 : generation.videoRefVideoFilenames.length,
+      referenceVideoAudioEnabled: generation.videoRefVideoAudio,
     }),
     generation.videoFirstFrame,
     {

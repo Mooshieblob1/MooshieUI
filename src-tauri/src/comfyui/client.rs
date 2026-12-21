@@ -1823,9 +1823,12 @@ impl AppState {
             .to_string_lossy()
             .to_string();
 
+        let mime = mime_guess::from_path(&file_name)
+            .first_raw()
+            .unwrap_or("image/png");
         let part = multipart::Part::bytes(file_bytes)
             .file_name(file_name)
-            .mime_str("image/png")
+            .mime_str(mime)
             .map_err(|e| AppError::Other(format!("Failed to set upload MIME type: {}", e)))?;
 
         let form = multipart::Form::new()
@@ -1866,9 +1869,12 @@ impl AppState {
         let (base_url, auth_token) = self.endpoint_for_worker(worker_id).await?;
         let url = format!("{}/upload/image", base_url);
 
+        let mime = mime_guess::from_path(&filename)
+            .first_raw()
+            .unwrap_or("image/png");
         let part = multipart::Part::bytes(bytes)
             .file_name(filename)
-            .mime_str("image/png")
+            .mime_str(mime)
             .map_err(|e| AppError::Other(format!("Failed to set upload MIME type: {}", e)))?;
 
         let form = multipart::Form::new()

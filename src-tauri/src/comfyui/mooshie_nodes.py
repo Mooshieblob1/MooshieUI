@@ -1427,6 +1427,178 @@ class MooshieLoadVideoPath:
             return float("nan")
 
 
+class MooshieLoadReferenceVideo:
+    """Decode a reference video from ComfyUI's input directory at 24 fps for MiniMax H3 ref2va."""
+
+    MAX_SHORT_EDGE = 768
+    MAX_PIXELS = 768 * 1344
+    AUDIO_SR = 44100
+
+    @classmethod
+    def INPUT_TYPES(cls):
+        return {
+            "required": {
+                "video": ("STRING", {"default": "", "multiline": False}),
+            },
+            "optional": {
+                "include_audio": ("BOOLEAN", {"default": True}),
+                "max_seconds": ("FLOAT", {"default": 15.0, "min": 0.5, "max": 15.0, "step": 0.5}),
+                "fps": ("FLOAT", {"default": 24.0, "min": 1.0, "max": 60.0, "step": 1.0}),
+            },
+        }
+
+    RETURN_TYPES = ("IMAGE", "AUDIO")
+    RETURN_NAMES = ("images", "audio")
+    FUNCTION = "load_video"
+    CATEGORY = "mooshie"
+    DESCRIPTION = (
+        "Loads an uploaded reference video from ComfyUI's input directory, resampled to 24 fps "
+        "with optional audio for MiniMax H3 reference-to-video."
+    )
+
+    @classmethod
+    def _resolve_input_video(cls, video):
+        raw = (video or "").strip()
+        if not raw:
+            raise ValueError("MooshieLoadReferenceVideo: empty video filename")
+        name, _ = folder_paths.annotated_filepath(raw)
+        input_dir = os.path.realpath(folder_paths.get_input_directory())
+        candidate = os.path.realpath(os.path.join(input_dir, name))
+        if os.path.commonpath((input_dir, candidate)) != input_dir or candidate == input_dir:
+            raise ValueError(f"MooshieLoadReferenceVideo: invalid input video path: {raw!r}")
+        if not os.path.isfile(candidate):
+            raise ValueError(f"MooshieLoadReferenceVideo: file not found: {candidate}")
+        return candidate
+
+    @classmethod
+    def _decode_target_size(cls, width, height):
+        import math
+
+        scale = min(1.0, cls.MAX_SHORT_EDGE / max(1, min(width, height)))
+        if width * height * scale * scale > cls.MAX_PIXELS:
+            scale = math.sqrt(cls.MAX_PIXELS / float(width * height))
+        dst_w = max(16, int(round(width * scale)) // 2 * 2)
+        dst_h = max(16, int(round(height * scale)) // 2 * 2)
+        return dst_w, dst_h
+
+    @classmethod
+    def _load_audio(cls, path, max_duration_seconds):
+        import av
+
+        chunks = []
+        try:
+            with av.open(path) as container:
+                if not container.streams.audio:
+                    return None
+                stream = container.streams.audio[0]
+                resampler = av.audio.resampler.AudioResampler(
+                    format="fltp", layout="stereo", rate=cls.AUDIO_SR
+                )
+                max_samples = max(1, int(round(max_duration_seconds * cls.AUDIO_SR)))
+                collected = 0
+                for frame in container.decode(stream):
+                    for resampled in resampler.resample(frame):
+                        arr = resampled.to_ndarray()
+                        chunks.append(arr)
+                        collected += arr.shape[1]
+                    if collected >= max_samples:
+                        break
+                if collected < max_samples:
+                    for resampled in resampler.resample(None):
+                        arr = resampled.to_ndarray()
+                        chunks.append(arr)
+                        collected += arr.shape[1]
+        except Exception as exc:
+            print(f"[MooshieLoadReferenceVideo] audio decode skipped ({exc})")
+            return None
+
+        if not chunks:
+            return None
+        waveform_np = np.concatenate(chunks, axis=1)
+        max_samples = max(1, int(round(max_duration_seconds * cls.AUDIO_SR)))
+        waveform_np = waveform_np[:, :max_samples]
+        if waveform_np.shape[1] <= 0:
+            return None
+        waveform = torch.from_numpy(waveform_np).unsqueeze(0)
+        return {"waveform": waveform, "sample_rate": cls.AUDIO_SR}
+
+    def load_video(self, video, include_audio=True, max_seconds=15.0, fps=24.0):
+        import av
+
+        candidate = self._resolve_input_video(video)
+        target_fps = max(1.0, float(fps))
+        max_dur = max(0.5, min(15.0, float(max_seconds)))
+        max_out_frames = max(5, int(round(max_dur * target_fps)))
+        stop_after = max_dur + (1.0 / target_fps)
+
+        frames = []
+        first_time = None
+        prev = None
+        decoded_count = 0
+        dst_w = dst_h = 0
+
+        with av.open(candidate) as container:
+            if not container.streams.video:
+                raise ValueError(f"MooshieLoadReferenceVideo: no video stream in {candidate}")
+            stream = container.streams.video[0]
+            stream.thread_type = "AUTO"
+            src_w = stream.width or stream.codec_context.width
+            src_h = stream.height or stream.codec_context.height
+            if not src_w or not src_h:
+                raise ValueError(f"MooshieLoadReferenceVideo: invalid dimensions in {candidate}")
+            dst_w, dst_h = self._decode_target_size(src_w, src_h)
+            fallback_fps = float(stream.average_rate) if stream.average_rate else target_fps
+
+            for frame in container.decode(stream):
+                ftime = frame.time
+                if ftime is None and frame.pts is not None and stream.time_base:
+                    ftime = float(frame.pts * stream.time_base)
+                if ftime is None:
+                    ftime = decoded_count / max(1.0, fallback_fps)
+                decoded_count += 1
+
+                if first_time is None:
+                    first_time = ftime
+                rel_t = max(0.0, ftime - first_time)
+                if rel_t > stop_after and len(frames) >= 5:
+                    break
+
+                rgb = frame.reformat(width=dst_w, height=dst_h, format="rgb24").to_ndarray()
+                while len(frames) < max_out_frames:
+                    target_t = len(frames) / target_fps
+                    if rel_t < target_t - 1e-6:
+                        break
+                    if prev is not None and abs(prev[0] - target_t) < abs(rel_t - target_t):
+                        frames.append(prev[1])
+                    else:
+                        frames.append(rgb)
+                prev = (rel_t, rgb)
+                if len(frames) >= max_out_frames:
+                    break
+
+        if len(frames) < 5:
+            raise ValueError(
+                "MooshieLoadReferenceVideo: reference video needs at least 5 frames (~0.2s at 24 fps)"
+            )
+
+        images = torch.from_numpy(np.asarray(frames, dtype=np.float32) / 255.0)
+        actual_duration = len(frames) / target_fps
+        audio = self._load_audio(candidate, actual_duration) if include_audio else None
+        print(
+            f"[MooshieLoadReferenceVideo] {len(frames)} frames ({dst_w}x{dst_h} @ {target_fps:.1f} fps, "
+            f"audio={'yes' if audio is not None else 'no'}) from {candidate}"
+        )
+        return (images, audio)
+
+    @classmethod
+    def IS_CHANGED(cls, video, include_audio=True, max_seconds=15.0, fps=24.0):
+        try:
+            candidate = cls._resolve_input_video(video)
+            return (os.path.getmtime(candidate), bool(include_audio), float(max_seconds), float(fps))
+        except Exception:
+            return float("nan")
+
+
 class MooshieFaceDetect:
     """Detect faces and report the boxes as JSON. No sampling, no model load.
 
@@ -1853,6 +2025,7 @@ NODE_CLASS_MAPPINGS = {
     "MooshieDiffusionLoaderPath": MooshieDiffusionLoaderPath,
     "MooshieSaveVideo": MooshieSaveVideo,
     "MooshieLoadVideoPath": MooshieLoadVideoPath,
+    "MooshieLoadReferenceVideo": MooshieLoadReferenceVideo,
 }
 
 from .h3_drafts import NODE_CLASS_MAPPINGS as H3_DRAFT_NODES, register_routes as register_h3_draft_routes
@@ -1892,5 +2065,6 @@ NODE_DISPLAY_NAME_MAPPINGS = {
     "MooshieDiffusionLoaderPath": "Mooshie Diffusion Model Loader (path)",
     "MooshieSaveVideo": "Mooshie Save Video",
     "MooshieLoadVideoPath": "Mooshie Load Video (Path)",
+    "MooshieLoadReferenceVideo": "Mooshie Load Reference Video",
 }
 NODE_DISPLAY_NAME_MAPPINGS.update(ANIMA_ART_STYLE_NAMES)

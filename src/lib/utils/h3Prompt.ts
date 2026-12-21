@@ -47,6 +47,10 @@ export interface H3PromptContext {
   durationSeconds: string;
   /** ref2va only: how many `<Picture N>` labels are available to number. */
   referenceImageCount: number;
+  /** ref2va only: how many `<Video N>` clips are attached (0..3). */
+  referenceVideoCount?: number;
+  /** ref2va only: whether attached reference videos pass `<Audio N>` tracks. */
+  referenceVideoAudioEnabled?: boolean;
   /** Model tier controlling optional example slicing (`"full"` preserves full rules). */
   tier?: EffectiveLlmTier;
   /** Raw request text to check whether dialogue or on-screen-text rules are needed. */
@@ -61,6 +65,8 @@ export interface H3PromptContextInput {
   hasFirstFrame: boolean;
   hasLastFrame: boolean;
   referenceImageCount: number;
+  referenceVideoCount?: number;
+  referenceVideoAudioEnabled?: boolean;
 }
 
 /**
@@ -95,6 +101,8 @@ export function buildH3Context(input: H3PromptContextInput): H3PromptContext {
     frames: input.frames,
     durationSeconds: h3EffectiveDuration(input.frames),
     referenceImageCount: input.referenceImageCount,
+    referenceVideoCount: input.referenceVideoCount ?? 0,
+    referenceVideoAudioEnabled: input.referenceVideoAudioEnabled ?? true,
   };
 }
 
@@ -227,14 +235,39 @@ function h3KeyframeRules(taskType: H3TaskType): string {
 }
 
 function refSystemPrompt(ctx: H3PromptContext): string {
-  const n = Math.max(1, ctx.referenceImageCount);
-  const pictureRange = n === 1 ? "<Picture 1>" : `<Picture 1> through <Picture ${n}>`;
+  const vidCount = Math.max(0, ctx.referenceVideoCount ?? 0);
+  const imgCount = vidCount > 0 ? Math.max(0, ctx.referenceImageCount) : Math.max(1, ctx.referenceImageCount);
+  const hasVideoAudio = vidCount > 0 && ctx.referenceVideoAudioEnabled !== false;
+  const pictureNote =
+    imgCount === 0
+      ? "There are no reference images attached, so do not invent <Picture N> labels."
+      : `${imgCount} reference image${imgCount === 1 ? " is" : "s are"} attached, so the available picture labels are ${
+          imgCount === 1 ? "<Picture 1>" : `<Picture 1> through <Picture ${imgCount}>`
+        }. Never refer to a picture number outside that range.`;
+  const videoNote =
+    vidCount === 0
+      ? "There are no reference videos and no reference audio, so do not invent <Video N> or <Audio N> labels."
+      : `${vidCount} reference video${vidCount === 1 ? " is" : "s are"} attached, so the available video labels are ${
+          vidCount === 1 ? "<Video 1>" : `<Video 1> through <Video ${vidCount}>`
+        }. Never refer to a video number outside that range. ${
+          hasVideoAudio
+            ? `Each reference video's audio track is also attached as ${
+                vidCount === 1 ? "<Audio 1>" : `<Audio 1> through <Audio ${vidCount}>`
+              }.`
+            : "There is no reference audio attached, so do not invent <Audio N> labels."
+        }`;
+  const videoLabelRule =
+    vidCount === 0
+      ? "- <Video N>: a reference video. <Audio N>: a referenced audio signal. Neither applies here."
+      : hasVideoAudio
+        ? "- <Video N>: a reference video clip used for motion, camera work, action, or editing.\n- <Audio N>: the audio track from the matching reference video."
+        : "- <Video N>: a reference video clip used for motion, camera work, action, or editing.\n- <Audio N>: a referenced audio signal. Does not apply here.";
 
   return `You rewrite a user's plain-language video idea into the exact full-reference prompt format MiniMax H3 was trained on. Output only the finished prompt. No preamble, no explanation, no markdown fences, no headings of your own.
 
 The target video is ${ctx.frames} frames at ${H3_FPS} fps, so its duration is exactly ${ctx.durationSeconds} seconds. Every timestamp you write must fall inside that window.
 
-${n} reference image${n === 1 ? " is" : "s are"} attached, so the available picture labels are ${pictureRange}. Never refer to a picture number outside that range. There are no reference videos and no reference audio, so do not invent <Video N> or <Audio N> labels.
+${pictureNote} ${videoNote}
 
 Output exactly these six sections, in this order, each on its own line, with a blank line between them:
 
@@ -248,7 +281,7 @@ non_diegetic_music:
 Labels. Four kinds, numbered independently within their own kind. Once a label is assigned its meaning is fixed and must stay identical in every section:
 - <Subject N>: visible content abstracted from a reference and reused or modified in the target video (people, animals, objects, scenes, backgrounds, clothing, props, interfaces, effects, styles, actions, expressions, poses).
 - <Picture N>: a reference image used as a concrete target frame or as a shot-planning anchor.
-- <Video N>: a reference video. <Audio N>: a referenced audio signal. Neither applies here.
+${videoLabelRule}
 
 subject_definitions: one line per tracked item, stating what the label denotes, its reference role, and the main features to follow. If a picture only identifies where another item came from and is not analyzed on its own, cite it inside that item's line instead of giving it a line. Examples:
 <Subject 1> is the young woman in <Picture 1>, with long dark hair, a blue cardigan, and a thin silver necklace.
@@ -337,30 +370,58 @@ export const H3_MAX_TOKENS = 2048;
  */
 export function h3ManualTemplate(ctx: H3PromptContext): string {
   if (h3FormatOf(ctx.taskType) === "ref") {
-    const n = Math.max(1, ctx.referenceImageCount);
-    const defs = Array.from(
-      { length: n },
-      (_, i) =>
-        `<Subject ${i + 1}> is the <what it is> in <Picture ${i + 1}>, with <the features to follow>.`,
-    ).join("\n");
-    const retention = Array.from(
-      { length: n },
-      (_, i) =>
-        `<Subject ${i + 1}> (appears in [Shot 1]): fully_preserved - <what stays identical to the reference>`,
-    ).join("\n");
+    const vidCount = Math.max(0, ctx.referenceVideoCount ?? 0);
+    const imgCount = vidCount > 0 ? Math.max(0, ctx.referenceImageCount) : Math.max(1, ctx.referenceImageCount);
+    const defsParts = [
+      ...Array.from(
+        { length: imgCount },
+        (_, i) =>
+          `<Subject ${i + 1}> is the <what it is> in <Picture ${i + 1}>, with <the features to follow>.`,
+      ),
+      ...Array.from(
+        { length: vidCount },
+        (_, i) =>
+          `<Video ${i + 1}> is the reference video showing <what motion, action, or scene to follow>.`,
+      ),
+    ];
+    const retentionParts = [
+      ...Array.from(
+        { length: imgCount },
+        (_, i) =>
+          `<Subject ${i + 1}> (appears in [Shot 1]): fully_preserved - <what stays identical to the reference>`,
+      ),
+      ...Array.from(
+        { length: vidCount },
+        (_, i) =>
+          `<Video ${i + 1}> (appears in [Shot 1]): partially_preserved - <what motion, framing, or timing comes from the video>`,
+      ),
+    ];
+    const summaryPrefix =
+      vidCount > 0
+        ? imgCount > 0
+          ? "[reference generation + video editing]"
+          : "[video editing]"
+        : "[reference generation]";
+    const summaryAction =
+      vidCount > 0
+        ? imgCount > 0
+          ? "The target video replaces <what is in Video 1> with <Subject 1> while keeping the motion and camera work of <Video 1>."
+          : "The target video modifies <Video 1> as described."
+        : "The target video shows <what happens>, using <Subject 1> as <its role>.";
+    const subjectRef = imgCount > 0 ? "<Subject 1>" : "The subject from <Video 1>";
     return `subject_definitions:
-${defs}
+${defsParts.join("\n")}
 
 summary:
-[reference generation] The target video shows <what happens>, using <Subject 1> as <its role>.
+${summaryPrefix} ${summaryAction}
 
 retention_analysis:
-${retention}
+${retentionParts.join("\n")}
 
 detailed_description:
 The target video is in a <style> style with <lighting> and <color palette>.
-[Shot 1] <composition, subject position, environment, lighting>. <Subject 1> <action>. The camera <motion type> with <amplitude> at <speed>. <what is audible now>.
-[Shot 2] At 00:0X.XXX, still <the same style>, the shot cuts to <new information>, continuing the appearance of <Subject 1>. <continued action through to ${ctx.durationSeconds} seconds>.
+[Shot 1] <composition, subject position, environment, lighting>. ${subjectRef} <action>. The camera <motion type> with <amplitude> at <speed>. <what is audible now>.
+[Shot 2] At 00:0X.XXX, still <the same style>, the shot cuts to <new information>, continuing the appearance of ${subjectRef}. <continued action through to ${ctx.durationSeconds} seconds>.
 
 overall_soundscape:
 <ambience, physical action sounds, non-verbal human sounds. No dialogue, no music.>
@@ -480,6 +541,9 @@ export function validateH3Response(text: string, ctx: H3PromptContext): H3Valida
   const pictureCheck = validatePictureLabels(body, ctx);
   if (pictureCheck) return fail(pictureCheck);
 
+  const videoCheck = validateVideoLabels(body, ctx);
+  if (videoCheck) return fail(videoCheck);
+
   return h3FormatOf(ctx.taskType) === "ref"
     ? validateRefSpecific(body)
     : validateBaseSpecific(body, ctx);
@@ -500,9 +564,12 @@ function validateDialogueTags(body: string): string | null {
 
 /** No picture label may exceed the number of references actually attached. */
 function validatePictureLabels(body: string, ctx: H3PromptContext): string | null {
+  const vidCount = Math.max(0, ctx.referenceVideoCount ?? 0);
   const available =
     ctx.taskType === "ref2va"
-      ? Math.max(1, ctx.referenceImageCount)
+      ? vidCount > 0
+        ? Math.max(0, ctx.referenceImageCount)
+        : Math.max(1, ctx.referenceImageCount)
       : ctx.taskType === "fl2va"
         ? 2
         : ctx.taskType === "i2va" || ctx.taskType === "l2va"
@@ -515,6 +582,20 @@ function validatePictureLabels(body: string, ctx: H3PromptContext): string | nul
     return available === 0
       ? "This task has no reference pictures, so the prompt must not mention Picture labels at all."
       : `Only ${available} reference picture${available === 1 ? "" : "s"} exist, so Picture ${highest} is invalid. Use labels 1 through ${available} only.`;
+  return null;
+}
+
+/** No video label may exceed the number of reference videos actually attached. */
+function validateVideoLabels(body: string, ctx: H3PromptContext): string | null {
+  const available =
+    ctx.taskType === "ref2va" ? Math.max(0, ctx.referenceVideoCount ?? 0) : 0;
+  const used: number[] = [];
+  for (const match of body.matchAll(/<?Video (\d+)>?/g)) used.push(Number(match[1]));
+  const highest = used.length ? Math.max(...used) : 0;
+  if (highest > available)
+    return available === 0
+      ? "This task has no reference videos, so the prompt must not mention Video labels at all."
+      : `Only ${available} reference video${available === 1 ? "" : "s"} exist, so Video ${highest} is invalid. Use labels 1 through ${available} only.`;
   return null;
 }
 

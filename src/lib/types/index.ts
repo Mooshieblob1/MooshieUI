@@ -635,6 +635,10 @@ export interface GenerationParams {
   video_last_frame?: string | null;
   /** ref2va reference images (ComfyUI input filenames), at most 9. */
   video_ref_images?: string[];
+  /** ref2va reference videos (ComfyUI input filenames), at most 3. */
+  video_ref_videos?: string[];
+  /** Pass each reference video's soundtrack to MiniMaxH3ReferenceToVideo. */
+  video_ref_video_audio?: boolean;
   video_rife_enabled?: boolean;
   video_rife_multiplier?: number;
   video_rife_scale_factor?: number;
