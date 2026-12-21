@@ -297,6 +297,7 @@ const REQUIRED_MOOSHIE_NODE_CLASSES: &[&str] = &[
     "MooshieH3RestoreAudio",
     "MooshieH3LivePreview",
     "MooshieLoadVideoPath",
+    "MooshieLoadReferenceVideo",
     "MooshieFaceDetailer",
     "MooshieFaceDetect",
     "MooshieSegmentDetailer",
@@ -1836,6 +1837,17 @@ pub async fn verify_required_h3_nodes_for_generation(
                     .is_none())
         {
             return Err("Update the MooshieUI custom nodes on the ComfyUI server and restart it to retain drafts.".into());
+        }
+        let has_ref_videos = params.video_variant == "ref2va"
+            && params
+                .video_timeline_data
+                .as_deref()
+                .map(str::trim)
+                .unwrap_or("")
+                .is_empty()
+            && params.video_ref_videos.iter().any(|s| !s.trim().is_empty());
+        if has_ref_videos && info.get("MooshieLoadReferenceVideo").is_none() {
+            return Err("Update the MooshieUI custom nodes on the ComfyUI server and restart it to use reference videos.".into());
         }
         let required = match crate::templates::video::acceleration(params) {
             "vdn" => vec!["ApplyVDNH3"],

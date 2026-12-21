@@ -21,6 +21,8 @@
       hasFirstFrame: !!generation.videoFirstFrame,
       hasLastFrame: !!generation.videoEffectiveLastFrame,
       referenceImageCount: generation.videoRefImageFilenames.length,
+      referenceVideoCount: generation.videoUseComfyCloud ? 0 : generation.videoRefVideoFilenames.length,
+      referenceVideoAudioEnabled: generation.videoRefVideoAudio,
     }).taskType,
   );
 </script>

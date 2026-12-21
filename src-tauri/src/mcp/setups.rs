@@ -146,6 +146,7 @@ pub fn snapshot(params: &GenerationParams) -> Option<GenerationParams> {
     p.video_first_frame = None;
     p.video_last_frame = None;
     p.video_ref_images.clear();
+    p.video_ref_videos.clear();
     p.video_low_noise_loras.clear();
     p.video_comfy_cloud_enabled = false;
     p.comfy_partner_quality.clear();
@@ -993,5 +994,15 @@ mod tests {
         let mut cloud_vid = base();
         cloud_vid.video_comfy_cloud_enabled = true;
         assert!(snapshot(&cloud_vid).is_none());
+    }
+
+    #[test]
+    fn snapshot_clears_video_ref_videos() {
+        let mut p = base();
+        p.video_ref_images = vec!["char.png".into()];
+        p.video_ref_videos = vec!["source.mp4".into()];
+        let snap = snapshot(&p).expect("txt2img snapshot");
+        assert!(snap.video_ref_images.is_empty());
+        assert!(snap.video_ref_videos.is_empty());
     }
 }

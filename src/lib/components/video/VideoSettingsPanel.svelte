@@ -39,6 +39,7 @@
     H3_BLACKWELL_COMPUTE_CAPABILITY,
     H3_MAX_MEGAPIXELS,
     H3_MAX_REF_IMAGES,
+    H3_MAX_REF_VIDEOS,
     H3_MEGAPIXEL_STEP,
     H3_MIN_DURATION_SECONDS,
     H3_MIN_MEGAPIXELS,
@@ -216,6 +217,11 @@
   let dropSlot = $state<string | null>(null);
   let pasteSlot = $state<string | null>(null);
   let uploadError = $state<string | null>(null);
+  const MAX_REF_VIDEO_BYTES = 64 * 1024 * 1024;
+  let videoPreviews = $state<Record<string, string | null>>({});
+  let uploadingVideoSlot = $state<string | null>(null);
+  let dropVideoSlot = $state<string | null>(null);
+  let videoUploadError = $state<string | null>(null);
   let dropZone = $state<HTMLElement | null>(null);
   /** Frame slot key the single-pick modal is currently targeting, or null. */
   let pickerSlot = $state<string | null>(null);
@@ -266,6 +272,12 @@
     Math.min(
       maxRefSlots,
       generation.videoRefImages.reduce((last, value, index) => (value ? index + 1 : last), 0) + 1,
+    ),
+  );
+  const visibleRefVideoSlots = $derived(
+    Math.min(
+      H3_MAX_REF_VIDEOS,
+      generation.videoRefVideos.reduce((last, value, index) => (value ? index + 1 : last), 0) + 1,
     ),
   );
 
@@ -551,6 +563,9 @@
     return () => {
       void unlistenInstall.then((fn) => fn());
       void unlistenDownload.then((fn) => fn());
+      for (const url of Object.values(videoPreviews)) {
+        if (url) URL.revokeObjectURL(url);
+      }
     };
   });
 
@@ -1316,6 +1331,54 @@
     previews = { ...previews, [key]: url };
   }
 
+  function setVideoPreview(key: string, url: string | null) {
+    const current = videoPreviews[key];
+    if (current && current !== url) URL.revokeObjectURL(current);
+    videoPreviews = { ...videoPreviews, [key]: url };
+  }
+
+  function isVideoFile(file: File): boolean {
+    return file.type.startsWith("video/") || /\.(mp4|webm|mov|mkv|m4v|avi)$/i.test(file.name);
+  }
+
+  async function uploadToVideoSlot(index: number, file: File) {
+    if (!isVideoFile(file)) return;
+    if (file.size > MAX_REF_VIDEO_BYTES) {
+      videoUploadError = locale.t("generation.video.ref_video_too_large", { maxMb: "64" });
+      return;
+    }
+    const key = `vid${index}`;
+    videoUploadError = null;
+    setVideoPreview(key, URL.createObjectURL(file));
+    uploadingVideoSlot = key;
+    try {
+      const buffer = await file.arrayBuffer();
+      const bytes = Array.from(new Uint8Array(buffer));
+      const result = await uploadImageBytes(bytes, file.name, false, undefined);
+      generation.videoRefVideos = generation.videoRefVideos.map((current, i) =>
+        i === index ? result.name : current,
+      );
+      generation.saveSettings();
+    } catch (e) {
+      console.error("Failed to upload reference video:", e);
+      videoUploadError = classifyUploadError(String(e));
+      setVideoPreview(key, null);
+      generation.videoRefVideos = generation.videoRefVideos.map((current, i) =>
+        i === index ? null : current,
+      );
+    } finally {
+      uploadingVideoSlot = null;
+    }
+  }
+
+  function clearVideoSlot(index: number) {
+    setVideoPreview(`vid${index}`, null);
+    generation.videoRefVideos = generation.videoRefVideos.map((current, i) =>
+      i === index ? null : current,
+    );
+    generation.saveSettings();
+  }
+
   /**
    * Decode and downscale to keep multi-megapixel drops off the wire, reporting
    * the source image's own pixel size as `"W:H"`. The downscale is uniform, so
@@ -1954,8 +2017,10 @@
       />
     </span>
 
-    {#if isH3 && generation.videoVariant === "ref2va" && generation.videoRefImageFilenames.length === 0}
-      <p class="text-[11px] text-amber-300">{locale.t("generation.video.ref_required")}</p>
+    {#if isH3 && generation.videoVariant === "ref2va" && generation.videoRefImageFilenames.length === 0 && (isComfyCloud || generation.videoRefVideoFilenames.length === 0)}
+      <p class="text-[11px] text-amber-300">
+        {locale.t(isComfyCloud ? "generation.video.ref_required" : "generation.video.ref_required_media")}
+      </p>
     {:else if isWan && generation.videoWanMode === "i2v" && !(generation.videoFirstFrame && generation.videoFirstFrame.trim())}
       <p class="text-[11px] text-amber-300">{locale.t("generation.video.wan_i2v_first_required")}</p>
     {/if}
@@ -2084,6 +2149,125 @@
             : locale.t("generation.video.first_frame_as_last_needs_first")}
         </p>
       {/if}
+    {/if}
+  </div>
+  {/if}
+
+  {#if isH3 && generation.videoVariant === "ref2va" && !isComfyCloud}
+  <!-- Reference video slots -->
+  <div class="space-y-2">
+    <span class="block text-xs text-neutral-400">
+      {locale.t("generation.video.ref_videos")}<InfoTip
+        text={locale.t("generation.video.ref_videos_tip")}
+      />
+    </span>
+
+    <div class="grid grid-cols-2 gap-2">
+      {#each Array.from({ length: visibleRefVideoSlots }, (_, index) => index) as index (index)}
+        {@const key = `vid${index}`}
+        {@const filename = generation.videoRefVideos[index] ?? null}
+        {@const preview = videoPreviews[key]}
+        <div>
+          <span class="text-[11px] text-neutral-500 block mb-1">
+            {locale.t("generation.video.ref_video_slot", { index: index + 1 })}
+          </span>
+          <!-- svelte-ignore a11y_no_static_element_interactions -->
+          <div
+            role="button"
+            tabindex="0"
+            class="relative rounded-lg border border-dashed bg-neutral-800/40 min-h-[88px] flex flex-col items-center justify-center p-2 transition-colors {dropVideoSlot ===
+            key
+              ? 'border-indigo-500 bg-indigo-500/10'
+              : 'border-neutral-600 hover:border-neutral-500'}"
+            ondragenter={(e) => {
+              e.preventDefault();
+              dropVideoSlot = key;
+            }}
+            ondragover={(e) => e.preventDefault()}
+            ondragleave={() => {
+              if (dropVideoSlot === key) dropVideoSlot = null;
+            }}
+            ondrop={async (e) => {
+              e.preventDefault();
+              dropVideoSlot = null;
+              const file = e.dataTransfer?.files?.[0];
+              if (file) await uploadToVideoSlot(index, file);
+            }}
+          >
+            {#if preview || filename}
+              {#if preview}
+                <video
+                  src={preview}
+                  muted
+                  playsinline
+                  controls
+                  class="max-h-24 w-full rounded object-contain mb-1.5"
+                ></video>
+              {:else}
+                <p class="text-[11px] text-neutral-500 mb-1.5 text-center break-all">
+                  {filename}
+                </p>
+              {/if}
+              <button
+                type="button"
+                class="text-[11px] text-red-400 hover:text-red-300"
+                onclick={() => clearVideoSlot(index)}
+              >
+                {locale.t("common.remove")}
+              </button>
+            {:else}
+              <p class="text-[11px] text-neutral-500 text-center">
+                {locale.t("generation.video.ref_video_drop")}
+                <label class="text-indigo-400 hover:text-indigo-300 cursor-pointer ml-1">
+                  {locale.t("generation.image_edit.upload_prompt")}
+                  <input
+                    type="file"
+                    accept="video/*,.mp4,.webm,.mov,.mkv,.m4v,.avi"
+                    class="hidden"
+                    onchange={async (e) => {
+                      const file = (e.currentTarget as HTMLInputElement).files?.[0];
+                      if (file) await uploadToVideoSlot(index, file);
+                    }}
+                  />
+                </label>
+              </p>
+            {/if}
+            {#if uploadingVideoSlot === key}
+              <div
+                class="absolute inset-0 flex items-center justify-center bg-neutral-900/70 rounded-lg"
+              >
+                <div
+                  class="w-5 h-5 border-2 border-indigo-400 border-t-transparent rounded-full animate-spin"
+                ></div>
+              </div>
+            {/if}
+          </div>
+        </div>
+      {/each}
+    </div>
+
+    {#if videoUploadError}
+      <p class="text-[11px] text-red-400">{videoUploadError}</p>
+    {/if}
+
+    {#if generation.videoRefVideoFilenames.length > 0}
+      <div class="flex items-center gap-2">
+        <input
+          type="checkbox"
+          id="video-ref-video-audio"
+          checked={generation.videoRefVideoAudio}
+          class="w-4 h-4 accent-indigo-500 rounded"
+          onchange={(e) => {
+            generation.videoRefVideoAudio = (e.currentTarget as HTMLInputElement).checked;
+            generation.saveSettings();
+          }}
+        />
+        <label for="video-ref-video-audio" class="text-xs text-neutral-400">
+          {locale.t("generation.video.ref_video_audio")}<InfoTip
+            text={locale.t("generation.video.ref_video_audio_tip")}
+          />
+        </label>
+      </div>
     {/if}
   </div>
   {/if}

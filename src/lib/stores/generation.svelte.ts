@@ -93,6 +93,7 @@ import { translatePromptWeightSyntax } from "../utils/promptWeightSyntax.js";
 import {
   H3_DIFFUSION_MARKERS,
   H3_MAX_REF_IMAGES,
+  H3_MAX_REF_VIDEOS,
   H3_TURBO_DEFAULT_STEPS,
   resolveVideoAcceleration,
   H3_TURBO_MAX_STEPS,
@@ -1130,6 +1131,10 @@ class GenerationStore {
   videoFirstFrameAsLast = $state(false);
   /** ref2va reference image slots (ComfyUI input filenames); at most 9, holes allowed. */
   videoRefImages = $state<(string | null)[]>(Array(H3_MAX_REF_IMAGES).fill(null));
+  /** ref2va reference video slots (ComfyUI input filenames); at most 3, holes allowed. */
+  videoRefVideos = $state<(string | null)[]>(Array(H3_MAX_REF_VIDEOS).fill(null));
+  /** Pass each reference video's audio track to MiniMaxH3ReferenceToVideo as <Audio N>. */
+  videoRefVideoAudio = $state<boolean>(true);
   /** RIFE 2x frame interpolation. Only ever true once the lazy install has put
    *  the pack and its checkpoint on disk. */
   videoRifeEnabled = $state(false);
@@ -1314,6 +1319,11 @@ class GenerationStore {
     return this.videoRefImages.filter((v): v is string => !!v && !!v.trim());
   }
 
+  /** Non-empty ref2va reference video filenames, in slot order. */
+  get videoRefVideoFilenames(): string[] {
+    return this.videoRefVideos.filter((v): v is string => !!v && !!v.trim());
+  }
+
   /** Whether the required model files for the active local video engine are selected. */
   get videoModelsReady(): boolean {
     if (this.videoEngine === "pan2") {
@@ -1389,6 +1399,7 @@ class GenerationStore {
     if (
       this.videoVariant === "ref2va" &&
       this.videoRefImageFilenames.length === 0 &&
+      this.videoRefVideoFilenames.length === 0 &&
       !isTimelineActive()
     ) {
       return false;
@@ -3627,6 +3638,16 @@ class GenerationStore {
       while (slots.length < H3_MAX_REF_IMAGES) slots.push(null);
       this.videoRefImages = slots;
     }
+    if (Array.isArray(saved.videoRefVideos)) {
+      const slots = saved.videoRefVideos
+        .slice(0, H3_MAX_REF_VIDEOS)
+        .map((v: unknown) => (typeof v === "string" && v ? v : null));
+      while (slots.length < H3_MAX_REF_VIDEOS) slots.push(null);
+      this.videoRefVideos = slots;
+    }
+    if (saved.videoRefVideoAudio !== undefined) {
+      this.videoRefVideoAudio = saved.videoRefVideoAudio !== false;
+    }
     if (saved.videoRifeEnabled !== undefined) this.videoRifeEnabled = saved.videoRifeEnabled;
     if (saved.videoRifeMultiplier !== undefined)
       this.videoRifeMultiplier = saved.videoRifeMultiplier;
@@ -4064,6 +4085,8 @@ class GenerationStore {
         videoLastFrameAspect: this.videoLastFrameAspect,
         videoFirstFrameAsLast: this.videoFirstFrameAsLast,
         videoRefImages: this.videoRefImages,
+        videoRefVideos: this.videoRefVideos,
+        videoRefVideoAudio: this.videoRefVideoAudio,
         videoRifeEnabled: this.videoRifeEnabled,
         videoRifeMultiplier: this.videoRifeMultiplier,
         videoRifeScaleFactor: this.videoRifeScaleFactor,
@@ -4287,6 +4310,8 @@ class GenerationStore {
       videoLastFrameAspect: this.videoLastFrameAspect,
       videoFirstFrameAsLast: this.videoFirstFrameAsLast,
       videoRefImages: this.videoRefImages,
+      videoRefVideos: this.videoRefVideos,
+      videoRefVideoAudio: this.videoRefVideoAudio,
       videoRifeEnabled: this.videoRifeEnabled,
       videoRifeMultiplier: this.videoRifeMultiplier,
       videoRifeScaleFactor: this.videoRifeScaleFactor,
@@ -5409,6 +5434,13 @@ class GenerationStore {
         this.videoEngine === "minimax_h3" && this.videoVariant === "ref2va"
           ? this.videoRefImageFilenames
           : [],
+      video_ref_videos:
+        this.videoEngine === "minimax_h3" &&
+        this.videoVariant === "ref2va" &&
+        !this.videoUseComfyCloud
+          ? this.videoRefVideoFilenames
+          : [],
+      video_ref_video_audio: this.videoRefVideoAudio,
       video_rife_enabled: this.videoRifeEnabled,
       video_rife_multiplier: this.videoRifeMultiplier,
       video_rife_scale_factor: this.videoRifeScaleFactor,

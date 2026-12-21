@@ -727,10 +727,8 @@ pub fn build(params: &GenerationParams, seed: i64, include_metadata: bool) -> Va
         inputs.insert("clip".to_string(), json!([clip_id.as_str(), 0]));
         inputs.insert("vae".to_string(), json!([vae_id.as_str(), 0]));
         // `audio_vae` is optional on the node since ComfyUI v0.35.0 and only
-        // encodes reference audio. This path never wires `ref_audios` or
-        // `ref_videos`, so the socket stays unconnected; the audio VAE loader
-        // still feeds `VAEDecodeAudio` below. (The Director path keeps it: its
-        // timeline can carry audio cues.)
+        // encodes reference audio. Leave it unconnected unless reference videos
+        // are passing audio through; `VAEDecodeAudio` below still reads the loader.
         inputs.insert("prompt".to_string(), json!(params.positive_prompt));
         inputs.insert("width".to_string(), json!(width));
         inputs.insert("height".to_string(), json!(height));
@@ -761,6 +759,45 @@ pub fn build(params: &GenerationParams, seed: i64, include_metadata: bool) -> Va
                 format!("ref_images.ref_image_{}", i),
                 json!([load_id.as_str(), 0]),
             );
+        }
+        let ref_videos: Vec<&str> = params
+            .video_ref_videos
+            .iter()
+            .map(String::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .take(3)
+            .collect();
+        if !ref_videos.is_empty() {
+            if params.video_ref_video_audio {
+                inputs.insert("audio_vae".to_string(), json!([audio_vae_id.as_str(), 0]));
+            }
+            for (i, filename) in ref_videos.iter().enumerate() {
+                let load_id = next_id.to_string();
+                workflow.insert(
+                    load_id.clone(),
+                    json!({
+                        "class_type": "MooshieLoadReferenceVideo",
+                        "inputs": {
+                            "video": filename,
+                            "include_audio": params.video_ref_video_audio,
+                            "max_seconds": 15.0,
+                            "fps": 24.0
+                        }
+                    }),
+                );
+                next_id += 1;
+                inputs.insert(
+                    format!("ref_videos.ref_video_{}", i),
+                    json!([load_id.as_str(), 0]),
+                );
+                if params.video_ref_video_audio {
+                    inputs.insert(
+                        format!("ref_video_audios.ref_video_audio_{}", i),
+                        json!([load_id.as_str(), 1]),
+                    );
+                }
+            }
         }
         let id = next_id.to_string();
         workflow.insert(
@@ -1509,6 +1546,54 @@ mod tests {
         assert!(h3["inputs"]["ref_images.ref_image_2"].is_array());
         assert!(h3["inputs"].get("ref_images.ref_image_3").is_none());
         assert_eq!(nodes_of_class(&workflow, "LoadImage").len(), 3);
+    }
+
+    #[test]
+    fn ref2va_wires_reference_videos_and_audio_when_enabled() {
+        let mut params = video_params("ref2va");
+        params.video_ref_images = vec!["char.png".to_string()];
+        params.video_ref_videos = vec![
+            "clip1.mp4".to_string(),
+            "".to_string(),
+            "clip2.mp4".to_string(),
+            "clip3.mp4".to_string(),
+            "clip4.mp4".to_string(),
+        ];
+        params.video_ref_video_audio = true;
+        let workflow = build(&params, 1, false);
+        let loaders = nodes_of_class(&workflow, "MooshieLoadReferenceVideo");
+        assert_eq!(loaders.len(), 3);
+        assert_eq!(loaders[0]["inputs"]["video"], json!("clip1.mp4"));
+        assert_eq!(loaders[0]["inputs"]["include_audio"], json!(true));
+        let h3 = nodes_of_class(&workflow, "MiniMaxH3ReferenceToVideo")[0];
+        assert!(h3["inputs"]["audio_vae"].is_array());
+        assert!(h3["inputs"]["ref_videos.ref_video_0"].is_array());
+        assert!(h3["inputs"]["ref_videos.ref_video_1"].is_array());
+        assert!(h3["inputs"]["ref_videos.ref_video_2"].is_array());
+        assert!(h3["inputs"].get("ref_videos.ref_video_3").is_none());
+        assert!(h3["inputs"]["ref_video_audios.ref_video_audio_0"].is_array());
+        assert!(h3["inputs"]["ref_video_audios.ref_video_audio_1"].is_array());
+        assert!(h3["inputs"]["ref_video_audios.ref_video_audio_2"].is_array());
+        assert!(h3["inputs"]
+            .get("ref_video_audios.ref_video_audio_3")
+            .is_none());
+    }
+
+    #[test]
+    fn ref2va_skips_reference_video_audio_when_disabled() {
+        let mut params = video_params("ref2va");
+        params.video_ref_videos = vec!["clip1.mp4".to_string()];
+        params.video_ref_video_audio = false;
+        let workflow = build(&params, 1, false);
+        let loaders = nodes_of_class(&workflow, "MooshieLoadReferenceVideo");
+        assert_eq!(loaders.len(), 1);
+        assert_eq!(loaders[0]["inputs"]["include_audio"], json!(false));
+        let h3 = nodes_of_class(&workflow, "MiniMaxH3ReferenceToVideo")[0];
+        assert!(h3["inputs"].get("audio_vae").is_none());
+        assert!(h3["inputs"]["ref_videos.ref_video_0"].is_array());
+        assert!(h3["inputs"]
+            .get("ref_video_audios.ref_video_audio_0")
+            .is_none());
     }
 
     /// Workflow key of the (single) node with `class_type` — needed to assert
