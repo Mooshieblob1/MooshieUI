@@ -901,6 +901,7 @@ async fn generate_image(
                 .map(|name| crate::comfyui::types::SnapRefReference {
                     image: Some(name),
                     strength: 1.0,
+                    role: None,
                 })
                 .collect();
         } else {

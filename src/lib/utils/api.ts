@@ -1569,6 +1569,28 @@ export async function installCustomNode(gitUrl: string, nodeName: string): Promi
   return ipcInvoke("install_custom_node", { gitUrl, nodeName });
 }
 
+export interface AnimaRefModelCandidate {
+  method: string;
+  filename: string;
+  url: string;
+  sha256: string | null;
+}
+
+export interface AnimaRefUpdateReport {
+  updatedNodes: string[];
+  latestSnapref: AnimaRefModelCandidate | null;
+  latestRoleRefKv: AnimaRefModelCandidate | null;
+  restarted: boolean;
+  restartRequired: boolean;
+  warnings: string[];
+}
+
+export async function updateAnimaRefAssets(
+  preferSnaprefFp8 = false,
+): Promise<AnimaRefUpdateReport> {
+  return ipcInvoke("update_anima_ref_assets", { preferSnaprefFp8 });
+}
+
 /**
  * Are the RIFE frame-interpolation nodes and the `rife49.pth` checkpoint both on
  * disk? A disk check rather than a stored flag, so deleting the pack or pointing

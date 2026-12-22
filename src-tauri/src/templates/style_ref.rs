@@ -54,6 +54,11 @@ pub fn snapref_active(params: &GenerationParams) -> bool {
     anima_ref_active(params) && params.anima_ref_method == "snapref"
 }
 
+/// True when this request runs Anima-Role-Ref-KV (`AnimaRoleRefKVApply`).
+pub fn role_ref_kv_active(params: &GenerationParams) -> bool {
+    anima_ref_active(params) && params.anima_ref_method == "role_ref_kv"
+}
+
 /// True when this request runs the Anima art style method (MooshieAnimaArtStyle).
 pub fn anima_art_style_active(params: &GenerationParams) -> bool {
     anima_ref_active(params) && params.anima_ref_method == "art_style"
@@ -78,8 +83,14 @@ pub fn validate_anima_art_style(params: &GenerationParams) -> Result<(), String>
 }
 
 pub fn validate_snapref(params: &GenerationParams) -> Result<(), String> {
-    if !["", "anima_ref_adapter", "snapref", "art_style"]
-        .contains(&params.anima_ref_method.as_str())
+    if ![
+        "",
+        "anima_ref_adapter",
+        "snapref",
+        "role_ref_kv",
+        "art_style",
+    ]
+    .contains(&params.anima_ref_method.as_str())
     {
         return Err("Unknown Anima reference method.".into());
     }
@@ -89,18 +100,34 @@ pub fn validate_snapref(params: &GenerationParams) -> Result<(), String> {
     if trimmed_image(params.snapref_adapter.as_deref()).is_none() {
         return Err("Select or download SnapRef adapter weights before generating.".into());
     }
-    if !["Character & Style", "Character"].contains(&params.snapref_mode.as_str()) {
+    if !["Character & Style", "Character", "Style", "Mix"].contains(&params.snapref_mode.as_str()) {
         return Err("Unknown SnapRef mode.".into());
     }
-    if params.snapref_references.len() > 8
-        || !params
-            .snapref_references
-            .iter()
-            .any(|r| trimmed_image(r.image.as_deref()).is_some())
+    let active_refs: Vec<_> = params
+        .snapref_references
+        .iter()
+        .filter(|r| trimmed_image(r.image.as_deref()).is_some())
+        .collect();
+    if params.snapref_references.len() > 8 || active_refs.is_empty() {
+        return Err("SnapRef requires between one and eight reference images.".into());
+    }
+    if params.snapref_two_characters
+        && matches!(
+            params.snapref_mode.as_str(),
+            "Character & Style" | "Character"
+        )
+        && active_refs.len() != 2
     {
-        return Err(
-            "SnapRef requires between one and eight reference images of the same character.".into(),
-        );
+        return Err("SnapRef Two characters mode requires exactly two reference images.".into());
+    }
+    if params.snapref_mode == "Mix" {
+        for r in &active_refs {
+            if let Some(role) = r.role.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                if !["cs", "char", "style"].contains(&role) {
+                    return Err("Unknown SnapRef Mix role (expected cs, char, or style).".into());
+                }
+            }
+        }
     }
     if !params.snapref_fidelity.is_finite()
         || !(0.0..=1.0).contains(&params.snapref_fidelity)
@@ -110,6 +137,29 @@ pub fn validate_snapref(params: &GenerationParams) -> Result<(), String> {
             .any(|r| !r.strength.is_finite() || !(0.0..=2.0).contains(&r.strength))
     {
         return Err("SnapRef strength must be 0–2 and fidelity must be 0–1.".into());
+    }
+    Ok(())
+}
+
+pub fn validate_role_ref_kv(params: &GenerationParams) -> Result<(), String> {
+    if !role_ref_kv_active(params) {
+        return Ok(());
+    }
+    if trimmed_image(params.role_ref_kv_adapter.as_deref()).is_none() {
+        return Err(
+            "Select or download Anima Role Ref KV adapter weights before generating.".into(),
+        );
+    }
+    if trimmed_image(params.style_ref_image.as_deref()).is_none()
+        && trimmed_image(params.style_ref_image_2.as_deref()).is_none()
+    {
+        return Err(
+            "Anima Role Ref KV requires a character reference image, a pose reference image, or both."
+                .into(),
+        );
+    }
+    if !params.style_ref_strength.is_finite() || !(0.0..=2.0).contains(&params.style_ref_strength) {
+        return Err("Anima Role Ref KV strength must be 0–2.".into());
     }
     Ok(())
 }
@@ -124,10 +174,13 @@ pub fn inject_snapref(result: &mut WorkflowResult, params: &GenerationParams) {
         "mode": params.snapref_mode,
         "fidelity": params.snapref_fidelity,
     });
-    for (i, (image, strength)) in params
+    let mut mix_roles: Vec<&str> = Vec::new();
+    for (i, (image, strength, role)) in params
         .snapref_references
         .iter()
-        .filter_map(|r| trimmed_image(r.image.as_deref()).map(|image| (image, r.strength)))
+        .filter_map(|r| {
+            trimmed_image(r.image.as_deref()).map(|image| (image, r.strength, r.role.as_deref()))
+        })
         .enumerate()
     {
         let suffix = if i == 0 {
@@ -137,6 +190,18 @@ pub fn inject_snapref(result: &mut WorkflowResult, params: &GenerationParams) {
         };
         inputs[format!("reference{suffix}")] = json!(image);
         inputs[format!("strength{suffix}")] = json!(strength);
+        let default_role = if i == 0 { "char" } else { "style" };
+        let normalized_role = role
+            .map(str::trim)
+            .filter(|s| matches!(*s, "cs" | "char" | "style"))
+            .unwrap_or(default_role);
+        mix_roles.push(normalized_role);
+    }
+    if params.snapref_mode == "Mix" {
+        inputs["mix_roles"] = json!(mix_roles.join(","));
+    }
+    if params.snapref_two_characters && params.snapref_mode != "Style" {
+        inputs["two_characters"] = json!(true);
     }
     result.workflow.insert(
         id.clone(),
@@ -146,6 +211,64 @@ pub fn inject_snapref(result: &mut WorkflowResult, params: &GenerationParams) {
     result.next_id += 1;
     if let Some(sampler) = result.workflow.get_mut(&result.sampler_id) {
         sampler["inputs"]["model"] = json!([id, 0]);
+    }
+}
+
+/// Inject Anima-Role-Ref-KV (`AnimaRoleRefKVApply`), patching the model for the
+/// existing sampler with a character reference, an optional pose reference, or both.
+pub fn inject_role_ref_kv(result: &mut WorkflowResult, params: &GenerationParams) {
+    let mut next_id = result.next_id;
+    let mut inputs = json!({
+        "model": [result.model_source.0.clone(), result.model_source.1],
+        "vae": [result.vae_source.0.clone(), result.vae_source.1],
+        "adapter": params.role_ref_kv_adapter.as_deref().unwrap_or("").trim(),
+        "inject": "cond only",
+        "ref_megapixels": 0.5625,
+        "sigma": "auto",
+        "strength": params.style_ref_strength.clamp(0.0, 2.0),
+        "backend": "native",
+    });
+
+    if let Some(char_image) = trimmed_image(params.style_ref_image.as_deref()) {
+        let load_id = next_id.to_string();
+        result.workflow.insert(
+            load_id.clone(),
+            json!({
+                "class_type": "LoadImage",
+                "inputs": { "image": char_image }
+            }),
+        );
+        inputs["image"] = json!([load_id, 0]);
+        next_id += 1;
+    }
+
+    if let Some(pose_image) = trimmed_image(params.style_ref_image_2.as_deref()) {
+        let pose_id = next_id.to_string();
+        result.workflow.insert(
+            pose_id.clone(),
+            json!({
+                "class_type": "LoadImage",
+                "inputs": { "image": pose_image }
+            }),
+        );
+        inputs["pose_image"] = json!([pose_id, 0]);
+        next_id += 1;
+    }
+
+    let apply_id = next_id.to_string();
+    result.workflow.insert(
+        apply_id.clone(),
+        json!({
+            "class_type": "AnimaRoleRefKVApply",
+            "inputs": inputs
+        }),
+    );
+    next_id += 1;
+
+    result.model_source = (apply_id.clone(), 0);
+    result.next_id = next_id;
+    if let Some(sampler) = result.workflow.get_mut(&result.sampler_id) {
+        sampler["inputs"]["model"] = json!([apply_id, 0]);
     }
 }
 
@@ -528,6 +651,8 @@ pub fn inject_style_ref(result: &mut WorkflowResult, params: &GenerationParams) 
     } else if is_anima_family(arch) {
         if snapref_active(params) {
             inject_snapref(result, params);
+        } else if role_ref_kv_active(params) {
+            inject_role_ref_kv(result, params);
         } else if anima_art_style_active(params) {
             inject_anima_art_style(result, params);
         } else {
@@ -946,6 +1071,7 @@ mod tests {
         p.snapref_references = vec![crate::comfyui::types::SnapRefReference {
             image: Some("character.png".into()),
             strength: 1.0,
+            role: None,
         }];
         p
     }
@@ -990,6 +1116,7 @@ mod tests {
             .map(|i| crate::comfyui::types::SnapRefReference {
                 image: Some(format!("ref_{i}.png")),
                 strength: i as f32 / 4.0,
+                role: None,
             })
             .collect();
         let mut result = base_result();
@@ -1036,5 +1163,79 @@ mod tests {
             inactive.mode = mode.into();
             assert!(!snapref_active(&inactive));
         }
+    }
+
+    #[test]
+    fn snapref_v3_supports_style_mix_and_two_characters() {
+        let mut p = snapref_params();
+        p.snapref_adapter = Some("snapref_v3.safetensors".into());
+        p.snapref_mode = "Style".into();
+        p.snapref_two_characters = true;
+        assert!(validate_snapref(&p).is_ok());
+        let mut result = base_result();
+        inject_style_ref(&mut result, &p);
+        let inputs = &node(&result, "SnapRefSimple")["inputs"];
+        assert_eq!(inputs["mode"], "Style");
+        assert!(inputs.get("two_characters").is_none());
+
+        p.snapref_mode = "Character".into();
+        assert!(validate_snapref(&p).is_err());
+        p.snapref_references
+            .push(crate::comfyui::types::SnapRefReference {
+                image: Some("char2.png".into()),
+                strength: 0.8,
+                role: None,
+            });
+        assert!(validate_snapref(&p).is_ok());
+        let mut result = base_result();
+        inject_style_ref(&mut result, &p);
+        let inputs = &node(&result, "SnapRefSimple")["inputs"];
+        assert_eq!(inputs["two_characters"], json!(true));
+
+        p.snapref_mode = "Mix".into();
+        p.snapref_references[0].role = Some("char".into());
+        p.snapref_references[1].role = Some("style".into());
+        assert!(validate_snapref(&p).is_ok());
+        let mut result = base_result();
+        inject_style_ref(&mut result, &p);
+        let inputs = &node(&result, "SnapRefSimple")["inputs"];
+        assert_eq!(inputs["mode"], "Mix");
+        assert_eq!(inputs["mix_roles"], "char,style");
+    }
+
+    #[test]
+    fn role_ref_kv_injects_character_and_pose_or_pose_only() {
+        let mut p = anima_params();
+        p.anima_ref_method = "role_ref_kv".into();
+        p.role_ref_kv_adapter = Some("anima-role-ref-kv-v3.1.safetensors".into());
+        p.style_ref_image = Some("char.png".into());
+        p.style_ref_image_2 = Some("pose.png".into());
+        p.style_ref_strength = 1.2;
+        assert!(validate_role_ref_kv(&p).is_ok());
+        let mut result = base_result();
+        inject_style_ref(&mut result, &p);
+        let inputs = &node(&result, "AnimaRoleRefKVApply")["inputs"];
+        assert_eq!(inputs["adapter"], "anima-role-ref-kv-v3.1.safetensors");
+        assert_eq!(inputs["inject"], "cond only");
+        assert_eq!(inputs["backend"], "native");
+        assert!(inputs.get("image").is_some());
+        assert!(inputs.get("pose_image").is_some());
+        assert_eq!(
+            result.workflow["1"]["inputs"]["model"],
+            json!([result.model_source.0, 0])
+        );
+
+        // Pose-only is also valid for v3.0/v3.1.
+        p.style_ref_image = None;
+        assert!(validate_role_ref_kv(&p).is_ok());
+        let mut result = base_result();
+        inject_style_ref(&mut result, &p);
+        let inputs = &node(&result, "AnimaRoleRefKVApply")["inputs"];
+        assert!(inputs.get("image").is_none());
+        assert!(inputs.get("pose_image").is_some());
+
+        // Neither image nor pose_image must fail validation.
+        p.style_ref_image_2 = None;
+        assert!(validate_role_ref_kv(&p).is_err());
     }
 }

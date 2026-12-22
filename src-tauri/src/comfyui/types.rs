@@ -657,7 +657,11 @@ pub struct GenerationParams {
     #[serde(default = "default_style_ref_end")]
     pub snapref_fidelity: f32,
     #[serde(default)]
+    pub snapref_two_characters: bool,
+    #[serde(default)]
     pub snapref_references: Vec<SnapRefReference>,
+    #[serde(default)]
+    pub role_ref_kv_adapter: Option<String>,
     /// Anima character reference: `AnimaRefAdapter.correction` (apg, rescale, none).
     #[serde(default = "default_anima_ref_correction")]
     pub anima_ref_correction: String,
@@ -918,6 +922,8 @@ fn default_guide_end_percent() -> f64 {
 pub struct SnapRefReference {
     pub image: Option<String>,
     pub strength: f32,
+    #[serde(default)]
+    pub role: Option<String>,
 }
 
 fn default_snapref_mode() -> String {

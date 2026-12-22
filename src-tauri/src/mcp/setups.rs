@@ -605,6 +605,7 @@ mod tests {
         p.snapref_references = vec![crate::comfyui::types::SnapRefReference {
             image: Some("character.png".into()),
             strength: 1.0,
+            role: None,
         }];
         let snap = snapshot(&p).unwrap();
         assert!(snap.positive_prompt.is_empty());

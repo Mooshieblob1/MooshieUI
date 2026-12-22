@@ -611,6 +611,7 @@ const MODERATOR_COMMANDS: &[&str] = &[
     // node installs; `install_custom_node` is further limited to the packs
     // the UI offers (see STAFF_INSTALLABLE_NODE_PACKS)
     "install_custom_node",
+    "update_anima_ref_assets",
     "install_rife",
     "install_h3_turbo",
     "install_h3_teacache",
@@ -3637,6 +3638,13 @@ async fn dispatch_command(
                 &params,
             )
             .await?;
+            crate::comfyui::nodes::verify_role_ref_kv_for_generation(
+                &state.http_client,
+                &target_base_url,
+                target_auth.as_deref(),
+                &params,
+            )
+            .await?;
             crate::comfyui::nodes::verify_architecture_nodes_for_generation(
                 &state.http_client,
                 &target_base_url,
@@ -4878,6 +4886,45 @@ async fn dispatch_command(
             let result = crate::metadata::embed_image_metadata(&image_bytes, &metadata, mode)
                 .map_err(|e| e.to_string())?;
             Ok(serde_json::json!(result))
+        }
+
+        "update_anima_ref_assets" => {
+            let prefer_fp8 = args
+                .get("preferSnaprefFp8")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            let (comfyui_path, network_proxy, is_managed) = {
+                let config = state.config.read().await;
+                (
+                    config.comfyui_path.clone(),
+                    config.network_proxy.clone(),
+                    config.server_mode == crate::config::ServerMode::AutoLaunch,
+                )
+            };
+            let mut report = crate::comfyui::nodes::update_anima_ref_assets_core(
+                &state.http_client,
+                &comfyui_path,
+                network_proxy.as_deref(),
+                prefer_fp8,
+            )
+            .await;
+            if !report.updated_nodes.is_empty() && is_managed {
+                if let Err(e) = crate::comfyui::process::stop_comfyui_process(&state).await {
+                    report
+                        .warnings
+                        .push(format!("Failed to stop ComfyUI for restart: {e}"));
+                } else if let Err(e) =
+                    crate::comfyui::process::start_comfyui_process_with_generation(&state).await
+                {
+                    report
+                        .warnings
+                        .push(format!("Failed to restart ComfyUI: {e}"));
+                } else {
+                    report.restarted = true;
+                    report.restart_required = false;
+                }
+            }
+            Ok(serde_json::json!(report))
         }
 
         // --- Custom node / pip install ---

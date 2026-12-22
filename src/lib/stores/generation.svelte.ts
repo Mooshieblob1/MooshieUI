@@ -1040,7 +1040,7 @@ class GenerationStore {
   guideEndPercent = $state(0.35);
   /** Anima character reference: optional second character (right side). */
   styleRefImage2 = $state<string | null>(null);
-  animaRefMethod = $state<"anima_ref_adapter" | "snapref" | "art_style">("anima_ref_adapter");
+  animaRefMethod = $state<"anima_ref_adapter" | "snapref" | "role_ref_kv" | "art_style">("anima_ref_adapter");
   /** Anima art style: how far each block's channel statistics move towards the picture's (0 to 1). */
   animaArtStyleMatch = $state(0.6);
   /** Anima art style: leave the first quarter of the steps alone to keep the prompt's composition. */
@@ -1048,11 +1048,13 @@ class GenerationStore {
   /** Anima art style: area the picture is shrunk to first, in megapixels (0.5 to 4). */
   animaArtStyleMegapixels = $state(1);
   snaprefAdapter = $state<string | null>(null);
-  snaprefMode = $state<"Character & Style" | "Character">("Character & Style");
+  snaprefMode = $state<"Character & Style" | "Character" | "Style" | "Mix">("Character & Style");
   snaprefFidelity = $state(1);
-  snaprefReferences = $state<{ image: string | null; strength: number }[]>([
+  snaprefTwoCharacters = $state(false);
+  snaprefReferences = $state<{ image: string | null; strength: number; role?: "cs" | "char" | "style" }[]>([
     { image: null, strength: 1 }, { image: null, strength: 1 },
   ]);
+  roleRefKvAdapter = $state<string | null>(null);
   animaRefGuidance = $state(4.5);
   animaRefCorrection = $state("apg");
   facefixEnabled = $state(false);
@@ -3808,22 +3810,34 @@ class GenerationStore {
     if (saved.guideEndPercent !== undefined) this.guideEndPercent = saved.guideEndPercent;
     if (saved.styleRefImage2 !== undefined) this.styleRefImage2 = saved.styleRefImage2;
     this.animaRefMethod =
-      saved.animaRefMethod === "snapref" || saved.animaRefMethod === "art_style"
+      saved.animaRefMethod === "snapref" ||
+      saved.animaRefMethod === "role_ref_kv" ||
+      saved.animaRefMethod === "art_style"
         ? saved.animaRefMethod
         : "anima_ref_adapter";
     if (typeof saved.animaArtStyleMatch === "number") this.animaArtStyleMatch = Math.max(0, Math.min(1, saved.animaArtStyleMatch));
     if (typeof saved.animaArtStyleRestyle === "boolean") this.animaArtStyleRestyle = saved.animaArtStyleRestyle;
     if (typeof saved.animaArtStyleMegapixels === "number") this.animaArtStyleMegapixels = Math.max(0.5, Math.min(4, saved.animaArtStyleMegapixels));
     if (saved.snaprefAdapter !== undefined) this.snaprefAdapter = saved.snaprefAdapter;
-    if (saved.snaprefMode === "Character" || saved.snaprefMode === "Character & Style") this.snaprefMode = saved.snaprefMode;
+    if (
+      saved.snaprefMode === "Character" ||
+      saved.snaprefMode === "Character & Style" ||
+      saved.snaprefMode === "Style" ||
+      saved.snaprefMode === "Mix"
+    ) {
+      this.snaprefMode = saved.snaprefMode;
+    }
     if (typeof saved.snaprefFidelity === "number") this.snaprefFidelity = Math.max(0, Math.min(1, saved.snaprefFidelity));
+    if (typeof saved.snaprefTwoCharacters === "boolean") this.snaprefTwoCharacters = saved.snaprefTwoCharacters;
     if (Array.isArray(saved.snaprefReferences)) {
       this.snaprefReferences = saved.snaprefReferences.slice(0, 8).map((r: any) => ({
         image: typeof r?.image === "string" ? r.image : null,
         strength: typeof r?.strength === "number" ? Math.max(0, Math.min(2, r.strength)) : 1,
+        ...(r?.role === "cs" || r?.role === "char" || r?.role === "style" ? { role: r.role } : {}),
       }));
       while (this.snaprefReferences.length < 2) this.snaprefReferences = [...this.snaprefReferences, { image: null, strength: 1 }];
     }
+    if (saved.roleRefKvAdapter !== undefined) this.roleRefKvAdapter = saved.roleRefKvAdapter;
     if (saved.animaRefGuidance !== undefined) this.animaRefGuidance = saved.animaRefGuidance;
     if (saved.animaRefCorrection) this.animaRefCorrection = saved.animaRefCorrection;
     if (saved.facefixEnabled !== undefined) this.facefixEnabled = saved.facefixEnabled;
@@ -4038,7 +4052,9 @@ class GenerationStore {
         snaprefAdapter: this.snaprefAdapter,
         snaprefMode: this.snaprefMode,
         snaprefFidelity: this.snaprefFidelity,
+        snaprefTwoCharacters: this.snaprefTwoCharacters,
         snaprefReferences: this.snaprefReferences,
+        roleRefKvAdapter: this.roleRefKvAdapter,
         animaRefGuidance: this.animaRefGuidance,
         animaRefCorrection: this.animaRefCorrection,
         facefixEnabled: this.facefixEnabled,
@@ -4263,7 +4279,9 @@ class GenerationStore {
       snaprefAdapter: this.snaprefAdapter,
       snaprefMode: this.snaprefMode,
       snaprefFidelity: this.snaprefFidelity,
+      snaprefTwoCharacters: this.snaprefTwoCharacters,
       snaprefReferences: this.snaprefReferences,
+      roleRefKvAdapter: this.roleRefKvAdapter,
       animaRefGuidance: this.animaRefGuidance,
       animaRefCorrection: this.animaRefCorrection,
       facefixEnabled: this.facefixEnabled,
@@ -5380,7 +5398,9 @@ class GenerationStore {
       snapref_adapter: this.snaprefAdapter,
       snapref_mode: this.snaprefMode,
       snapref_fidelity: this.snaprefFidelity,
+      snapref_two_characters: this.snaprefTwoCharacters,
       snapref_references: this.snaprefReferences,
+      role_ref_kv_adapter: this.roleRefKvAdapter,
       anima_ref_guidance: this.animaRefGuidance,
       anima_ref_correction: this.animaRefCorrection,
       anima_teacache_enabled: this.animaTeacacheEnabled,

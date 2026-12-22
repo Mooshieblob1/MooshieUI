@@ -407,8 +407,10 @@ pub fn validate_generation_params(params: &GenerationParams) -> Result<(), Strin
             ));
         }
         style_ref::validate_snapref(params)?;
+        style_ref::validate_role_ref_kv(params)?;
         style_ref::validate_anima_art_style(params)?;
         if !style_ref::snapref_active(params)
+            && !style_ref::role_ref_kv_active(params)
             && params
                 .style_ref_image
                 .as_deref()
@@ -3457,6 +3459,7 @@ mod tests {
             params.snapref_references = vec![crate::comfyui::types::SnapRefReference {
                 image: Some("character.png".into()),
                 strength: 1.0,
+                role: None,
             }];
             params.anima_teacache_enabled = true;
             assert!(validate_generation_params(&params).is_ok());

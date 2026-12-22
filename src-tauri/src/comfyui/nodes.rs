@@ -4,6 +4,7 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use super::process::tokio_command_no_window;
@@ -32,15 +33,27 @@ struct RequiredCustomNodePackage {
 /// comfyui-krea2edit v2.0.0 (Krea 2 Identity / General Edit).
 pub const KREA2_EDIT_PACK_REV: &str = "13ef60f20828949becada815d3cbc371eb5ccaab";
 
+const SNAPREF_PACKAGE: RequiredCustomNodePackage = RequiredCustomNodePackage {
+    name: "snapref",
+    git_url: "https://github.com/ArcAnima/SnapRef.git",
+    git_rev: "17f91ee098db14f203b81faa06d39c219fc8d312",
+    source_subdir: Some("comfyui_nodes/snapref"),
+    verify_nodes: &["SnapRefSimple"],
+    requirements_file: "requirements.txt",
+};
+
+const ANIMA_ROLE_REF_KV_PACKAGE: RequiredCustomNodePackage = RequiredCustomNodePackage {
+    name: "anima_role_ref_kv",
+    git_url: "https://huggingface.co/AnticPan/Anima-Role-Ref-KV",
+    git_rev: "54fa54cf949b3cba9f07dd015c8da570e406cdba",
+    source_subdir: Some("comfyui"),
+    verify_nodes: &["AnimaRoleRefKVApply"],
+    requirements_file: "requirements.txt",
+};
+
 const STYLE_TRANSFER_PACKAGES: &[RequiredCustomNodePackage] = &[
-    RequiredCustomNodePackage {
-        name: "snapref",
-        git_url: "https://github.com/ArcAnima/SnapRef.git",
-        git_rev: "1f7e606621052c11486c7aa5ccf6c2c12c2c5a3a",
-        source_subdir: Some("comfyui_nodes/snapref"),
-        verify_nodes: &["SnapRefSimple"],
-        requirements_file: "requirements.txt",
-    },
+    SNAPREF_PACKAGE,
+    ANIMA_ROLE_REF_KV_PACKAGE,
     RequiredCustomNodePackage {
         name: "ComfyUi-Untwisting-RoPE",
         git_url: "https://github.com/BigStationW/ComfyUi-Untwisting-RoPE.git",
@@ -2161,10 +2174,14 @@ async fn clone_custom_node(
             return Err(format!("checked out {head}, expected {git_rev}"));
         }
         let source = source_subdir.map_or_else(|| staging.clone(), |subdir| staging.join(subdir));
-        if source_subdir.is_some() {
+        if source_subdir.is_some()
+            && staging.join("LICENSE").is_file()
+            && !source.join("LICENSE").is_file()
+        {
             std::fs::copy(staging.join("LICENSE"), source.join("LICENSE"))
                 .map_err(|e| format!("cannot preserve node package license: {e}"))?;
         }
+        let _ = std::fs::write(source.join(".mooshie-rev"), format!("{head}\n"));
         std::fs::rename(&source, target_dir).map_err(|e| {
             format!(
                 "cannot move the checkout into '{}': {e}",
@@ -2602,7 +2619,12 @@ mod tests {
                 "{} rev must be a lowercase commit SHA",
                 package.name
             );
-            assert!(package.git_url.starts_with("https://github.com/"));
+            assert!(
+                package.git_url.starts_with("https://github.com/")
+                    || package.git_url.starts_with("https://huggingface.co/"),
+                "{} git_url must be GitHub or HuggingFace",
+                package.name
+            );
         }
     }
 
@@ -2967,19 +2989,455 @@ pub async fn verify_snapref_for_generation(
     .json()
     .await
     .map_err(|e| e.to_string())?;
-    let inputs = [
-        "reference",
-        "strength",
-        "mode",
-        "fidelity",
-        "reference_8",
-        "strength_8",
-    ]
-    .map(String::from);
+    let needs_v3 =
+        params.snapref_two_characters || matches!(params.snapref_mode.as_str(), "Style" | "Mix");
+    let mut inputs = vec![
+        "reference".to_string(),
+        "strength".to_string(),
+        "mode".to_string(),
+        "fidelity".to_string(),
+        "reference_8".to_string(),
+        "strength_8".to_string(),
+    ];
+    if needs_v3 {
+        inputs.push("two_characters".to_string());
+        inputs.push("mix_roles".to_string());
+    }
     if crate::commands::api::node_info_matches(&info, "SnapRefSimple", Some(&inputs)) {
         return Ok(());
     }
-    Err("SnapRef needs the current SnapRefSimple node with eight-reference support. Restart managed ComfyUI, or update custom_nodes/snapref on the remote server and restart it.".into())
+    if needs_v3 {
+        Err("SnapRef v3 modes (Style, Mix, Two characters) require the updated SnapRefSimple node. Click \"Update nodes & models\" in Style Reference, or update custom_nodes/snapref and restart ComfyUI.".into())
+    } else {
+        Err("SnapRef needs the current SnapRefSimple node with eight-reference support. Restart managed ComfyUI, or update custom_nodes/snapref on the remote server and restart it.".into())
+    }
+}
+
+/// Check that the Anima Role Ref KV custom node (`AnimaRoleRefKVApply`) is loaded.
+pub async fn verify_role_ref_kv_for_generation(
+    client: &reqwest::Client,
+    base_url: &str,
+    auth_token: Option<&str>,
+    params: &GenerationParams,
+) -> Result<(), String> {
+    if !crate::templates::style_ref::role_ref_kv_active(params) {
+        return Ok(());
+    }
+    let info: serde_json::Value = super::gpu_manager::apply_bearer_auth(
+        client.get(format!("{base_url}/object_info/AnimaRoleRefKVApply")),
+        auth_token,
+    )
+    .send()
+    .await
+    .map_err(|e| e.to_string())?
+    .error_for_status()
+    .map_err(|e| e.to_string())?
+    .json()
+    .await
+    .map_err(|e| e.to_string())?;
+    let inputs = ["adapter", "image", "pose_image", "strength", "backend"].map(String::from);
+    if crate::commands::api::node_info_matches(&info, "AnimaRoleRefKVApply", Some(&inputs)) {
+        return Ok(());
+    }
+    Err("Anima Role Ref KV requires the anima_role_ref_kv custom node (AnimaRoleRefKVApply). Click \"Update nodes & models\" in Style Reference or restart managed ComfyUI.".into())
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AnimaRefModelCandidate {
+    pub method: String,
+    pub filename: String,
+    pub url: String,
+    pub sha256: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AnimaRefUpdateReport {
+    pub updated_nodes: Vec<String>,
+    pub latest_snapref: Option<AnimaRefModelCandidate>,
+    pub latest_role_ref_kv: Option<AnimaRefModelCandidate>,
+    pub restarted: bool,
+    pub restart_required: bool,
+    pub warnings: Vec<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct HfRepoEntry {
+    id: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct HfLfsInfo {
+    oid: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct HfTreeEntry {
+    #[serde(rename = "type")]
+    entry_type: String,
+    path: String,
+    lfs: Option<HfLfsInfo>,
+}
+
+async fn resolve_remote_head(git_url: &str, network_proxy: Option<&str>) -> Result<String, String> {
+    let mut cmd = tokio_command_no_window("git");
+    cmd.args([
+        "-c",
+        "credential.helper=",
+        "-c",
+        "core.hooksPath=/dev/null",
+        "ls-remote",
+        git_url,
+        "HEAD",
+    ])
+    .env("GIT_TERMINAL_PROMPT", "0")
+    .env("GCM_INTERACTIVE", "never")
+    .kill_on_drop(true);
+    apply_network_proxy(&mut cmd, network_proxy);
+    let output = tokio::time::timeout(Duration::from_secs(60), cmd.output())
+        .await
+        .map_err(|_| format!("git ls-remote timed out for {git_url}"))?
+        .map_err(|e| format!("git ls-remote failed to start: {e}"))?;
+    if !output.status.success() {
+        return Err(command_output_excerpt(&output));
+    }
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let sha = stdout
+        .split_whitespace()
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_lowercase();
+    if sha.len() == 40 && sha.chars().all(|c| c.is_ascii_hexdigit()) {
+        Ok(sha)
+    } else {
+        Err(format!("unexpected git ls-remote output for {git_url}"))
+    }
+}
+
+async fn update_custom_node_to_latest(
+    custom_nodes: &Path,
+    package: RequiredCustomNodePackage,
+    network_proxy: Option<&str>,
+) -> Result<bool, String> {
+    std::fs::create_dir_all(custom_nodes)
+        .map_err(|e| format!("cannot create '{}': {e}", custom_nodes.display()))?;
+    let remote_rev = resolve_remote_head(package.git_url, network_proxy).await?;
+    let target_dir = custom_nodes.join(package.name);
+    if target_dir.is_dir() {
+        if let Ok(current) = std::fs::read_to_string(target_dir.join(".mooshie-rev")) {
+            if current.trim().eq_ignore_ascii_case(&remote_rev) {
+                return Ok(false);
+            }
+        }
+    }
+    let new_dir = custom_nodes.join(format!(
+        ".mooshie-update-{}-{}",
+        package.name,
+        uuid::Uuid::new_v4()
+    ));
+    let clone_res = clone_custom_node(
+        package.git_url,
+        &remote_rev,
+        &new_dir,
+        network_proxy,
+        package.source_subdir,
+    )
+    .await;
+    if let Err(e) = clone_res {
+        let _ = std::fs::remove_dir_all(&new_dir);
+        return Err(e);
+    }
+
+    let backup_dir = custom_nodes.join(format!(
+        ".mooshie-backup-{}-{}",
+        package.name,
+        uuid::Uuid::new_v4()
+    ));
+    let had_existing = target_dir.exists();
+    if had_existing {
+        if let Err(e) = std::fs::rename(&target_dir, &backup_dir) {
+            let _ = std::fs::remove_dir_all(&new_dir);
+            return Err(format!("cannot back up '{}': {e}", target_dir.display()));
+        }
+    }
+    if let Err(e) = std::fs::rename(&new_dir, &target_dir) {
+        let _ = std::fs::remove_dir_all(&new_dir);
+        if had_existing {
+            let _ = std::fs::rename(&backup_dir, &target_dir);
+        }
+        return Err(format!("cannot replace '{}': {e}", target_dir.display()));
+    }
+    if had_existing {
+        let _ = std::fs::remove_dir_all(&backup_dir);
+    }
+    log::info!(
+        "Updated custom node '{}' to upstream commit {}",
+        package.name,
+        remote_rev
+    );
+    Ok(true)
+}
+
+fn pick_latest_snapref_repo(repo_ids: &[String]) -> Option<String> {
+    repo_ids
+        .iter()
+        .filter_map(|id| {
+            let lower = id.to_ascii_lowercase();
+            let ver = lower.strip_prefix("0ppxnhximxr/snapref-v")?;
+            if !ver.is_empty() && ver.chars().all(|c| c.is_ascii_digit()) {
+                ver.parse::<u32>().ok().map(|n| (n, id.clone()))
+            } else {
+                None
+            }
+        })
+        .max_by_key(|(n, _)| *n)
+        .map(|(_, id)| id)
+}
+
+fn pick_snapref_weight_entry(entries: &[HfTreeEntry], prefer_fp8: bool) -> Option<&HfTreeEntry> {
+    let candidates: Vec<&HfTreeEntry> = entries
+        .iter()
+        .filter(|e| {
+            e.entry_type == "file"
+                && !e.path.contains('/')
+                && e.path.to_ascii_lowercase().starts_with("snapref_")
+                && e.path.to_ascii_lowercase().ends_with(".safetensors")
+        })
+        .collect();
+    candidates
+        .iter()
+        .copied()
+        .find(|e| e.path.to_ascii_lowercase().contains("fp8") == prefer_fp8)
+        .or_else(|| candidates.first().copied())
+}
+
+fn parse_semver_tuple(s: &str) -> Option<Vec<u32>> {
+    if s.is_empty() {
+        return None;
+    }
+    s.split('.').map(|p| p.parse::<u32>().ok()).collect()
+}
+
+fn pick_latest_role_ref_kv_entry(entries: &[HfTreeEntry]) -> Option<&HfTreeEntry> {
+    entries
+        .iter()
+        .filter_map(|e| {
+            if e.entry_type != "file" {
+                return None;
+            }
+            let lower = e.path.to_ascii_lowercase();
+            let ver = lower
+                .strip_prefix("comfy/anima-role-ref-kv-v")?
+                .strip_suffix(".safetensors")?;
+            parse_semver_tuple(ver).map(|tuple| (tuple, e))
+        })
+        .max_by(|(a, _), (b, _)| a.cmp(b))
+        .map(|(_, e)| e)
+}
+
+async fn discover_latest_snapref_model(
+    client: &reqwest::Client,
+    prefer_fp8: bool,
+) -> Result<AnimaRefModelCandidate, String> {
+    let repos: Vec<HfRepoEntry> = client
+        .get("https://huggingface.co/api/models?author=0ppxnhximxr&search=snapref")
+        .timeout(Duration::from_secs(20))
+        .send()
+        .await
+        .map_err(|e| format!("SnapRef HF lookup failed: {e}"))?
+        .error_for_status()
+        .map_err(|e| format!("SnapRef HF lookup failed: {e}"))?
+        .json()
+        .await
+        .map_err(|e| format!("SnapRef HF response parse failed: {e}"))?;
+    let repo_ids: Vec<String> = repos.into_iter().map(|r| r.id).collect();
+    let repo_id =
+        pick_latest_snapref_repo(&repo_ids).unwrap_or_else(|| "0ppxnhximxr/snapref-v3".to_string());
+    let tree: Vec<HfTreeEntry> = client
+        .get(format!(
+            "https://huggingface.co/api/models/{repo_id}/tree/main"
+        ))
+        .timeout(Duration::from_secs(20))
+        .send()
+        .await
+        .map_err(|e| format!("SnapRef tree lookup failed: {e}"))?
+        .error_for_status()
+        .map_err(|e| format!("SnapRef tree lookup failed: {e}"))?
+        .json()
+        .await
+        .map_err(|e| format!("SnapRef tree parse failed: {e}"))?;
+    let entry = pick_snapref_weight_entry(&tree, prefer_fp8)
+        .ok_or_else(|| format!("No SnapRef .safetensors weights found in {repo_id}"))?;
+    Ok(AnimaRefModelCandidate {
+        method: "snapref".to_string(),
+        filename: entry.path.clone(),
+        url: format!(
+            "https://huggingface.co/{repo_id}/resolve/main/{}",
+            entry.path
+        ),
+        sha256: entry.lfs.as_ref().and_then(|l| l.oid.clone()),
+    })
+}
+
+async fn discover_latest_role_ref_kv_model(
+    client: &reqwest::Client,
+) -> Result<AnimaRefModelCandidate, String> {
+    let tree: Vec<HfTreeEntry> = client
+        .get("https://huggingface.co/api/models/AnticPan/Anima-Role-Ref-KV/tree/main/comfy")
+        .timeout(Duration::from_secs(20))
+        .send()
+        .await
+        .map_err(|e| format!("Role-Ref-KV HF lookup failed: {e}"))?
+        .error_for_status()
+        .map_err(|e| format!("Role-Ref-KV HF lookup failed: {e}"))?
+        .json()
+        .await
+        .map_err(|e| format!("Role-Ref-KV HF parse failed: {e}"))?;
+    let entry = pick_latest_role_ref_kv_entry(&tree)
+        .ok_or_else(|| "No Anima-Role-Ref-KV .safetensors weights found".to_string())?;
+    let filename = entry
+        .path
+        .rsplit('/')
+        .next()
+        .unwrap_or(&entry.path)
+        .to_string();
+    Ok(AnimaRefModelCandidate {
+        method: "role_ref_kv".to_string(),
+        filename,
+        url: format!(
+            "https://huggingface.co/AnticPan/Anima-Role-Ref-KV/resolve/main/{}",
+            entry.path
+        ),
+        sha256: entry.lfs.as_ref().and_then(|l| l.oid.clone()),
+    })
+}
+
+/// Live-update the SnapRef and Anima-Role-Ref-KV custom nodes from upstream
+/// `HEAD` and discover the newest HuggingFace adapter weights for both.
+pub async fn update_anima_ref_assets_core(
+    client: &reqwest::Client,
+    comfyui_path: &str,
+    network_proxy: Option<&str>,
+    prefer_snapref_fp8: bool,
+) -> AnimaRefUpdateReport {
+    let mut updated_nodes = Vec::new();
+    let mut warnings = Vec::new();
+
+    if !comfyui_path.trim().is_empty() {
+        let custom_nodes = Path::new(comfyui_path).join("custom_nodes");
+        for package in [SNAPREF_PACKAGE, ANIMA_ROLE_REF_KV_PACKAGE] {
+            match update_custom_node_to_latest(&custom_nodes, package, network_proxy).await {
+                Ok(true) => updated_nodes.push(package.name.to_string()),
+                Ok(false) => {}
+                Err(e) => warnings.push(format!("{}: {e}", package.name)),
+            }
+        }
+    }
+
+    let latest_snapref = match discover_latest_snapref_model(client, prefer_snapref_fp8).await {
+        Ok(m) => Some(m),
+        Err(e) => {
+            warnings.push(e);
+            None
+        }
+    };
+    let latest_role_ref_kv = match discover_latest_role_ref_kv_model(client).await {
+        Ok(m) => Some(m),
+        Err(e) => {
+            warnings.push(e);
+            None
+        }
+    };
+
+    AnimaRefUpdateReport {
+        restart_required: !updated_nodes.is_empty(),
+        updated_nodes,
+        latest_snapref,
+        latest_role_ref_kv,
+        restarted: false,
+        warnings,
+    }
+}
+
+#[cfg(test)]
+mod anima_ref_updater_tests {
+    use super::*;
+
+    #[test]
+    fn picks_highest_stable_snapref_repo_and_ignores_variants() {
+        let repos = vec![
+            "0ppxnhximxr/SnapRef-v5-Next".to_string(),
+            "0ppxnhximxr/SnapRef-Moss-PRE1".to_string(),
+            "0ppxnhximxr/snapref-v2a".to_string(),
+            "0ppxnhximxr/snapref-v3".to_string(),
+            "0ppxnhximxr/snapref-v4".to_string(),
+            "0ppxnhximxr/SnapRef-Prism".to_string(),
+        ];
+        assert_eq!(
+            pick_latest_snapref_repo(&repos).as_deref(),
+            Some("0ppxnhximxr/snapref-v4")
+        );
+    }
+
+    #[test]
+    fn picks_snapref_bf16_or_fp8_weight() {
+        let entries = vec![
+            HfTreeEntry {
+                entry_type: "file".into(),
+                path: "README.md".into(),
+                lfs: None,
+            },
+            HfTreeEntry {
+                entry_type: "file".into(),
+                path: "snapref_v3.safetensors".into(),
+                lfs: Some(HfLfsInfo {
+                    oid: Some("bf16sha".into()),
+                }),
+            },
+            HfTreeEntry {
+                entry_type: "file".into(),
+                path: "snapref_v3_fp8.safetensors".into(),
+                lfs: Some(HfLfsInfo {
+                    oid: Some("fp8sha".into()),
+                }),
+            },
+        ];
+        assert_eq!(
+            pick_snapref_weight_entry(&entries, false).map(|e| e.path.as_str()),
+            Some("snapref_v3.safetensors")
+        );
+        assert_eq!(
+            pick_snapref_weight_entry(&entries, true).map(|e| e.path.as_str()),
+            Some("snapref_v3_fp8.safetensors")
+        );
+    }
+
+    #[test]
+    fn picks_highest_role_ref_kv_semver() {
+        let entries = vec![
+            HfTreeEntry {
+                entry_type: "file".into(),
+                path: "comfy/anima-role-ref-kv-v2.0.safetensors".into(),
+                lfs: None,
+            },
+            HfTreeEntry {
+                entry_type: "file".into(),
+                path: "comfy/anima-role-ref-kv-v3.1.safetensors".into(),
+                lfs: None,
+            },
+            HfTreeEntry {
+                entry_type: "file".into(),
+                path: "comfy/anima-role-ref-kv-v3.10.safetensors".into(),
+                lfs: None,
+            },
+        ];
+        assert_eq!(
+            pick_latest_role_ref_kv_entry(&entries).map(|e| e.path.as_str()),
+            Some("comfy/anima-role-ref-kv-v3.10.safetensors")
+        );
+    }
 }
 
 #[cfg(test)]
