@@ -4137,48 +4137,6 @@ pub async fn install_h3_teacache(
     result.map_err(AppError::Other)
 }
 
-/// Live-update SnapRef and Anima-Role-Ref-KV custom nodes from upstream `HEAD`,
-/// discover the newest HuggingFace adapter weights, and restart managed ComfyUI
-/// if any custom node changed.
-#[cfg(feature = "desktop")]
-#[tauri::command]
-pub async fn update_anima_ref_assets(
-    app: AppHandle,
-    state: State<'_, Arc<AppState>>,
-    prefer_snapref_fp8: Option<bool>,
-) -> Result<crate::comfyui::nodes::AnimaRefUpdateReport, AppError> {
-    let (comfyui_path, network_proxy, is_managed) = {
-        let config = state.config.read().await;
-        (
-            config.comfyui_path.clone(),
-            config.network_proxy.clone(),
-            config.server_mode == crate::config::ServerMode::AutoLaunch,
-        )
-    };
-    let mut report = crate::comfyui::nodes::update_anima_ref_assets_core(
-        &state.http_client,
-        &comfyui_path,
-        network_proxy.as_deref(),
-        prefer_snapref_fp8.unwrap_or(false),
-    )
-    .await;
-    if !report.updated_nodes.is_empty() && is_managed {
-        if let Err(e) = crate::comfyui::process::stop_comfyui_process(&state).await {
-            report
-                .warnings
-                .push(format!("Failed to stop ComfyUI for restart: {e}"));
-        } else if let Err(e) = crate::commands::server::start_comfyui(app, state).await {
-            report
-                .warnings
-                .push(format!("Failed to restart ComfyUI: {e}"));
-        } else {
-            report.restarted = true;
-            report.restart_required = false;
-        }
-    }
-    Ok(report)
-}
-
 /// Install a custom node from a git repository into ComfyUI's custom_nodes directory.
 /// Emits `install:progress` events with { node_name, step, message, done } for live progress.
 #[cfg(feature = "desktop")]

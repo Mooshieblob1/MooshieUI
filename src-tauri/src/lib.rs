@@ -838,7 +838,6 @@ pub fn run() {
             commands::api::check_node_available,
             commands::api::is_custom_node_installed,
             commands::api::install_custom_node,
-            commands::api::update_anima_ref_assets,
             commands::api::is_rife_installed,
             commands::api::install_rife,
             commands::api::is_h3_turbo_installed,

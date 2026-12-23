@@ -140,6 +140,10 @@ pub fn snapshot(params: &GenerationParams) -> Option<GenerationParams> {
     p.guide_image_enabled = false;
     p.guide_image = None;
     p.snapref_references.clear();
+    p.snapref_two_characters = false;
+    if p.snapref_mode == "Mix" {
+        p.snapref_mode = "Character & Style".to_string();
+    }
     p.edit_reference_images.clear();
     p.resume_edit_image = None;
     p.resume_edit_mask = None;
@@ -602,6 +606,10 @@ mod tests {
         p.input_image = Some("x.png".into());
         p.style_ref_enabled = true;
         p.style_ref_image_2 = Some("second.png".into());
+        p.snapref_two_characters = true;
+        p.snapref_mode = "Mix".into();
+        p.role_ref_kv_adapter = Some("anima-role-ref-kv-v3.1.safetensors".into());
+        p.role_ref_kv_strength = 1.25;
         p.snapref_references = vec![crate::comfyui::types::SnapRefReference {
             image: Some("character.png".into()),
             strength: 1.0,
@@ -614,6 +622,13 @@ mod tests {
         assert!(!snap.style_ref_enabled);
         assert_eq!(snap.style_ref_image_2, None);
         assert!(snap.snapref_references.is_empty());
+        assert!(!snap.snapref_two_characters);
+        assert_eq!(snap.snapref_mode, "Character & Style");
+        assert_eq!(
+            snap.role_ref_kv_adapter.as_deref(),
+            Some("anima-role-ref-kv-v3.1.safetensors")
+        );
+        assert_eq!(snap.role_ref_kv_strength, 1.25);
         assert_eq!(snap.seed, -1);
     }
 

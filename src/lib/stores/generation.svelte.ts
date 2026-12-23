@@ -1055,6 +1055,7 @@ class GenerationStore {
     { image: null, strength: 1 }, { image: null, strength: 1 },
   ]);
   roleRefKvAdapter = $state<string | null>(null);
+  roleRefKvStrength = $state(1);
   animaRefGuidance = $state(4.5);
   animaRefCorrection = $state("apg");
   facefixEnabled = $state(false);
@@ -3838,6 +3839,7 @@ class GenerationStore {
       while (this.snaprefReferences.length < 2) this.snaprefReferences = [...this.snaprefReferences, { image: null, strength: 1 }];
     }
     if (saved.roleRefKvAdapter !== undefined) this.roleRefKvAdapter = saved.roleRefKvAdapter;
+    if (typeof saved.roleRefKvStrength === "number") this.roleRefKvStrength = Math.max(0, Math.min(2, saved.roleRefKvStrength));
     if (saved.animaRefGuidance !== undefined) this.animaRefGuidance = saved.animaRefGuidance;
     if (saved.animaRefCorrection) this.animaRefCorrection = saved.animaRefCorrection;
     if (saved.facefixEnabled !== undefined) this.facefixEnabled = saved.facefixEnabled;
@@ -4055,6 +4057,7 @@ class GenerationStore {
         snaprefTwoCharacters: this.snaprefTwoCharacters,
         snaprefReferences: this.snaprefReferences,
         roleRefKvAdapter: this.roleRefKvAdapter,
+        roleRefKvStrength: this.roleRefKvStrength,
         animaRefGuidance: this.animaRefGuidance,
         animaRefCorrection: this.animaRefCorrection,
         facefixEnabled: this.facefixEnabled,
@@ -4282,6 +4285,7 @@ class GenerationStore {
       snaprefTwoCharacters: this.snaprefTwoCharacters,
       snaprefReferences: this.snaprefReferences,
       roleRefKvAdapter: this.roleRefKvAdapter,
+      roleRefKvStrength: this.roleRefKvStrength,
       animaRefGuidance: this.animaRefGuidance,
       animaRefCorrection: this.animaRefCorrection,
       facefixEnabled: this.facefixEnabled,
@@ -5401,6 +5405,7 @@ class GenerationStore {
       snapref_two_characters: this.snaprefTwoCharacters,
       snapref_references: this.snaprefReferences,
       role_ref_kv_adapter: this.roleRefKvAdapter,
+      role_ref_kv_strength: this.roleRefKvStrength,
       anima_ref_guidance: this.animaRefGuidance,
       anima_ref_correction: this.animaRefCorrection,
       anima_teacache_enabled: this.animaTeacacheEnabled,

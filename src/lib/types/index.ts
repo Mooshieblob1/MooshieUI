@@ -600,6 +600,8 @@ export interface GenerationParams {
   snapref_references?: { image: string | null; strength: number; role?: "cs" | "char" | "style" }[];
   /** Anima-Role-Ref-KV: adapter weights file in models/loras. */
   role_ref_kv_adapter?: string | null;
+  /** Anima-Role-Ref-KV: AnimaRoleRefKVApply strength (0 to 2, default 1). */
+  role_ref_kv_strength?: number;
   /** Anima character reference: AnimaRefAdapter ref_guidance (1 = no extra model call). */
   anima_ref_guidance?: number;
   /** Anima character reference: AnimaRefAdapter correction (apg, rescale, none). */

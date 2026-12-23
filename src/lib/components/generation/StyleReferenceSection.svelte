@@ -9,7 +9,6 @@
     checkNodeAvailable,
     installCustomNode,
     downloadModel,
-    updateAnimaRefAssets,
   } from "../../utils/api.js";
   import { ipcListen } from "../../utils/ipc.js";
   import { onMount, onDestroy } from "svelte";
@@ -63,8 +62,6 @@
   let downloadingModel = $state(animaRefLora.filename);
   let snaprefAvailable = $state<boolean | null>(null);
   let roleRefKvAvailable = $state<boolean | null>(null);
-  let updatingAssets = $state(false);
-  let updateStatus = $state<string | null>(null);
   const isSnapref = $derived(generation.styleRefIsAnima && generation.animaRefMethod === "snapref");
   const isRoleRefKv = $derived(generation.styleRefIsAnima && generation.animaRefMethod === "role_ref_kv");
   const isArtStyle = $derived(generation.styleRefIsAnima && generation.animaRefMethod === "art_style");
@@ -185,11 +182,15 @@
     return (4294967296 * (2097151 & h2) + (h1 >>> 0)).toString(36);
   }
 
-  // SnapRef pictures are named by their content: different pictures with the
-  // same file name (pasted images) don't overwrite each other, and uploading
-  // the same picture again reuses its file instead of adding a copy.
+  // SnapRef and Role Ref KV pictures are named by their content: different
+  // pictures with the same file name (pasted images) don't overwrite each
+  // other, and uploading the same picture again reuses its file instead of
+  // adding a copy.
   function uploadName(name: string, bytes: ArrayLike<number>) {
-    return isSnapref ? `snapref_${contentHash(bytes)}_${name.split(/[\\/]/).pop()}` : name;
+    const base = name.split(/[\\/]/).pop();
+    if (isSnapref) return `snapref_${contentHash(bytes)}_${base}`;
+    if (isRoleRefKv) return `role_ref_kv_${contentHash(bytes)}_${base}`;
+    return name;
   }
 
   function inputName(result: { name: string; subfolder: string }) {
@@ -260,66 +261,6 @@
     }
   }
 
-  async function handleUpdateAnimaRefAssets() {
-    if (updatingAssets || loraDownloading) return;
-    updatingAssets = true;
-    updateStatus = null;
-    loraDownloadError = null;
-    try {
-      const preferFp8 = /fp8/i.test(generation.snaprefAdapter ?? "");
-      const report = await updateAnimaRefAssets(preferFp8);
-      const downloaded: string[] = [];
-      if (!models.remote) {
-        for (const candidate of [report.latestSnapref, report.latestRoleRefKv]) {
-          if (!candidate) continue;
-          const installed = models.loras.some((n) => n.split(/[\\/]/).pop() === candidate.filename);
-          if (installed && !candidate.sha256) continue;
-          downloadingModel = candidate.filename;
-          loraDownloading = true;
-          try {
-            const res = await downloadModel(
-              candidate.url,
-              "loras",
-              candidate.filename,
-              undefined,
-              candidate.sha256 ?? undefined,
-            );
-            if (!res.deduplicated) downloaded.push(candidate.filename);
-          } finally {
-            loraDownloading = false;
-          }
-        }
-        await models.refresh();
-        if (report.latestSnapref && models.loras.some((n) => n.split(/[\\/]/).pop() === report.latestSnapref!.filename)) {
-          generation.snaprefAdapter = report.latestSnapref.filename;
-        }
-        if (report.latestRoleRefKv && models.loras.some((n) => n.split(/[\\/]/).pop() === report.latestRoleRefKv!.filename)) {
-          generation.roleRefKvAdapter = report.latestRoleRefKv.filename;
-        }
-        generation.saveSettings();
-      }
-      const parts = [
-        ...report.updatedNodes.map((n) => `node:${n}`),
-        ...downloaded,
-      ];
-      if (report.restartRequired) {
-        updateStatus = locale.t("generation.style_ref.update_assets_restart");
-      } else if (parts.length > 0) {
-        updateStatus = locale.t("generation.style_ref.update_assets_done", { summary: parts.join(", ") });
-      } else {
-        updateStatus = locale.t("generation.style_ref.update_assets_up_to_date");
-      }
-      if (report.warnings.length > 0) {
-        loraDownloadError = report.warnings.join(" | ");
-      }
-    } catch (e) {
-      loraDownloadError = `${e}`;
-    } finally {
-      updatingAssets = false;
-      loraDownloading = false;
-    }
-  }
-
   $effect(() => {
     // Re-probe when the model family changes
     void generation.modelFamily;
@@ -363,7 +304,7 @@
     const write = imageWriter(slot);
     uploadingSlot = slot;
     try {
-      if (isSnapref) {
+      if (isSnapref || isRoleRefKv) {
         const { readFile } = await import("@tauri-apps/plugin-fs");
         const bytes = await readFile(path);
         const result = await uploadImageBytes(Array.from(bytes), uploadName(path, bytes));
@@ -516,7 +457,7 @@
         {:else}
           {#each snaprefModels as model}
             {#if !snaprefWeights.some((name) => name.split(/[\\/]/).pop() === model.filename)}
-              <button class="w-full rounded-lg border border-neutral-700 bg-neutral-800 px-3 py-2 text-xs text-neutral-100 hover:border-indigo-500 disabled:opacity-50" disabled={loraDownloading || updatingAssets} onclick={() => downloadReferenceModel(model)}>{locale.t("generation.style_ref.snapref_download_size", { model: model.filename, size: model.sizeLabel })}</button>
+              <button class="w-full rounded-lg border border-neutral-700 bg-neutral-800 px-3 py-2 text-xs text-neutral-100 hover:border-indigo-500 disabled:opacity-50" disabled={loraDownloading} onclick={() => downloadReferenceModel(model)}>{locale.t("generation.style_ref.snapref_download_size", { model: model.filename, size: model.sizeLabel })}</button>
             {/if}
           {/each}
         {/if}
@@ -567,41 +508,28 @@
         {#if models.remote}
           <p class="text-[11px] text-neutral-500">{locale.t("generation.style_ref.role_ref_kv_remote")}</p>
         {:else if !roleRefKvWeights.some((name) => name.split(/[\\/]/).pop() === roleRefKvModel.filename)}
-          <button class="w-full rounded-lg border border-neutral-700 bg-neutral-800 px-3 py-2 text-xs text-neutral-100 hover:border-indigo-500 disabled:opacity-50" disabled={loraDownloading || updatingAssets} onclick={() => downloadReferenceModel(roleRefKvModel)}>{locale.t("generation.style_ref.snapref_download_size", { model: roleRefKvModel.filename, size: roleRefKvModel.sizeLabel })}</button>
+          <button class="w-full rounded-lg border border-neutral-700 bg-neutral-800 px-3 py-2 text-xs text-neutral-100 hover:border-indigo-500 disabled:opacity-50" disabled={loraDownloading} onclick={() => downloadReferenceModel(roleRefKvModel)}>{locale.t("generation.style_ref.snapref_download_size", { model: roleRefKvModel.filename, size: roleRefKvModel.sizeLabel })}</button>
         {/if}
         <div>
           <div class="mb-1 text-neutral-400">
             {locale.t("generation.style_ref.strength")}
-            <span class="ml-1 text-neutral-300">{generation.styleRefStrength.toFixed(2)}</span>
+            <InfoTip text={locale.t("generation.style_ref.role_ref_kv_strength_tip")} />
+            <span class="ml-1 text-neutral-300">{generation.roleRefKvStrength.toFixed(2)}</span>
           </div>
           <input
             type="range"
             min="0"
             max="2"
             step="0.05"
-            value={generation.styleRefStrength}
+            value={generation.roleRefKvStrength}
             oninput={(e) => {
-              generation.styleRefStrength = parseFloat((e.target as HTMLInputElement).value);
+              generation.roleRefKvStrength = parseFloat((e.target as HTMLInputElement).value);
             }}
             onchange={() => generation.saveSettings()}
             class="w-full accent-indigo-500"
             aria-label={locale.t("generation.style_ref.strength")}
           />
         </div>
-      {/if}
-      {#if isSnapref || isRoleRefKv}
-        <button
-          class="w-full rounded-lg border border-indigo-500/40 bg-indigo-500/10 px-3 py-1.5 text-xs text-indigo-300 transition-colors hover:border-indigo-400 hover:bg-indigo-500/20 disabled:opacity-50"
-          disabled={updatingAssets || loraDownloading}
-          onclick={handleUpdateAnimaRefAssets}
-        >
-          {updatingAssets
-            ? locale.t("generation.style_ref.updating_assets")
-            : locale.t("generation.style_ref.update_assets")}
-        </button>
-        {#if updateStatus}
-          <p class="text-[11px] text-emerald-400">{updateStatus}</p>
-        {/if}
       {/if}
       {#if installError}<p class="text-[11px] text-red-400">{installError}</p>{/if}
 

@@ -4,7 +4,6 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use super::process::tokio_command_no_window;
@@ -2011,6 +2010,21 @@ pub fn server_error_payload(error: &str, port: u16) -> serde_json::Value {
     })
 }
 
+fn installed_custom_node_matches_pin(target_dir: &Path, git_rev: &str) -> bool {
+    if let Ok(stamped) = std::fs::read_to_string(target_dir.join(".mooshie-rev")) {
+        if stamped.trim().eq_ignore_ascii_case(git_rev) {
+            return true;
+        }
+    }
+    if let Ok(head) = std::fs::read_to_string(target_dir.join(".git").join("HEAD")) {
+        if head.trim().eq_ignore_ascii_case(git_rev) {
+            let _ = std::fs::write(target_dir.join(".mooshie-rev"), format!("{git_rev}\n"));
+            return true;
+        }
+    }
+    false
+}
+
 async fn ensure_custom_node_package(
     custom_nodes: &Path,
     venv_path: &str,
@@ -2043,6 +2057,45 @@ async fn ensure_custom_node_package(
             package.source_subdir,
         )
         .await?;
+    } else if !installed_custom_node_matches_pin(&target_dir, package.git_rev) {
+        log::info!(
+            "Updating pinned custom node '{}' from {} to {}",
+            package.name,
+            package.git_url,
+            package.git_rev
+        );
+        let new_dir = custom_nodes.join(format!(
+            ".mooshie-upgrade-{}-{}",
+            package.name,
+            uuid::Uuid::new_v4()
+        ));
+        if let Err(e) = clone_custom_node(
+            package.git_url,
+            package.git_rev,
+            &new_dir,
+            network_proxy,
+            package.source_subdir,
+        )
+        .await
+        {
+            let _ = std::fs::remove_dir_all(&new_dir);
+            return Err(e);
+        }
+        let backup_dir = custom_nodes.join(format!(
+            ".mooshie-backup-{}-{}",
+            package.name,
+            uuid::Uuid::new_v4()
+        ));
+        if let Err(e) = std::fs::rename(&target_dir, &backup_dir) {
+            let _ = std::fs::remove_dir_all(&new_dir);
+            return Err(format!("cannot back up '{}': {e}", target_dir.display()));
+        }
+        if let Err(e) = std::fs::rename(&new_dir, &target_dir) {
+            let _ = std::fs::remove_dir_all(&new_dir);
+            let _ = std::fs::rename(&backup_dir, &target_dir);
+            return Err(format!("cannot replace '{}': {e}", target_dir.display()));
+        }
+        let _ = std::fs::remove_dir_all(&backup_dir);
     }
 
     let requirements = target_dir.join(package.requirements_file);
@@ -2102,13 +2155,25 @@ async fn run_node_git(
     network_proxy: Option<&str>,
 ) -> Result<String, String> {
     let mut cmd = tokio_command_no_window("git");
-    cmd.args(["-c", "credential.helper=", "-c", "core.hooksPath=/dev/null"])
-        .arg("-C")
-        .arg(dir)
-        .args(args)
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .env("GCM_INTERACTIVE", "never")
-        .kill_on_drop(true);
+    cmd.args([
+        "-c",
+        "credential.helper=",
+        "-c",
+        "core.hooksPath=/dev/null",
+        "-c",
+        "filter.lfs.smudge=",
+        "-c",
+        "filter.lfs.process=",
+        "-c",
+        "filter.lfs.required=false",
+    ])
+    .arg("-C")
+    .arg(dir)
+    .args(args)
+    .env("GIT_TERMINAL_PROMPT", "0")
+    .env("GCM_INTERACTIVE", "never")
+    .env("GIT_LFS_SKIP_SMUDGE", "1")
+    .kill_on_drop(true);
     apply_network_proxy(&mut cmd, network_proxy);
     let output = tokio::time::timeout(NODE_GIT_TIMEOUT, cmd.output())
         .await
@@ -2803,6 +2868,150 @@ mod tests {
         assert_eq!(leftover_staging_dirs(&root.join("custom_nodes")), 0);
         let _ = std::fs::remove_dir_all(&root);
     }
+
+    #[tokio::test]
+    async fn clone_custom_node_preserves_subdir_license_and_stamps_rev() {
+        if !git_available() {
+            return;
+        }
+        let (root, url, _) = local_upstream();
+        let upstream = root.join("upstream");
+        let nested = upstream.join("comfyui");
+        std::fs::create_dir_all(&nested).unwrap();
+        std::fs::write(nested.join("__init__.py"), "NODE_CLASS_MAPPINGS = {}\n").unwrap();
+        std::fs::write(nested.join("LICENSE"), "subdir gpl license").unwrap();
+        git_in(&upstream, &["add", "."]);
+        git_in(&upstream, &["commit", "-q", "-m", "subdir license"]);
+        let sha = git_in(&upstream, &["rev-parse", "HEAD"]);
+
+        let target = root.join("custom_nodes/role_ref");
+        clone_custom_node(&url, &sha, &target, None, Some("comfyui"))
+            .await
+            .unwrap();
+        assert_eq!(
+            std::fs::read_to_string(target.join("LICENSE")).unwrap(),
+            "subdir gpl license"
+        );
+        assert_eq!(
+            std::fs::read_to_string(target.join(".mooshie-rev"))
+                .unwrap()
+                .trim(),
+            sha
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn ensure_custom_node_package_upgrades_stale_pin_and_keeps_matching_git_head() {
+        if !git_available() {
+            return;
+        }
+        let (root, url, sha1) = local_upstream();
+        let custom_nodes = root.join("custom_nodes");
+        let url_static: &'static str = Box::leak(url.into_boxed_str());
+        let sha1_static: &'static str = Box::leak(sha1.clone().into_boxed_str());
+
+        // (a) Full-repo install at matching .git/HEAD without .mooshie-rev gets stamped in place.
+        let matching_target = custom_nodes.join("MatchPack");
+        clone_custom_node(url_static, sha1_static, &matching_target, None, None)
+            .await
+            .unwrap();
+        std::fs::remove_file(matching_target.join(".mooshie-rev")).unwrap();
+        let matching_pkg = RequiredCustomNodePackage {
+            name: "MatchPack",
+            git_url: url_static,
+            git_rev: sha1_static,
+            source_subdir: None,
+            verify_nodes: &[],
+            requirements_file: "requirements.txt",
+        };
+        ensure_custom_node_package(&custom_nodes, "", None, None, matching_pkg)
+            .await
+            .unwrap();
+        assert_eq!(
+            std::fs::read_to_string(matching_target.join(".mooshie-rev"))
+                .unwrap()
+                .trim(),
+            sha1
+        );
+
+        // (b) Stale/unmarked subtree install is upgraded atomically to the new pinned SHA.
+        let upstream = root.join("upstream");
+        let nested = upstream.join("comfyui_nodes/snapref");
+        std::fs::create_dir_all(&nested).unwrap();
+        std::fs::write(nested.join("__init__.py"), "VERSION = 2\n").unwrap();
+        std::fs::write(upstream.join("LICENSE"), "apache").unwrap();
+        git_in(&upstream, &["add", "."]);
+        git_in(&upstream, &["commit", "-q", "-m", "v2"]);
+        let sha2 = git_in(&upstream, &["rev-parse", "HEAD"]);
+        let sha2_static: &'static str = Box::leak(sha2.clone().into_boxed_str());
+
+        let stale_target = custom_nodes.join("snapref");
+        std::fs::create_dir_all(&stale_target).unwrap();
+        std::fs::write(stale_target.join("__init__.py"), "VERSION = 1\n").unwrap();
+        let snapref_pkg = RequiredCustomNodePackage {
+            name: "snapref",
+            git_url: url_static,
+            git_rev: sha2_static,
+            source_subdir: Some("comfyui_nodes/snapref"),
+            verify_nodes: &[],
+            requirements_file: "requirements.txt",
+        };
+        ensure_custom_node_package(&custom_nodes, "", None, None, snapref_pkg)
+            .await
+            .unwrap();
+        assert_eq!(
+            std::fs::read_to_string(stale_target.join("__init__.py"))
+                .unwrap()
+                .trim(),
+            "VERSION = 2"
+        );
+        assert_eq!(
+            std::fs::read_to_string(stale_target.join(".mooshie-rev"))
+                .unwrap()
+                .trim(),
+            sha2
+        );
+        let leftovers = std::fs::read_dir(&custom_nodes)
+            .unwrap()
+            .filter(|e| {
+                let name = e.as_ref().unwrap().file_name();
+                let s = name.to_string_lossy();
+                s.starts_with(".mooshie-clone-")
+                    || s.starts_with(".mooshie-upgrade-")
+                    || s.starts_with(".mooshie-backup-")
+            })
+            .count();
+        assert_eq!(leftovers, 0);
+
+        // (c) Failed upgrade (invalid SHA) preserves the existing install.
+        let bad_pkg = RequiredCustomNodePackage {
+            name: "snapref",
+            git_url: url_static,
+            git_rev: "0000000000000000000000000000000000000000",
+            source_subdir: Some("comfyui_nodes/snapref"),
+            verify_nodes: &[],
+            requirements_file: "requirements.txt",
+        };
+        assert!(
+            ensure_custom_node_package(&custom_nodes, "", None, None, bad_pkg)
+                .await
+                .is_err()
+        );
+        assert_eq!(
+            std::fs::read_to_string(stale_target.join("__init__.py"))
+                .unwrap()
+                .trim(),
+            "VERSION = 2"
+        );
+        assert_eq!(
+            std::fs::read_to_string(stale_target.join(".mooshie-rev"))
+                .unwrap()
+                .trim(),
+            sha2
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }
 
 #[cfg(test)]
@@ -3007,7 +3216,7 @@ pub async fn verify_snapref_for_generation(
         return Ok(());
     }
     if needs_v3 {
-        Err("SnapRef v3 modes (Style, Mix, Two characters) require the updated SnapRefSimple node. Click \"Update nodes & models\" in Style Reference, or update custom_nodes/snapref and restart ComfyUI.".into())
+        Err("SnapRef v3 modes (Style, Mix, Two characters) require the updated SnapRefSimple node. Restart managed ComfyUI, or update custom_nodes/snapref on the remote server and restart it.".into())
     } else {
         Err("SnapRef needs the current SnapRefSimple node with eight-reference support. Restart managed ComfyUI, or update custom_nodes/snapref on the remote server and restart it.".into())
     }
@@ -3039,405 +3248,7 @@ pub async fn verify_role_ref_kv_for_generation(
     if crate::commands::api::node_info_matches(&info, "AnimaRoleRefKVApply", Some(&inputs)) {
         return Ok(());
     }
-    Err("Anima Role Ref KV requires the anima_role_ref_kv custom node (AnimaRoleRefKVApply). Click \"Update nodes & models\" in Style Reference or restart managed ComfyUI.".into())
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct AnimaRefModelCandidate {
-    pub method: String,
-    pub filename: String,
-    pub url: String,
-    pub sha256: Option<String>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct AnimaRefUpdateReport {
-    pub updated_nodes: Vec<String>,
-    pub latest_snapref: Option<AnimaRefModelCandidate>,
-    pub latest_role_ref_kv: Option<AnimaRefModelCandidate>,
-    pub restarted: bool,
-    pub restart_required: bool,
-    pub warnings: Vec<String>,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-struct HfRepoEntry {
-    id: String,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-struct HfLfsInfo {
-    oid: Option<String>,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-struct HfTreeEntry {
-    #[serde(rename = "type")]
-    entry_type: String,
-    path: String,
-    lfs: Option<HfLfsInfo>,
-}
-
-async fn resolve_remote_head(git_url: &str, network_proxy: Option<&str>) -> Result<String, String> {
-    let mut cmd = tokio_command_no_window("git");
-    cmd.args([
-        "-c",
-        "credential.helper=",
-        "-c",
-        "core.hooksPath=/dev/null",
-        "ls-remote",
-        git_url,
-        "HEAD",
-    ])
-    .env("GIT_TERMINAL_PROMPT", "0")
-    .env("GCM_INTERACTIVE", "never")
-    .kill_on_drop(true);
-    apply_network_proxy(&mut cmd, network_proxy);
-    let output = tokio::time::timeout(Duration::from_secs(60), cmd.output())
-        .await
-        .map_err(|_| format!("git ls-remote timed out for {git_url}"))?
-        .map_err(|e| format!("git ls-remote failed to start: {e}"))?;
-    if !output.status.success() {
-        return Err(command_output_excerpt(&output));
-    }
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let sha = stdout
-        .split_whitespace()
-        .next()
-        .unwrap_or("")
-        .trim()
-        .to_lowercase();
-    if sha.len() == 40 && sha.chars().all(|c| c.is_ascii_hexdigit()) {
-        Ok(sha)
-    } else {
-        Err(format!("unexpected git ls-remote output for {git_url}"))
-    }
-}
-
-async fn update_custom_node_to_latest(
-    custom_nodes: &Path,
-    package: RequiredCustomNodePackage,
-    network_proxy: Option<&str>,
-) -> Result<bool, String> {
-    std::fs::create_dir_all(custom_nodes)
-        .map_err(|e| format!("cannot create '{}': {e}", custom_nodes.display()))?;
-    let remote_rev = resolve_remote_head(package.git_url, network_proxy).await?;
-    let target_dir = custom_nodes.join(package.name);
-    if target_dir.is_dir() {
-        if let Ok(current) = std::fs::read_to_string(target_dir.join(".mooshie-rev")) {
-            if current.trim().eq_ignore_ascii_case(&remote_rev) {
-                return Ok(false);
-            }
-        }
-    }
-    let new_dir = custom_nodes.join(format!(
-        ".mooshie-update-{}-{}",
-        package.name,
-        uuid::Uuid::new_v4()
-    ));
-    let clone_res = clone_custom_node(
-        package.git_url,
-        &remote_rev,
-        &new_dir,
-        network_proxy,
-        package.source_subdir,
-    )
-    .await;
-    if let Err(e) = clone_res {
-        let _ = std::fs::remove_dir_all(&new_dir);
-        return Err(e);
-    }
-
-    let backup_dir = custom_nodes.join(format!(
-        ".mooshie-backup-{}-{}",
-        package.name,
-        uuid::Uuid::new_v4()
-    ));
-    let had_existing = target_dir.exists();
-    if had_existing {
-        if let Err(e) = std::fs::rename(&target_dir, &backup_dir) {
-            let _ = std::fs::remove_dir_all(&new_dir);
-            return Err(format!("cannot back up '{}': {e}", target_dir.display()));
-        }
-    }
-    if let Err(e) = std::fs::rename(&new_dir, &target_dir) {
-        let _ = std::fs::remove_dir_all(&new_dir);
-        if had_existing {
-            let _ = std::fs::rename(&backup_dir, &target_dir);
-        }
-        return Err(format!("cannot replace '{}': {e}", target_dir.display()));
-    }
-    if had_existing {
-        let _ = std::fs::remove_dir_all(&backup_dir);
-    }
-    log::info!(
-        "Updated custom node '{}' to upstream commit {}",
-        package.name,
-        remote_rev
-    );
-    Ok(true)
-}
-
-fn pick_latest_snapref_repo(repo_ids: &[String]) -> Option<String> {
-    repo_ids
-        .iter()
-        .filter_map(|id| {
-            let lower = id.to_ascii_lowercase();
-            let ver = lower.strip_prefix("0ppxnhximxr/snapref-v")?;
-            if !ver.is_empty() && ver.chars().all(|c| c.is_ascii_digit()) {
-                ver.parse::<u32>().ok().map(|n| (n, id.clone()))
-            } else {
-                None
-            }
-        })
-        .max_by_key(|(n, _)| *n)
-        .map(|(_, id)| id)
-}
-
-fn pick_snapref_weight_entry(entries: &[HfTreeEntry], prefer_fp8: bool) -> Option<&HfTreeEntry> {
-    let candidates: Vec<&HfTreeEntry> = entries
-        .iter()
-        .filter(|e| {
-            e.entry_type == "file"
-                && !e.path.contains('/')
-                && e.path.to_ascii_lowercase().starts_with("snapref_")
-                && e.path.to_ascii_lowercase().ends_with(".safetensors")
-        })
-        .collect();
-    candidates
-        .iter()
-        .copied()
-        .find(|e| e.path.to_ascii_lowercase().contains("fp8") == prefer_fp8)
-        .or_else(|| candidates.first().copied())
-}
-
-fn parse_semver_tuple(s: &str) -> Option<Vec<u32>> {
-    if s.is_empty() {
-        return None;
-    }
-    s.split('.').map(|p| p.parse::<u32>().ok()).collect()
-}
-
-fn pick_latest_role_ref_kv_entry(entries: &[HfTreeEntry]) -> Option<&HfTreeEntry> {
-    entries
-        .iter()
-        .filter_map(|e| {
-            if e.entry_type != "file" {
-                return None;
-            }
-            let lower = e.path.to_ascii_lowercase();
-            let ver = lower
-                .strip_prefix("comfy/anima-role-ref-kv-v")?
-                .strip_suffix(".safetensors")?;
-            parse_semver_tuple(ver).map(|tuple| (tuple, e))
-        })
-        .max_by(|(a, _), (b, _)| a.cmp(b))
-        .map(|(_, e)| e)
-}
-
-async fn discover_latest_snapref_model(
-    client: &reqwest::Client,
-    prefer_fp8: bool,
-) -> Result<AnimaRefModelCandidate, String> {
-    let repos: Vec<HfRepoEntry> = client
-        .get("https://huggingface.co/api/models?author=0ppxnhximxr&search=snapref")
-        .timeout(Duration::from_secs(20))
-        .send()
-        .await
-        .map_err(|e| format!("SnapRef HF lookup failed: {e}"))?
-        .error_for_status()
-        .map_err(|e| format!("SnapRef HF lookup failed: {e}"))?
-        .json()
-        .await
-        .map_err(|e| format!("SnapRef HF response parse failed: {e}"))?;
-    let repo_ids: Vec<String> = repos.into_iter().map(|r| r.id).collect();
-    let repo_id =
-        pick_latest_snapref_repo(&repo_ids).unwrap_or_else(|| "0ppxnhximxr/snapref-v3".to_string());
-    let tree: Vec<HfTreeEntry> = client
-        .get(format!(
-            "https://huggingface.co/api/models/{repo_id}/tree/main"
-        ))
-        .timeout(Duration::from_secs(20))
-        .send()
-        .await
-        .map_err(|e| format!("SnapRef tree lookup failed: {e}"))?
-        .error_for_status()
-        .map_err(|e| format!("SnapRef tree lookup failed: {e}"))?
-        .json()
-        .await
-        .map_err(|e| format!("SnapRef tree parse failed: {e}"))?;
-    let entry = pick_snapref_weight_entry(&tree, prefer_fp8)
-        .ok_or_else(|| format!("No SnapRef .safetensors weights found in {repo_id}"))?;
-    Ok(AnimaRefModelCandidate {
-        method: "snapref".to_string(),
-        filename: entry.path.clone(),
-        url: format!(
-            "https://huggingface.co/{repo_id}/resolve/main/{}",
-            entry.path
-        ),
-        sha256: entry.lfs.as_ref().and_then(|l| l.oid.clone()),
-    })
-}
-
-async fn discover_latest_role_ref_kv_model(
-    client: &reqwest::Client,
-) -> Result<AnimaRefModelCandidate, String> {
-    let tree: Vec<HfTreeEntry> = client
-        .get("https://huggingface.co/api/models/AnticPan/Anima-Role-Ref-KV/tree/main/comfy")
-        .timeout(Duration::from_secs(20))
-        .send()
-        .await
-        .map_err(|e| format!("Role-Ref-KV HF lookup failed: {e}"))?
-        .error_for_status()
-        .map_err(|e| format!("Role-Ref-KV HF lookup failed: {e}"))?
-        .json()
-        .await
-        .map_err(|e| format!("Role-Ref-KV HF parse failed: {e}"))?;
-    let entry = pick_latest_role_ref_kv_entry(&tree)
-        .ok_or_else(|| "No Anima-Role-Ref-KV .safetensors weights found".to_string())?;
-    let filename = entry
-        .path
-        .rsplit('/')
-        .next()
-        .unwrap_or(&entry.path)
-        .to_string();
-    Ok(AnimaRefModelCandidate {
-        method: "role_ref_kv".to_string(),
-        filename,
-        url: format!(
-            "https://huggingface.co/AnticPan/Anima-Role-Ref-KV/resolve/main/{}",
-            entry.path
-        ),
-        sha256: entry.lfs.as_ref().and_then(|l| l.oid.clone()),
-    })
-}
-
-/// Live-update the SnapRef and Anima-Role-Ref-KV custom nodes from upstream
-/// `HEAD` and discover the newest HuggingFace adapter weights for both.
-pub async fn update_anima_ref_assets_core(
-    client: &reqwest::Client,
-    comfyui_path: &str,
-    network_proxy: Option<&str>,
-    prefer_snapref_fp8: bool,
-) -> AnimaRefUpdateReport {
-    let mut updated_nodes = Vec::new();
-    let mut warnings = Vec::new();
-
-    if !comfyui_path.trim().is_empty() {
-        let custom_nodes = Path::new(comfyui_path).join("custom_nodes");
-        for package in [SNAPREF_PACKAGE, ANIMA_ROLE_REF_KV_PACKAGE] {
-            match update_custom_node_to_latest(&custom_nodes, package, network_proxy).await {
-                Ok(true) => updated_nodes.push(package.name.to_string()),
-                Ok(false) => {}
-                Err(e) => warnings.push(format!("{}: {e}", package.name)),
-            }
-        }
-    }
-
-    let latest_snapref = match discover_latest_snapref_model(client, prefer_snapref_fp8).await {
-        Ok(m) => Some(m),
-        Err(e) => {
-            warnings.push(e);
-            None
-        }
-    };
-    let latest_role_ref_kv = match discover_latest_role_ref_kv_model(client).await {
-        Ok(m) => Some(m),
-        Err(e) => {
-            warnings.push(e);
-            None
-        }
-    };
-
-    AnimaRefUpdateReport {
-        restart_required: !updated_nodes.is_empty(),
-        updated_nodes,
-        latest_snapref,
-        latest_role_ref_kv,
-        restarted: false,
-        warnings,
-    }
-}
-
-#[cfg(test)]
-mod anima_ref_updater_tests {
-    use super::*;
-
-    #[test]
-    fn picks_highest_stable_snapref_repo_and_ignores_variants() {
-        let repos = vec![
-            "0ppxnhximxr/SnapRef-v5-Next".to_string(),
-            "0ppxnhximxr/SnapRef-Moss-PRE1".to_string(),
-            "0ppxnhximxr/snapref-v2a".to_string(),
-            "0ppxnhximxr/snapref-v3".to_string(),
-            "0ppxnhximxr/snapref-v4".to_string(),
-            "0ppxnhximxr/SnapRef-Prism".to_string(),
-        ];
-        assert_eq!(
-            pick_latest_snapref_repo(&repos).as_deref(),
-            Some("0ppxnhximxr/snapref-v4")
-        );
-    }
-
-    #[test]
-    fn picks_snapref_bf16_or_fp8_weight() {
-        let entries = vec![
-            HfTreeEntry {
-                entry_type: "file".into(),
-                path: "README.md".into(),
-                lfs: None,
-            },
-            HfTreeEntry {
-                entry_type: "file".into(),
-                path: "snapref_v3.safetensors".into(),
-                lfs: Some(HfLfsInfo {
-                    oid: Some("bf16sha".into()),
-                }),
-            },
-            HfTreeEntry {
-                entry_type: "file".into(),
-                path: "snapref_v3_fp8.safetensors".into(),
-                lfs: Some(HfLfsInfo {
-                    oid: Some("fp8sha".into()),
-                }),
-            },
-        ];
-        assert_eq!(
-            pick_snapref_weight_entry(&entries, false).map(|e| e.path.as_str()),
-            Some("snapref_v3.safetensors")
-        );
-        assert_eq!(
-            pick_snapref_weight_entry(&entries, true).map(|e| e.path.as_str()),
-            Some("snapref_v3_fp8.safetensors")
-        );
-    }
-
-    #[test]
-    fn picks_highest_role_ref_kv_semver() {
-        let entries = vec![
-            HfTreeEntry {
-                entry_type: "file".into(),
-                path: "comfy/anima-role-ref-kv-v2.0.safetensors".into(),
-                lfs: None,
-            },
-            HfTreeEntry {
-                entry_type: "file".into(),
-                path: "comfy/anima-role-ref-kv-v3.1.safetensors".into(),
-                lfs: None,
-            },
-            HfTreeEntry {
-                entry_type: "file".into(),
-                path: "comfy/anima-role-ref-kv-v3.10.safetensors".into(),
-                lfs: None,
-            },
-        ];
-        assert_eq!(
-            pick_latest_role_ref_kv_entry(&entries).map(|e| e.path.as_str()),
-            Some("comfy/anima-role-ref-kv-v3.10.safetensors")
-        );
-    }
+    Err("Anima Role Ref KV requires the anima_role_ref_kv custom node (AnimaRoleRefKVApply). Restart managed ComfyUI, or install custom_nodes/anima_role_ref_kv on the remote server and restart it.".into())
 }
 
 #[cfg(test)]

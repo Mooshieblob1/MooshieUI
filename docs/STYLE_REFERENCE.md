@@ -16,7 +16,7 @@ See the [wiki comparison](https://github.com/Mooshieblob1/MooshieUI/wiki/Control
 | Flux.1 (flux1d, flux1s, flux1krea) | Flux Redux | None (core ComfyUI) |
 | SD1.5 (sd15) | IP-Adapter Plus | ComfyUI_IPAdapter_plus |
 | SDXL, Illustrious, Pony (sdxl, illustrious, pony) | IP-Adapter Plus | ComfyUI_IPAdapter_plus |
-| Anima (anima) | Anima Reference Adapter v2 or SnapRef (character reference), or Art style (style only) | ComfyUI-Anima-Ref-Adapter or SnapRef; Art style is bundled with MooshieUI |
+| Anima (anima) | Anima Reference Adapter v2, SnapRef, or Role Ref KV (character/pose reference), or Art style (style only) | ComfyUI-Anima-Ref-Adapter, SnapRef, or Anima-Role-Ref-KV; Art style is bundled with MooshieUI |
 | All other families | Not supported | -- |
 
 Unsupported families show an explanatory hint in the panel. Generation with
@@ -101,19 +101,62 @@ Transfer.
 ### Anima (SnapRef)
 
 Select **SnapRef** in the Anima Style Reference panel. The panel can download
-the pinned v1a or v2a adapter weights into ComfyUI's `models/loras/` directory;
-it also lists compatible installed weights. When no adapter has been selected,
-v2 is preferred if installed. Managed ComfyUI installs the pinned SnapRef node
-at launch. For a remote ComfyUI, install or update
-[SnapRef](https://github.com/ArcAnima/SnapRef) by placing its
-`comfyui_nodes/snapref` directory in `custom_nodes/snapref`, then restart
-ComfyUI. Its `SnapRefSimple` node must support eight reference inputs.
+the pinned SnapRef v3 weights (`snapref_v3.safetensors`, 764 MB, and
+`snapref_v3_fp8.safetensors`, 392 MB, from `0ppxnhximxr/snapref-v3`, SHA-256
+checked) into ComfyUI's `models/loras/` directory. Older local v1 and v2
+weights remain selectable in the dropdown. When no adapter has been selected,
+v3 is preferred if installed.
 
-Add one to eight images of the **same character**. Each image has a strength
-from 0 to 2 (default 1). Choose **Character & Style** or **Character** mode,
-and adjust fidelity from 0 to 1 (default 1). SnapRef works with txt2img,
-img2img and inpainting. Like the Anima Reference Adapter, it cannot be combined
-with Anima Style Transfer, and Anima TeaCache is disabled while it is active.
+Managed ComfyUI installs the pinned SnapRef node
+([ArcAnima/SnapRef](https://github.com/ArcAnima/SnapRef), Apache-2.0,
+`comfyui_nodes/snapref`) at launch and automatically updates it when the
+pinned commit changes in a new MooshieUI release (tracked via `.mooshie-rev`).
+For a remote ComfyUI, install or update `comfyui_nodes/snapref` into
+`custom_nodes/snapref`, then restart ComfyUI. Its `SnapRefSimple` node must
+support eight reference inputs (and `two_characters` / `mix_roles` for v3
+modes).
+
+Add one to eight reference images. Each image has a strength from 0 to 2
+(default 1). Modes:
+
+- **Character & Style**: keeps character and art style from the references.
+- **Character**: keeps the character; the model and prompt control the art style.
+- **Style**: takes only the art style; describe the character and scene in the prompt (requires v3 or a style-branch adapter).
+- **Mix**: assign each slot its own **Slot role** (`Character`, `Style`, or `Character & Style`).
+
+Enable **Two characters** (available in Character & Style, Character, and Mix)
+to treat up to two character references as distinct characters in one scene
+(in Mix mode, style slots do not count toward the two-character limit).
+Adjust fidelity from 0 to 1 (default 1). SnapRef works with txt2img, img2img,
+and inpainting. Like the Anima Reference Adapter, it cannot be combined with
+Anima Style Transfer, and Anima TeaCache is disabled while it is active.
+
+### Anima (Role Ref KV)
+
+Select **Role Ref KV** in the Anima Style Reference panel to apply a character
+reference, an optional pose reference, or both using KV caching
+([AnticPan/Anima-Role-Ref-KV](https://huggingface.co/AnticPan/Anima-Role-Ref-KV)).
+The ComfyUI node (`comfyui/`, GPL-3.0) is installed into
+`custom_nodes/anima_role_ref_kv` at launch from a pinned commit (with Git LFS
+smudge skipped so the multi-GB repo weights are not downloaded during clone)
+and upgraded automatically on startup when the pin changes.
+
+**models/loras/**
+
+- `anima-role-ref-kv-v3.1.safetensors` (265 MB)
+  The panel offers a pinned, SHA-256-checked download button into
+  `models/loras/` (CircleStone Non-Commercial License, like Anima itself).
+  Provide a character image, a **Pose reference (optional)** image, or both
+  (pose-only is supported on v3.0/v3.1).
+
+Settings: **Strength** (0 to 2, default 1.0; stored independently from the
+Flux Redux / IP-Adapter strength). The workflow uses `AnimaRoleRefKVApply` with
+`inject: "cond only"`, `ref_megapixels: 0.5625`, `sigma: "auto"`, and
+`backend: "native"`. Remote ComfyUI servers need the `anima_role_ref_kv`
+custom node installed and restarted, plus a ComfyUI build that supports the
+native attention hooks (`compute_qkv` and `compute_attention`). Like the other
+Anima methods, it turns Anima TeaCache off and cannot be combined with Anima
+Style Transfer.
 
 ### Anima (Art style)
 
@@ -170,7 +213,11 @@ ComfyUI nodes.
   `style_ref_weight_type`, `style_ref_start`, `style_ref_end`; Anima adds
   `style_ref_image_2`, `anima_ref_guidance` and `anima_ref_correction`;
   SnapRef uses `anima_ref_method`, `snapref_adapter`, `snapref_mode`,
-  `snapref_fidelity`, and `snapref_references`; Art style uses
+  `snapref_fidelity`, `snapref_two_characters`, and `snapref_references`
+  (including optional per-slot `role`); Role Ref KV uses
+  `anima_ref_method` = `role_ref_kv`, `role_ref_kv_adapter`,
+  `role_ref_kv_strength`, `style_ref_image` (character), and
+  `style_ref_image_2` (optional pose); Art style uses
   `anima_ref_method` = `art_style`, `anima_art_style_match`,
   `anima_art_style_restyle` and `anima_art_style_megapixels`.
 - IP-Adapter lazy install follows the optional-node installation pattern:
