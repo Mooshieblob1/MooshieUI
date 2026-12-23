@@ -48,7 +48,7 @@ There is no Vitest/Jest suite; a few pure-logic `node:test` files in `scripts/te
 
 | If you changed… | Run |
 |-----------------|-----|
-| Svelte, stores, TypeScript, `package.json` | `npm run build` (expect `✓ built in` at the end) |
+| Svelte, stores, TypeScript, locales, `package.json` | `npm run check` (runs `vite build`, i18n parity, portal check, and `svelte-check`) |
 | Rust (`src-tauri/`) | `cargo check --manifest-path src-tauri/Cargo.toml` |
 | Rust shared with the headless server | Also `cargo check --manifest-path src-tauri/Cargo.toml --no-default-features --features server` |
 | Rust logic with test coverage | `cargo test --manifest-path src-tauri/Cargo.toml` (see note below) |
@@ -64,6 +64,11 @@ The Rust suite is green on `main`. If `cargo test` fails, treat it as a regressi
 - **Gallery images:** May be PNG, JXL or WebP; use `loadGalleryImageDisplay()` / `loadGalleryImagePng()` for the requested representation — do not read gallery files directly in the UI. Videos use their own output/export path.
 - **Svelte 5:** No `<style>` blocks; use `onclick` not `on:click`; state stores use `.svelte.ts` and runes, not `svelte/store`.
 - **New Tauri commands:** Return `Result<T, AppError>` and add a matching `ipcInvoke` wrapper in `src/lib/utils/api.ts`.
+- **Scope and PR sizing:** Read [SCOPE.md](SCOPE.md) and open a Feature Request issue before implementing non-trivial features. Keep each PR focused on one change and fill out [.github/PULL_REQUEST_TEMPLATE.md](../.github/PULL_REQUEST_TEMPLATE.md) (including Scope, MCP decision, and the checklist).
+- **Third-party pinning:** Custom ComfyUI nodes must be pinned to a reviewed 40-char commit SHA in `src-tauri/src/comfyui/nodes.rs` (synced with `deploy/Dockerfile`), with no runtime unpinned `HEAD` updaters. Managed installs upgrade pinned packs on startup via `.mooshie-rev` and skip Git LFS smudge during clone. Model weight downloads must use pinned revision URLs and SHA-256 verification.
+- **Browser-mode role tiers:** New backend commands need both a `#[tauri::command]` (`src-tauri/src/lib.rs`) and a `src-tauri/src/webserver.rs` dispatch arm classified under `MODERATOR_COMMANDS` or `ADMIN_COMMANDS` (host process control, paths, tokens, and un-allowlisted installs are admin-only; moderator node installs must be listed in `STAFF_INSTALLABLE_NODE_PACKS`).
+- **MCP surface:** State the MCP decision in every feature PR (clear new per-image `GenerationParams` fields in `src-tauri/src/mcp/setups.rs`, update `Overrides` / `mcp/tools.rs` if agent-controllable, or note no MCP changes needed).
+- **Locale hygiene:** Remove unused locale keys across all files in `src/lib/locales/` when replacing a string.
 
 More rule tables live in [`.agents/skills/pre-commit-check/reference.md`](../.agents/skills/pre-commit-check/reference.md) (used by maintainers and coding agents).
 
@@ -124,8 +129,9 @@ Maintainers use the release skill/prompt (`.agents/skills/release`, plus `.githu
 
 - [ ] Branch from current `main` (`chore/<slug>`)
 - [ ] Local GlassWorm hook installed (`scripts/setup-hooks.sh`)
-- [ ] `npm run build` and/or `cargo check` as appropriate
-- [ ] IPC, gallery, and Svelte conventions respected
+- [ ] `npm run check` and/or `cargo check` (desktop + server) + `cargo test` as appropriate
+- [ ] IPC, gallery, Svelte, pinning, and `webserver.rs` role-tier conventions respected
+- [ ] PR template completed (Scope, MCP decision, checklist)
 - [ ] PR targets `main`; GlassWorm, Guardrails and Rust checks green
 - [ ] No version bump / changelog edits unless doing a release
 
