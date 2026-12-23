@@ -32,15 +32,27 @@ struct RequiredCustomNodePackage {
 /// comfyui-krea2edit v2.0.0 (Krea 2 Identity / General Edit).
 pub const KREA2_EDIT_PACK_REV: &str = "13ef60f20828949becada815d3cbc371eb5ccaab";
 
+const SNAPREF_PACKAGE: RequiredCustomNodePackage = RequiredCustomNodePackage {
+    name: "snapref",
+    git_url: "https://github.com/ArcAnima/SnapRef.git",
+    git_rev: "17f91ee098db14f203b81faa06d39c219fc8d312",
+    source_subdir: Some("comfyui_nodes/snapref"),
+    verify_nodes: &["SnapRefSimple"],
+    requirements_file: "requirements.txt",
+};
+
+const ANIMA_ROLE_REF_KV_PACKAGE: RequiredCustomNodePackage = RequiredCustomNodePackage {
+    name: "anima_role_ref_kv",
+    git_url: "https://huggingface.co/AnticPan/Anima-Role-Ref-KV",
+    git_rev: "54fa54cf949b3cba9f07dd015c8da570e406cdba",
+    source_subdir: Some("comfyui"),
+    verify_nodes: &["AnimaRoleRefKVApply"],
+    requirements_file: "requirements.txt",
+};
+
 const STYLE_TRANSFER_PACKAGES: &[RequiredCustomNodePackage] = &[
-    RequiredCustomNodePackage {
-        name: "snapref",
-        git_url: "https://github.com/ArcAnima/SnapRef.git",
-        git_rev: "1f7e606621052c11486c7aa5ccf6c2c12c2c5a3a",
-        source_subdir: Some("comfyui_nodes/snapref"),
-        verify_nodes: &["SnapRefSimple"],
-        requirements_file: "requirements.txt",
-    },
+    SNAPREF_PACKAGE,
+    ANIMA_ROLE_REF_KV_PACKAGE,
     RequiredCustomNodePackage {
         name: "ComfyUi-Untwisting-RoPE",
         git_url: "https://github.com/BigStationW/ComfyUi-Untwisting-RoPE.git",
@@ -1998,6 +2010,21 @@ pub fn server_error_payload(error: &str, port: u16) -> serde_json::Value {
     })
 }
 
+fn installed_custom_node_matches_pin(target_dir: &Path, git_rev: &str) -> bool {
+    if let Ok(stamped) = std::fs::read_to_string(target_dir.join(".mooshie-rev")) {
+        if stamped.trim().eq_ignore_ascii_case(git_rev) {
+            return true;
+        }
+    }
+    if let Ok(head) = std::fs::read_to_string(target_dir.join(".git").join("HEAD")) {
+        if head.trim().eq_ignore_ascii_case(git_rev) {
+            let _ = std::fs::write(target_dir.join(".mooshie-rev"), format!("{git_rev}\n"));
+            return true;
+        }
+    }
+    false
+}
+
 async fn ensure_custom_node_package(
     custom_nodes: &Path,
     venv_path: &str,
@@ -2030,6 +2057,45 @@ async fn ensure_custom_node_package(
             package.source_subdir,
         )
         .await?;
+    } else if !installed_custom_node_matches_pin(&target_dir, package.git_rev) {
+        log::info!(
+            "Updating pinned custom node '{}' from {} to {}",
+            package.name,
+            package.git_url,
+            package.git_rev
+        );
+        let new_dir = custom_nodes.join(format!(
+            ".mooshie-upgrade-{}-{}",
+            package.name,
+            uuid::Uuid::new_v4()
+        ));
+        if let Err(e) = clone_custom_node(
+            package.git_url,
+            package.git_rev,
+            &new_dir,
+            network_proxy,
+            package.source_subdir,
+        )
+        .await
+        {
+            let _ = std::fs::remove_dir_all(&new_dir);
+            return Err(e);
+        }
+        let backup_dir = custom_nodes.join(format!(
+            ".mooshie-backup-{}-{}",
+            package.name,
+            uuid::Uuid::new_v4()
+        ));
+        if let Err(e) = std::fs::rename(&target_dir, &backup_dir) {
+            let _ = std::fs::remove_dir_all(&new_dir);
+            return Err(format!("cannot back up '{}': {e}", target_dir.display()));
+        }
+        if let Err(e) = std::fs::rename(&new_dir, &target_dir) {
+            let _ = std::fs::remove_dir_all(&new_dir);
+            let _ = std::fs::rename(&backup_dir, &target_dir);
+            return Err(format!("cannot replace '{}': {e}", target_dir.display()));
+        }
+        let _ = std::fs::remove_dir_all(&backup_dir);
     }
 
     let requirements = target_dir.join(package.requirements_file);
@@ -2089,13 +2155,25 @@ async fn run_node_git(
     network_proxy: Option<&str>,
 ) -> Result<String, String> {
     let mut cmd = tokio_command_no_window("git");
-    cmd.args(["-c", "credential.helper=", "-c", "core.hooksPath=/dev/null"])
-        .arg("-C")
-        .arg(dir)
-        .args(args)
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .env("GCM_INTERACTIVE", "never")
-        .kill_on_drop(true);
+    cmd.args([
+        "-c",
+        "credential.helper=",
+        "-c",
+        "core.hooksPath=/dev/null",
+        "-c",
+        "filter.lfs.smudge=",
+        "-c",
+        "filter.lfs.process=",
+        "-c",
+        "filter.lfs.required=false",
+    ])
+    .arg("-C")
+    .arg(dir)
+    .args(args)
+    .env("GIT_TERMINAL_PROMPT", "0")
+    .env("GCM_INTERACTIVE", "never")
+    .env("GIT_LFS_SKIP_SMUDGE", "1")
+    .kill_on_drop(true);
     apply_network_proxy(&mut cmd, network_proxy);
     let output = tokio::time::timeout(NODE_GIT_TIMEOUT, cmd.output())
         .await
@@ -2161,10 +2239,14 @@ async fn clone_custom_node(
             return Err(format!("checked out {head}, expected {git_rev}"));
         }
         let source = source_subdir.map_or_else(|| staging.clone(), |subdir| staging.join(subdir));
-        if source_subdir.is_some() {
+        if source_subdir.is_some()
+            && staging.join("LICENSE").is_file()
+            && !source.join("LICENSE").is_file()
+        {
             std::fs::copy(staging.join("LICENSE"), source.join("LICENSE"))
                 .map_err(|e| format!("cannot preserve node package license: {e}"))?;
         }
+        let _ = std::fs::write(source.join(".mooshie-rev"), format!("{head}\n"));
         std::fs::rename(&source, target_dir).map_err(|e| {
             format!(
                 "cannot move the checkout into '{}': {e}",
@@ -2602,7 +2684,12 @@ mod tests {
                 "{} rev must be a lowercase commit SHA",
                 package.name
             );
-            assert!(package.git_url.starts_with("https://github.com/"));
+            assert!(
+                package.git_url.starts_with("https://github.com/")
+                    || package.git_url.starts_with("https://huggingface.co/"),
+                "{} git_url must be GitHub or HuggingFace",
+                package.name
+            );
         }
     }
 
@@ -2779,6 +2866,150 @@ mod tests {
         // No half-populated pack for the "already installed" check to trust.
         assert!(!target.exists());
         assert_eq!(leftover_staging_dirs(&root.join("custom_nodes")), 0);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn clone_custom_node_preserves_subdir_license_and_stamps_rev() {
+        if !git_available() {
+            return;
+        }
+        let (root, url, _) = local_upstream();
+        let upstream = root.join("upstream");
+        let nested = upstream.join("comfyui");
+        std::fs::create_dir_all(&nested).unwrap();
+        std::fs::write(nested.join("__init__.py"), "NODE_CLASS_MAPPINGS = {}\n").unwrap();
+        std::fs::write(nested.join("LICENSE"), "subdir gpl license").unwrap();
+        git_in(&upstream, &["add", "."]);
+        git_in(&upstream, &["commit", "-q", "-m", "subdir license"]);
+        let sha = git_in(&upstream, &["rev-parse", "HEAD"]);
+
+        let target = root.join("custom_nodes/role_ref");
+        clone_custom_node(&url, &sha, &target, None, Some("comfyui"))
+            .await
+            .unwrap();
+        assert_eq!(
+            std::fs::read_to_string(target.join("LICENSE")).unwrap(),
+            "subdir gpl license"
+        );
+        assert_eq!(
+            std::fs::read_to_string(target.join(".mooshie-rev"))
+                .unwrap()
+                .trim(),
+            sha
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn ensure_custom_node_package_upgrades_stale_pin_and_keeps_matching_git_head() {
+        if !git_available() {
+            return;
+        }
+        let (root, url, sha1) = local_upstream();
+        let custom_nodes = root.join("custom_nodes");
+        let url_static: &'static str = Box::leak(url.into_boxed_str());
+        let sha1_static: &'static str = Box::leak(sha1.clone().into_boxed_str());
+
+        // (a) Full-repo install at matching .git/HEAD without .mooshie-rev gets stamped in place.
+        let matching_target = custom_nodes.join("MatchPack");
+        clone_custom_node(url_static, sha1_static, &matching_target, None, None)
+            .await
+            .unwrap();
+        std::fs::remove_file(matching_target.join(".mooshie-rev")).unwrap();
+        let matching_pkg = RequiredCustomNodePackage {
+            name: "MatchPack",
+            git_url: url_static,
+            git_rev: sha1_static,
+            source_subdir: None,
+            verify_nodes: &[],
+            requirements_file: "requirements.txt",
+        };
+        ensure_custom_node_package(&custom_nodes, "", None, None, matching_pkg)
+            .await
+            .unwrap();
+        assert_eq!(
+            std::fs::read_to_string(matching_target.join(".mooshie-rev"))
+                .unwrap()
+                .trim(),
+            sha1
+        );
+
+        // (b) Stale/unmarked subtree install is upgraded atomically to the new pinned SHA.
+        let upstream = root.join("upstream");
+        let nested = upstream.join("comfyui_nodes/snapref");
+        std::fs::create_dir_all(&nested).unwrap();
+        std::fs::write(nested.join("__init__.py"), "VERSION = 2\n").unwrap();
+        std::fs::write(upstream.join("LICENSE"), "apache").unwrap();
+        git_in(&upstream, &["add", "."]);
+        git_in(&upstream, &["commit", "-q", "-m", "v2"]);
+        let sha2 = git_in(&upstream, &["rev-parse", "HEAD"]);
+        let sha2_static: &'static str = Box::leak(sha2.clone().into_boxed_str());
+
+        let stale_target = custom_nodes.join("snapref");
+        std::fs::create_dir_all(&stale_target).unwrap();
+        std::fs::write(stale_target.join("__init__.py"), "VERSION = 1\n").unwrap();
+        let snapref_pkg = RequiredCustomNodePackage {
+            name: "snapref",
+            git_url: url_static,
+            git_rev: sha2_static,
+            source_subdir: Some("comfyui_nodes/snapref"),
+            verify_nodes: &[],
+            requirements_file: "requirements.txt",
+        };
+        ensure_custom_node_package(&custom_nodes, "", None, None, snapref_pkg)
+            .await
+            .unwrap();
+        assert_eq!(
+            std::fs::read_to_string(stale_target.join("__init__.py"))
+                .unwrap()
+                .trim(),
+            "VERSION = 2"
+        );
+        assert_eq!(
+            std::fs::read_to_string(stale_target.join(".mooshie-rev"))
+                .unwrap()
+                .trim(),
+            sha2
+        );
+        let leftovers = std::fs::read_dir(&custom_nodes)
+            .unwrap()
+            .filter(|e| {
+                let name = e.as_ref().unwrap().file_name();
+                let s = name.to_string_lossy();
+                s.starts_with(".mooshie-clone-")
+                    || s.starts_with(".mooshie-upgrade-")
+                    || s.starts_with(".mooshie-backup-")
+            })
+            .count();
+        assert_eq!(leftovers, 0);
+
+        // (c) Failed upgrade (invalid SHA) preserves the existing install.
+        let bad_pkg = RequiredCustomNodePackage {
+            name: "snapref",
+            git_url: url_static,
+            git_rev: "0000000000000000000000000000000000000000",
+            source_subdir: Some("comfyui_nodes/snapref"),
+            verify_nodes: &[],
+            requirements_file: "requirements.txt",
+        };
+        assert!(
+            ensure_custom_node_package(&custom_nodes, "", None, None, bad_pkg)
+                .await
+                .is_err()
+        );
+        assert_eq!(
+            std::fs::read_to_string(stale_target.join("__init__.py"))
+                .unwrap()
+                .trim(),
+            "VERSION = 2"
+        );
+        assert_eq!(
+            std::fs::read_to_string(stale_target.join(".mooshie-rev"))
+                .unwrap()
+                .trim(),
+            sha2
+        );
         let _ = std::fs::remove_dir_all(&root);
     }
 }
@@ -2967,19 +3198,57 @@ pub async fn verify_snapref_for_generation(
     .json()
     .await
     .map_err(|e| e.to_string())?;
-    let inputs = [
-        "reference",
-        "strength",
-        "mode",
-        "fidelity",
-        "reference_8",
-        "strength_8",
-    ]
-    .map(String::from);
+    let needs_v3 =
+        params.snapref_two_characters || matches!(params.snapref_mode.as_str(), "Style" | "Mix");
+    let mut inputs = vec![
+        "reference".to_string(),
+        "strength".to_string(),
+        "mode".to_string(),
+        "fidelity".to_string(),
+        "reference_8".to_string(),
+        "strength_8".to_string(),
+    ];
+    if needs_v3 {
+        inputs.push("two_characters".to_string());
+        inputs.push("mix_roles".to_string());
+    }
     if crate::commands::api::node_info_matches(&info, "SnapRefSimple", Some(&inputs)) {
         return Ok(());
     }
-    Err("SnapRef needs the current SnapRefSimple node with eight-reference support. Restart managed ComfyUI, or update custom_nodes/snapref on the remote server and restart it.".into())
+    if needs_v3 {
+        Err("SnapRef v3 modes (Style, Mix, Two characters) require the updated SnapRefSimple node. Restart managed ComfyUI, or update custom_nodes/snapref on the remote server and restart it.".into())
+    } else {
+        Err("SnapRef needs the current SnapRefSimple node with eight-reference support. Restart managed ComfyUI, or update custom_nodes/snapref on the remote server and restart it.".into())
+    }
+}
+
+/// Check that the Anima Role Ref KV custom node (`AnimaRoleRefKVApply`) is loaded.
+pub async fn verify_role_ref_kv_for_generation(
+    client: &reqwest::Client,
+    base_url: &str,
+    auth_token: Option<&str>,
+    params: &GenerationParams,
+) -> Result<(), String> {
+    if !crate::templates::style_ref::role_ref_kv_active(params) {
+        return Ok(());
+    }
+    let info: serde_json::Value = super::gpu_manager::apply_bearer_auth(
+        client.get(format!("{base_url}/object_info/AnimaRoleRefKVApply")),
+        auth_token,
+    )
+    .send()
+    .await
+    .map_err(|e| e.to_string())?
+    .error_for_status()
+    .map_err(|e| e.to_string())?
+    .json()
+    .await
+    .map_err(|e| e.to_string())?;
+    let inputs = ["adapter", "image", "pose_image", "strength", "backend"].map(String::from);
+    if crate::commands::api::node_info_matches(&info, "AnimaRoleRefKVApply", Some(&inputs)) {
+        return Ok(());
+    }
+    Err("Anima Role Ref KV requires the anima_role_ref_kv custom node (AnimaRoleRefKVApply). Restart managed ComfyUI, or install custom_nodes/anima_role_ref_kv on the remote server and restart it.".into())
 }
 
 #[cfg(test)]

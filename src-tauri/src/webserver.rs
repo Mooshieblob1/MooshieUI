@@ -3637,6 +3637,13 @@ async fn dispatch_command(
                 &params,
             )
             .await?;
+            crate::comfyui::nodes::verify_role_ref_kv_for_generation(
+                &state.http_client,
+                &target_base_url,
+                target_auth.as_deref(),
+                &params,
+            )
+            .await?;
             crate::comfyui::nodes::verify_architecture_nodes_for_generation(
                 &state.http_client,
                 &target_base_url,

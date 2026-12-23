@@ -38,37 +38,65 @@
   };
   const snaprefModels = [
     {
-      filename: "snapref_v2a.safetensors",
+      filename: "snapref_v3.safetensors",
+      sizeLabel: "764 MB",
       category: "loras",
-      url: "https://huggingface.co/0ppxnhximxr/snapref-v2a/resolve/e6d6a21e4d56faae4454a1cc9bfd065d87358bf2/snapref_v2a.safetensors",
-      sha256: "8a22fc28d060447544eda283b36efe2dcdbad7422cbc0b8d42828d55a8a61ab4",
+      url: "https://huggingface.co/0ppxnhximxr/snapref-v3/resolve/b956e7786a0fe55ce3f02178dcb75015c2369932/snapref_v3.safetensors",
+      sha256: "bb386052eb97e8339c26711c05d297fbd5e7e555dedf29ab2f01542b62bbc655",
     },
     {
-      filename: "snapref_v1a.safetensors",
+      filename: "snapref_v3_fp8.safetensors",
+      sizeLabel: "392 MB",
       category: "loras",
-      url: "https://huggingface.co/0ppxnhximxr/snapref-v1a/resolve/bc3ca7091c08acce8f20af8f1cd7ed8643261023/snapref_v1a.safetensors",
-      sha256: "0b8c6897845bb721c46977eae034a95492aa39cf22342b345f7e0315f4bd81fd",
+      url: "https://huggingface.co/0ppxnhximxr/snapref-v3/resolve/b956e7786a0fe55ce3f02178dcb75015c2369932/snapref_v3_fp8.safetensors",
+      sha256: "453284ed07ca4ffc3e7f51ab1f141d8f08c8cd5e4341fdc74f65a292c209bec8",
     },
   ];
+  const roleRefKvModel = {
+    filename: "anima-role-ref-kv-v3.1.safetensors",
+    sizeLabel: "265 MB",
+    category: "loras",
+    url: "https://huggingface.co/AnticPan/Anima-Role-Ref-KV/resolve/54fa54cf949b3cba9f07dd015c8da570e406cdba/comfy/anima-role-ref-kv-v3.1.safetensors",
+    sha256: "b440776340ad0bf9e16f38212decc0cb8c2e4430fbde21b52dec1f98df6f78ba",
+  };
   let downloadingModel = $state(animaRefLora.filename);
   let snaprefAvailable = $state<boolean | null>(null);
+  let roleRefKvAvailable = $state<boolean | null>(null);
   const isSnapref = $derived(generation.styleRefIsAnima && generation.animaRefMethod === "snapref");
+  const isRoleRefKv = $derived(generation.styleRefIsAnima && generation.animaRefMethod === "role_ref_kv");
   const isArtStyle = $derived(generation.styleRefIsAnima && generation.animaRefMethod === "art_style");
   /** Anima Reference Adapter (the default method), which needs its own LoRA. */
-  const isRefAdapter = $derived(generation.styleRefIsAnima && !isSnapref && !isArtStyle);
+  const isRefAdapter = $derived(generation.styleRefIsAnima && !isSnapref && !isRoleRefKv && !isArtStyle);
   const snaprefWeights = $derived(models.loras.filter((name) => /snapref/i.test(name)));
+  const roleRefKvWeights = $derived(models.loras.filter((name) => /anima[-_ ]?role[-_ ]?ref[-_ ]?kv/i.test(name)));
   $effect(() => {
     if (!isSnapref || generation.snaprefAdapter || !snaprefWeights.length) return;
     generation.snaprefAdapter = snaprefModels.flatMap((m) => snaprefWeights.filter((name) => name.split(/[\\/]/).pop() === m.filename))[0] ?? snaprefWeights[0];
     generation.saveSettings();
   });
   $effect(() => {
+    if (!isRoleRefKv || generation.roleRefKvAdapter || !roleRefKvWeights.length) return;
+    generation.roleRefKvAdapter =
+      roleRefKvWeights.find((name) => name.split(/[\\/]/).pop() === roleRefKvModel.filename) ??
+      roleRefKvWeights[roleRefKvWeights.length - 1];
+    generation.saveSettings();
+  });
+  $effect(() => {
     void models.cacheScope;
     if (!isSnapref) return;
     let current = true;
-    checkNodeAvailable("SnapRefSimple", ["reference_8", "strength_8", "fidelity"])
+    checkNodeAvailable("SnapRefSimple", ["reference_8", "strength_8", "fidelity", "two_characters", "mix_roles"])
       .then((ready) => { if (current) snaprefAvailable = ready; })
       .catch(() => { if (current) snaprefAvailable = null; });
+    return () => { current = false; };
+  });
+  $effect(() => {
+    void models.cacheScope;
+    if (!isRoleRefKv) return;
+    let current = true;
+    checkNodeAvailable("AnimaRoleRefKVApply", ["adapter", "image", "pose_image", "strength"])
+      .then((ready) => { if (current) roleRefKvAvailable = ready; })
+      .catch(() => { if (current) roleRefKvAvailable = null; });
     return () => { current = false; };
   });
   const animaRefCorrections = ["apg", "rescale", "none"];
@@ -100,7 +128,13 @@
   const animaLoraInstalled = $derived(
     models.loras.some((m) => m.endsWith(animaRefLora.filename)),
   );
-  const slots = $derived(isSnapref ? generation.snaprefReferences.map((_, i) => i) : isRefAdapter ? [0, 1] : [0]);
+  const slots = $derived(
+    isSnapref
+      ? generation.snaprefReferences.map((_, i) => i)
+      : isRefAdapter || isRoleRefKv
+        ? [0, 1]
+        : [0],
+  );
 
   function slotImage(slot: number): string | null {
     if (isSnapref) return generation.snaprefReferences[slot]?.image ?? null;
@@ -148,11 +182,15 @@
     return (4294967296 * (2097151 & h2) + (h1 >>> 0)).toString(36);
   }
 
-  // SnapRef pictures are named by their content: different pictures with the
-  // same file name (pasted images) don't overwrite each other, and uploading
-  // the same picture again reuses its file instead of adding a copy.
+  // SnapRef and Role Ref KV pictures are named by their content: different
+  // pictures with the same file name (pasted images) don't overwrite each
+  // other, and uploading the same picture again reuses its file instead of
+  // adding a copy.
   function uploadName(name: string, bytes: ArrayLike<number>) {
-    return isSnapref ? `snapref_${contentHash(bytes)}_${name.split(/[\\/]/).pop()}` : name;
+    const base = name.split(/[\\/]/).pop();
+    if (isSnapref) return `snapref_${contentHash(bytes)}_${base}`;
+    if (isRoleRefKv) return `role_ref_kv_${contentHash(bytes)}_${base}`;
+    return name;
   }
 
   function inputName(result: { name: string; subfolder: string }) {
@@ -194,9 +232,10 @@
     });
   });
 
-  async function downloadReferenceModel(model = animaRefLora) {
+  async function downloadReferenceModel(model: { filename: string; category: string; url: string; sha256?: string } = animaRefLora) {
     const scope = models.cacheScope;
-    const selectedAdapter = generation.snaprefAdapter;
+    const selectedSnapref = generation.snaprefAdapter;
+    const selectedRoleRef = generation.roleRefKvAdapter;
     downloadingModel = model.filename;
     loraDownloadError = null;
     loraDownloading = true;
@@ -209,8 +248,10 @@
         model.sha256,
       );
       await models.refresh();
-      if (snaprefModels.includes(model) && models.cacheScope === scope && generation.snaprefAdapter === selectedAdapter) {
+      if (snaprefModels.some((m) => m.filename === model.filename) && models.cacheScope === scope && generation.snaprefAdapter === selectedSnapref) {
         generation.snaprefAdapter = model.filename;
+      } else if (model.filename === roleRefKvModel.filename && models.cacheScope === scope && generation.roleRefKvAdapter === selectedRoleRef) {
+        generation.roleRefKvAdapter = model.filename;
       }
       generation.saveSettings();
     } catch (e) {
@@ -263,7 +304,7 @@
     const write = imageWriter(slot);
     uploadingSlot = slot;
     try {
-      if (isSnapref) {
+      if (isSnapref || isRoleRefKv) {
         const { readFile } = await import("@tauri-apps/plugin-fs");
         const bytes = await readFile(path);
         const result = await uploadImageBytes(Array.from(bytes), uploadName(path, bytes));
@@ -336,6 +377,11 @@
     if (isSnapref) return locale.t("generation.style_ref.snapref_reference", { number: slot + 1 });
     if (!isAnima) return locale.t("generation.style_ref.image");
     if (isArtStyle) return locale.t("generation.style_ref.art_style_picture");
+    if (isRoleRefKv) {
+      return slot === 0
+        ? locale.t("generation.style_ref.anima_character")
+        : locale.t("generation.style_ref.role_ref_kv_pose");
+    }
     return slot === 0
       ? locale.t("generation.style_ref.anima_character")
       : locale.t("generation.style_ref.anima_second_character");
@@ -387,6 +433,7 @@
           <select class="w-full rounded-lg border border-neutral-700 bg-neutral-800 px-3 py-1.5 text-neutral-100 transition-colors focus:border-indigo-500 focus:outline-none" aria-label={locale.t("generation.style_ref.method")} bind:value={generation.animaRefMethod} onchange={() => generation.saveSettings()}>
             <option value="anima_ref_adapter">{locale.t("generation.style_ref.anima_mode")}</option>
             <option value="snapref">SnapRef</option>
+            <option value="role_ref_kv">{locale.t("generation.style_ref.role_ref_kv_mode")}</option>
             <option value="art_style">{locale.t("generation.style_ref.art_style_mode")}</option>
           </select>
         </label>
@@ -410,7 +457,7 @@
         {:else}
           {#each snaprefModels as model}
             {#if !snaprefWeights.some((name) => name.split(/[\\/]/).pop() === model.filename)}
-              <button class="w-full rounded-lg border border-neutral-700 bg-neutral-800 px-3 py-2 text-xs text-neutral-100 hover:border-indigo-500 disabled:opacity-50" disabled={loraDownloading} onclick={() => downloadReferenceModel(model)}>{locale.t("generation.style_ref.snapref_download", { model: model.filename })}</button>
+              <button class="w-full rounded-lg border border-neutral-700 bg-neutral-800 px-3 py-2 text-xs text-neutral-100 hover:border-indigo-500 disabled:opacity-50" disabled={loraDownloading} onclick={() => downloadReferenceModel(model)}>{locale.t("generation.style_ref.snapref_download_size", { model: model.filename, size: model.sizeLabel })}</button>
             {/if}
           {/each}
         {/if}
@@ -419,13 +466,70 @@
           <select class="w-full rounded-lg border border-neutral-700 bg-neutral-800 px-3 py-1.5 text-neutral-100 transition-colors focus:border-indigo-500 focus:outline-none" aria-label={locale.t("generation.style_ref.snapref_mode")} bind:value={generation.snaprefMode} onchange={() => generation.saveSettings()}>
             <option value="Character & Style">{locale.t("generation.style_ref.snapref_cs")}</option>
             <option value="Character">{locale.t("generation.style_ref.anima_character")}</option>
+            <option value="Style">{locale.t("generation.style_ref.snapref_style")}</option>
+            <option value="Mix">{locale.t("generation.style_ref.snapref_mix")}</option>
           </select>
         </label>
+        {#if generation.snaprefMode !== "Style"}
+          <label class="flex items-center gap-2 text-neutral-400 select-none cursor-pointer">
+            <input
+              type="checkbox"
+              class="accent-indigo-500"
+              checked={generation.snaprefTwoCharacters}
+              onchange={(e) => {
+                generation.snaprefTwoCharacters = (e.target as HTMLInputElement).checked;
+                generation.saveSettings();
+              }}
+            />
+            {locale.t("generation.style_ref.snapref_two_characters")}
+            <InfoTip text={locale.t("generation.style_ref.snapref_two_characters_tip")} />
+          </label>
+        {/if}
         <label for="snapref-fidelity" class="block text-neutral-400">
           {locale.t("generation.style_ref.snapref_fidelity")} <span class="text-neutral-300">{generation.snaprefFidelity.toFixed(2)}</span>
           <InfoTip text={locale.t("generation.style_ref.snapref_fidelity_tip")} />
           <input id="snapref-fidelity" type="range" min="0" max="1" step="0.05" class="w-full accent-indigo-500" bind:value={generation.snaprefFidelity} onchange={() => generation.saveSettings()} />
         </label>
+      {/if}
+      {#if isRoleRefKv}
+        <label class="block text-neutral-400">
+          {locale.t("generation.style_ref.role_ref_kv_weights")}
+          <select class="w-full rounded-lg border border-neutral-700 bg-neutral-800 px-3 py-1.5 text-neutral-100 transition-colors focus:border-indigo-500 focus:outline-none" aria-label={locale.t("generation.style_ref.role_ref_kv_weights")} bind:value={generation.roleRefKvAdapter} onchange={() => generation.saveSettings()}>
+            {#if !roleRefKvWeights.length && !generation.roleRefKvAdapter}
+              <option value={null} disabled>{locale.t("generation.style_ref.role_ref_kv_select")}</option>
+            {/if}
+            {#if generation.roleRefKvAdapter && !roleRefKvWeights.includes(generation.roleRefKvAdapter)}
+              <option value={generation.roleRefKvAdapter}>{generation.roleRefKvAdapter} — {locale.t("generation.style_ref.snapref_missing")}</option>
+            {/if}
+            {#each roleRefKvWeights as weight}<option value={weight}>{weight}</option>{/each}
+          </select>
+        </label>
+        {#if roleRefKvAvailable === false}<p class="text-[11px] text-amber-400">{locale.t("generation.style_ref.role_ref_kv_nodes")}</p>{/if}
+        {#if models.remote}
+          <p class="text-[11px] text-neutral-500">{locale.t("generation.style_ref.role_ref_kv_remote")}</p>
+        {:else if !roleRefKvWeights.some((name) => name.split(/[\\/]/).pop() === roleRefKvModel.filename)}
+          <button class="w-full rounded-lg border border-neutral-700 bg-neutral-800 px-3 py-2 text-xs text-neutral-100 hover:border-indigo-500 disabled:opacity-50" disabled={loraDownloading} onclick={() => downloadReferenceModel(roleRefKvModel)}>{locale.t("generation.style_ref.snapref_download_size", { model: roleRefKvModel.filename, size: roleRefKvModel.sizeLabel })}</button>
+        {/if}
+        <div>
+          <div class="mb-1 text-neutral-400">
+            {locale.t("generation.style_ref.strength")}
+            <InfoTip text={locale.t("generation.style_ref.role_ref_kv_strength_tip")} />
+            <span class="ml-1 text-neutral-300">{generation.roleRefKvStrength.toFixed(2)}</span>
+          </div>
+          <input
+            type="range"
+            min="0"
+            max="2"
+            step="0.05"
+            value={generation.roleRefKvStrength}
+            oninput={(e) => {
+              generation.roleRefKvStrength = parseFloat((e.target as HTMLInputElement).value);
+            }}
+            onchange={() => generation.saveSettings()}
+            class="w-full accent-indigo-500"
+            aria-label={locale.t("generation.style_ref.strength")}
+          />
+        </div>
       {/if}
       {#if installError}<p class="text-[11px] text-red-400">{installError}</p>{/if}
 
@@ -436,11 +540,13 @@
           : isAnima
             ? (isSnapref
               ? "SnapRef"
-              : isArtStyle
-                ? locale.t("generation.style_ref.art_style_mode")
-                : locale.t("generation.style_ref.anima_mode"))
+              : isRoleRefKv
+                ? locale.t("generation.style_ref.role_ref_kv_mode")
+                : isArtStyle
+                  ? locale.t("generation.style_ref.art_style_mode")
+                  : locale.t("generation.style_ref.anima_mode"))
             : locale.t("generation.style_ref.ipadapter_mode")}
-        {#if isAnima}<InfoTip text={locale.t(isSnapref ? "generation.style_ref.snapref_note" : isArtStyle ? "generation.style_ref.art_style_note" : "generation.style_ref.anima_note")} />{/if}
+        {#if isAnima}<InfoTip text={locale.t(isSnapref ? "generation.style_ref.snapref_note" : isRoleRefKv ? "generation.style_ref.role_ref_kv_note" : isArtStyle ? "generation.style_ref.art_style_note" : "generation.style_ref.anima_note")} />{/if}
       </div>
 
       {#if isAnima}
@@ -579,6 +685,27 @@
               <InfoTip text={locale.t("generation.style_ref.snapref_strength_tip")} />
               <input id="snapref-strength-{slot}" type="range" min="0" max="2" step="0.05" class="w-full accent-indigo-500" bind:value={generation.snaprefReferences[slot].strength} onchange={() => generation.saveSettings()} />
             </label>
+            {#if generation.snaprefMode === "Mix"}
+              <label for="snapref-role-{slot}" class="mt-1.5 block text-neutral-400">
+                {locale.t("generation.style_ref.snapref_mix_role")}
+                <select
+                  id="snapref-role-{slot}"
+                  class="mt-0.5 w-full rounded-lg border border-neutral-700 bg-neutral-800 px-2 py-1 text-neutral-100 focus:border-indigo-500 focus:outline-none"
+                  value={generation.snaprefReferences[slot].role ?? (slot === 0 ? "char" : "style")}
+                  onchange={(e) => {
+                    const role = (e.target as HTMLSelectElement).value as "cs" | "char" | "style";
+                    generation.snaprefReferences = generation.snaprefReferences.map((r, i) =>
+                      i === slot ? { ...r, role } : r,
+                    );
+                    generation.saveSettings();
+                  }}
+                >
+                  <option value="char">{locale.t("generation.style_ref.anima_character")}</option>
+                  <option value="style">{locale.t("generation.style_ref.snapref_style")}</option>
+                  <option value="cs">{locale.t("generation.style_ref.snapref_cs")}</option>
+                </select>
+              </label>
+            {/if}
           {/if}
           {#if isSnapref && slot > 1}
             <button class="touch-target text-neutral-500 hover:text-neutral-300" disabled={uploadingSlot !== null} onclick={() => {

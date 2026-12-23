@@ -636,7 +636,7 @@ pub struct GenerationParams {
     #[serde(default = "default_anima_ref_guidance")]
     pub anima_ref_guidance: f32,
     /// Anima Style Reference method: `anima_ref_adapter` (default, also when
-    /// empty), `snapref`, or `art_style` (MooshieAnimaArtStyle).
+    /// empty), `snapref`, `role_ref_kv`, or `art_style` (MooshieAnimaArtStyle).
     #[serde(default)]
     pub anima_ref_method: String,
     /// Anima art style: `MooshieAnimaArtStyle.stats_match`, how far each block's
@@ -657,7 +657,13 @@ pub struct GenerationParams {
     #[serde(default = "default_style_ref_end")]
     pub snapref_fidelity: f32,
     #[serde(default)]
+    pub snapref_two_characters: bool,
+    #[serde(default)]
     pub snapref_references: Vec<SnapRefReference>,
+    #[serde(default)]
+    pub role_ref_kv_adapter: Option<String>,
+    #[serde(default = "default_role_ref_kv_strength")]
+    pub role_ref_kv_strength: f32,
     /// Anima character reference: `AnimaRefAdapter.correction` (apg, rescale, none).
     #[serde(default = "default_anima_ref_correction")]
     pub anima_ref_correction: String,
@@ -902,6 +908,9 @@ fn default_style_transfer_blocks() -> String {
 fn default_style_ref_strength() -> f32 {
     0.6
 }
+fn default_role_ref_kv_strength() -> f32 {
+    1.0
+}
 fn default_style_ref_weight_type() -> String {
     "linear".to_string()
 }
@@ -918,6 +927,8 @@ fn default_guide_end_percent() -> f64 {
 pub struct SnapRefReference {
     pub image: Option<String>,
     pub strength: f32,
+    #[serde(default)]
+    pub role: Option<String>,
 }
 
 fn default_snapref_mode() -> String {
