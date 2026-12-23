@@ -82,18 +82,56 @@ clean.
 ### Scope (human-reviewed)
 
 Read [docs/SCOPE.md](../docs/SCOPE.md). Every PR states how it fits the charter, and every non-trivial
-feature should start as an issue so scope is agreed before you build. Out-of-scope
-changes are declined regardless of quality.
+feature should start as an issue (using the Feature Request template) so scope,
+security boundaries, and pinning are agreed before you build. Keep each PR focused
+on one feature or fix rather than bundling unrelated changes. Out-of-scope changes
+are declined regardless of quality.
+
+## Security & third-party dependencies
+
+- **Pin custom nodes to reviewed commits**: third-party ComfyUI custom nodes run
+  arbitrary Python inside ComfyUI. Declare them with a full 40-character lowercase
+  commit SHA in `src-tauri/src/comfyui/nodes.rs` (kept in step with
+  `deploy/Dockerfile` by `dockerfile_node_pins_match`). Do not add runtime
+  updaters that pull unpinned `HEAD` code; managed ComfyUI upgrades pinned packs
+  automatically on startup when `.mooshie-rev` differs from `git_rev`.
+- **Skip Git LFS smudge for node repos**: `run_node_git` disables LFS smudge so
+  Hugging Face repos that store multi-GB weights alongside a small `comfyui/`
+  subfolder do not download gigabytes during clone.
+- **Pin model downloads and hashes**: app-side downloads for custom nodes or
+  adapters must use pinned revision URLs (not mutable `main`) and verify SHA-256.
+- **Pin pip installs**: every `installPipPackage()` call must specify an exact
+  version with `==` (for example `ultralytics==8.4.34`).
 
 ## Other conventions
 
 - Backend calls go through `ipcInvoke()` / `ipcListen()` (`src/lib/utils/ipc.ts`),
   never raw `invoke()` / `listen()` from `@tauri-apps/api`.
+- **Browser mode & multi-user permissions**: every new `#[tauri::command]` in
+  `src-tauri/src/lib.rs` also needs a matching dispatch arm in
+  `src-tauri/src/webserver.rs`, classified in `MODERATOR_COMMANDS` vs
+  `ADMIN_COMMANDS`. Host process control, arbitrary file/path access, tokens,
+  and un-allowlisted installs are admin-only; moderator node installs must be
+  listed in `STAFF_INSTALLABLE_NODE_PACKS`.
+- **External HTTP error bodies**: pass bodies from external services through
+  `src-tauri/src/http_error.rs` (`readable_body` / `detail_suffix`) and frontend
+  `responseErrorText` (`src/lib/utils/ipc.ts`) so proxy/Cloudflare HTML never
+  reaches the UI.
+- **MCP surface**: state the MCP decision in every feature PR (clear new
+  per-image `GenerationParams` fields in `setups::snapshot`, add agent-settable
+  fields to `Overrides` / `apply()` and `mcp/tools.rs`, or note no MCP changes
+  are needed).
+- **UI ("show, don't tell")**: use concise labels plus `InfoTip` / `title`
+  tooltips instead of explanatory `<p>` help text under controls.
+- **Locale hygiene**: when replacing a locale key, remove the unused old key
+  from all files in `src/lib/locales/`.
 - Styling is Tailwind only. No `<style>` blocks in `.svelte` files.
 - Use `onclick`, not the legacy `on:click`.
 - Rust `#[tauri::command]` functions return `Result<T, AppError>`.
 - Shared Rust modules must gate Tauri imports, parameters and call sites with
   `#[cfg(feature = "desktop")]`.
+- Fill out `.github/PULL_REQUEST_TEMPLATE.md` (including `How this fits the
+  project scope`, `MCP decision`, and the guideline checklist).
 - Document user-facing changes in the [wiki](https://github.com/Mooshieblob1/MooshieUI/wiki)
   and relevant repository guides. The wiki is a separate repository; see the
   [documentation maintenance notes](../docs/README.md#keeping-documentation-current).
@@ -108,7 +146,7 @@ changes are declined regardless of quality.
 | Guardrails: portals | Yes | A `fixed inset-0` overlay without `use:portal` | Run `npm run check:portals`; add `use:portal` to the overlay's outermost element |
 | Guardrails: types | Yes | Any svelte-check error, in any file | Run `npm run check:types`; fix the errors it lists |
 | Guardrails: script tests | Yes | A `scripts/tests/*.test.ts` file failed | Bundle the failing file with esbuild and run it with `node --test`, as the workflow does |
-| Rust checks | Yes | `cargo fmt`, `cargo test` or `cargo clippy` failed on Linux, or the server build broke | Run the commands from the check log locally (see CLAUDE.md, Build & Run) |
+| Rust checks | Yes | `cargo fmt`, `cargo test` or `cargo clippy` failed on Linux, or the server build broke | Run the commands from the check log locally (see AGENTS.md, Build & Run) |
 | a11y advisory | No | a11y warnings in changed files | See the job summary; fix what you can |
 
 The types check covers every file, so an error in a file your PR didn't touch
