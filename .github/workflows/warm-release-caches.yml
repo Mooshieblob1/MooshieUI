@@ -45,7 +45,7 @@ jobs:
           toolchain: stable
           targets: aarch64-apple-darwin
 
-      - uses: swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
+      - uses: swatinem/rust-cache@df37377b3192c40600c03a34012e0a8131f55926 # v2
         with:
           workspaces: src-tauri
           shared-key: macos-release
@@ -103,7 +103,7 @@ jobs:
           toolchain: stable
           targets: ${{ matrix.target }}
 
-      - uses: swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
+      - uses: swatinem/rust-cache@df37377b3192c40600c03a34012e0a8131f55926 # v2
         with:
           workspaces: src-tauri
           shared-key: release-desktop
@@ -139,7 +139,7 @@ jobs:
         with:
           toolchain: stable
 
-      - uses: swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
+      - uses: swatinem/rust-cache@df37377b3192c40600c03a34012e0a8131f55926 # v2
         with:
           workspaces: src-tauri
           shared-key: release-server
