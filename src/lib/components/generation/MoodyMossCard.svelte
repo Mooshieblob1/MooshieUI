@@ -127,7 +127,7 @@
   {@const loraKey = prefix === "face" ? "faceLora" : "areaLora"}
   {@const strengthKey = prefix === "face" ? "faceLoraStrength" : "areaLoraStrength"}
   {@const denoiseKey = prefix === "face" ? "faceDenoise" : "areaDenoise"}
-  <div class="pl-2 border-l border-indigo-700/40 space-y-1.5">
+  <div class="pl-2 border-l border-neutral-800 space-y-1.5">
     <input
       type="text"
       value={s[promptKey]}
@@ -216,7 +216,7 @@
         txt2img ? null : locale.t("generation.sampler.moody_moss_txt2img_only"),
       )}
       {#if s.skinContrast}
-        <div class="pl-2 border-l border-indigo-700/40">
+        <div class="pl-2 border-l border-neutral-800">
           {@render slider(locale.t("generation.sampler.moody_moss_strength"), s.skinContrastStrength, 0, 1, 0.01, (v) => set("skinContrastStrength", v))}
         </div>
       {/if}
@@ -229,7 +229,7 @@
         txt2img ? null : locale.t("generation.sampler.moody_moss_txt2img_only"),
       )}
       {#if s.seedvr2}
-        <div class="pl-2 border-l border-indigo-700/40 space-y-1.5">
+        <div class="pl-2 border-l border-neutral-800 space-y-1.5">
           <div class="flex items-center justify-between gap-2 text-[11px] text-neutral-400">
             <span>{locale.t("generation.sampler.moody_moss_model")}</span>
             <div class="flex rounded border border-neutral-700 overflow-hidden">

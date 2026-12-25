@@ -278,15 +278,10 @@
       </div>
 
       {#if entry.source === "local" && (entry.folder || entry.isDiffusion || entryCategories.length > 0)}
-        <div class="mt-1 flex flex-wrap items-center gap-1">
-          {#if entry.folder}
-            <span class="truncate max-w-44 rounded bg-neutral-800 px-1.5 py-px text-[10px] text-neutral-400">
-              {entry.folder}
-            </span>
-          {/if}
-          {#if entry.isDiffusion}
-            <span class="rounded border border-neutral-700 bg-neutral-800/70 px-1 py-px text-[9px] uppercase tracking-wide text-neutral-300">
-              {locale.t("generation.model.picker_split_badge")}
+        <div class="mt-1 flex flex-wrap items-center gap-1.5">
+          {#if entry.folder || entry.isDiffusion}
+            <span class="truncate max-w-56 text-[11px] text-neutral-400">
+              {entry.folder ?? ""}{entry.folder && entry.isDiffusion ? " · " : ""}{entry.isDiffusion ? locale.t("generation.model.picker_split_badge") : ""}
             </span>
           {/if}
           {#each entryCategories as cat (cat.id)}
@@ -300,13 +295,13 @@
           {/each}
         </div>
       {:else if entry.source === "download"}
-        <div class="mt-1 flex flex-wrap items-center gap-1">
+        <div class="mt-1 flex flex-wrap items-center gap-1.5 text-[11px]">
           {#if !dlHint}
-            <span class="rounded border border-indigo-500/30 bg-indigo-500/10 px-1.5 py-px text-[10px] text-indigo-300">
+            <span class="text-indigo-300 tabular-nums">
               ⬇ {entry.size ?? ""}
             </span>
           {:else if entry.size}
-            <span class="rounded bg-neutral-800 px-1.5 py-px text-[10px] text-neutral-400">
+            <span class="text-neutral-400 tabular-nums">
               {entry.size}
             </span>
           {/if}
@@ -323,38 +318,40 @@
           {/if}
         </div>
       {:else if entry.source === "comfy"}
-        <div class="mt-1 flex flex-wrap items-center gap-1">
-          {#if activeTab === "all"}
-            <span class="rounded border border-indigo-500/40 bg-indigo-500/10 px-1 py-px text-[9px] uppercase tracking-wide text-indigo-300">
-              {locale.t("generation.comfy_partner.badge")}
-            </span>
-          {/if}
-          {#if entry.supportsEdit}
-            <span class="rounded border border-sky-500/40 bg-sky-500/10 px-1 py-px text-[9px] uppercase tracking-wide text-sky-300">
-              {locale.t("generation.model.picker_edit_badge")}
-            </span>
-          {/if}
-          {#if entry.beta}
-            <span class="rounded border border-amber-500/40 bg-amber-500/10 px-1 py-px text-[9px] uppercase tracking-wide text-amber-300">
-              {locale.t("generation.model.picker_beta_badge")}
-            </span>
-          {/if}
-          {#if entry.costLabel}
-            <span class="rounded bg-neutral-800 px-1.5 py-px font-mono text-[10px] text-neutral-300">
-              {entry.costLabel}
-            </span>
-          {/if}
-        </div>
+        {#if activeTab === "all" || entry.supportsEdit || entry.beta || entry.costLabel}
+          <div class="mt-1 flex flex-wrap items-center gap-1.5 text-[11px] text-neutral-400">
+            {#if activeTab === "all"}
+              <span class="text-indigo-300">
+                {locale.t("generation.comfy_partner.badge")}
+              </span>
+            {/if}
+            {#if entry.supportsEdit}
+              <span>
+                {activeTab === "all" ? "· " : ""}{locale.t("generation.model.picker_edit_badge")}
+              </span>
+            {/if}
+            {#if entry.costLabel}
+              <span class="font-mono tabular-nums">
+                {activeTab === "all" || entry.supportsEdit ? "· " : ""}{entry.costLabel}
+              </span>
+            {/if}
+            {#if entry.beta}
+              <span class="rounded border border-amber-500/40 bg-amber-500/10 px-1 py-px text-[9px] uppercase tracking-wide text-amber-300">
+                {locale.t("generation.model.picker_beta_badge")}
+              </span>
+            {/if}
+          </div>
+        {/if}
       {:else if entry.source === "novelai"}
         {#if entry.adult || activeTab === "all"}
-          <div class="mt-1 flex flex-wrap items-center gap-1">
+          <div class="mt-1 flex flex-wrap items-center gap-1.5">
             {#if entry.adult}
               <span class="rounded-full border border-rose-500/40 bg-rose-500/10 px-1.5 py-px text-[9px] font-semibold leading-none text-rose-300">
                 {locale.t("generation.model.adult_badge")}
               </span>
             {/if}
             {#if activeTab === "all"}
-              <span class="rounded border border-teal-500/40 bg-teal-500/10 px-1 py-px text-[9px] uppercase tracking-wide text-teal-300">
+              <span class="text-[11px] text-teal-300">
                 {locale.t("generation.model.cloud_badge")}
               </span>
             {/if}

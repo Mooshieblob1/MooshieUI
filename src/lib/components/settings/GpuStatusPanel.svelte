@@ -2,6 +2,7 @@
   import { getGpuStats, getColabWorkerStatus, stopColabWorker } from "../../utils/api.js";
   import { locale } from "../../stores/locale.svelte.js";
   import type { ColabWorkerStatus, GpuStats } from "../../types/index.js";
+  import Spinner from "../ui/Spinner.svelte";
 
   let gpus = $state<GpuStats[]>([]);
   let colabStatuses = $state<Record<number, ColabWorkerStatus>>({});
@@ -102,10 +103,7 @@
 
 {#if loading}
   <div class="flex items-center gap-2 text-neutral-500 text-sm py-3">
-    <svg class="w-4 h-4 animate-spin" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24">
-      <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
-      <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z"></path>
-    </svg>
+    <Spinner />
     {locale.t("settings.gpu.loading")}
   </div>
 {:else if error}
@@ -120,14 +118,14 @@
           <div class="flex items-center gap-2 min-w-0">
             {#if gpu.worker?.is_remote}
               <span class="text-sm font-medium text-neutral-100 shrink-0">{gpu.worker.label || locale.t("settings.gpu.remote_default_label")}</span>
-              <span class="rounded bg-indigo-500/20 px-1.5 py-0.5 text-[10px] font-medium text-indigo-300 shrink-0">{locale.t("settings.gpu.remote_badge")}</span>
-              {#if gpu.worker.provider === "colab"}
-                <span class="rounded bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-medium text-amber-300 shrink-0">{locale.t("settings.gpu.colab.badge")}</span>
-              {/if}
-              {#if gpu.worker.on_demand}
-                <span class="rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-medium text-amber-300 shrink-0">{locale.t("settings.gpu.on_demand")}</span>
-              {/if}
-              <span class="text-xs text-neutral-400 truncate">{gpu.name}</span>
+              <span class="text-xs text-neutral-400 truncate">
+                {[
+                  locale.t("settings.gpu.remote_badge"),
+                  gpu.worker.provider === "colab" ? locale.t("settings.gpu.colab.badge") : null,
+                  gpu.worker.on_demand ? locale.t("settings.gpu.on_demand") : null,
+                  gpu.name || null,
+                ].filter(Boolean).join(" · ")}
+              </span>
             {:else}
               <span class="text-sm font-medium text-neutral-100">{locale.t("settings.gpu.label", { index: String(gpu.index) })}</span>
               <span class="text-xs text-neutral-400 truncate max-w-[200px]">{gpu.name}</span>
@@ -155,7 +153,7 @@
           <div class="flex items-center justify-between text-[11px] mb-1">
             <span class="text-neutral-400">{locale.t("settings.gpu.vram")}</span>
             {#if gpu.vram_total_mb > 0}
-              <span class="text-neutral-300">{gpu.vram_used_mb} / {gpu.vram_total_mb} MiB ({vramPercent(gpu)}%)</span>
+              <span class="text-neutral-300 tabular-nums">{gpu.vram_used_mb} / {gpu.vram_total_mb} MiB ({vramPercent(gpu)}%)</span>
             {:else}
               <span class="text-neutral-500">—</span>
             {/if}
@@ -176,7 +174,7 @@
             {/if}
             {#if colab}
               {#if colab.drive_mounted}
-                <span class="rounded bg-emerald-500/15 px-1.5 py-0.5 text-[10px] text-emerald-300">
+                <span class="text-xs text-emerald-300">
                   {locale.t("settings.gpu.colab.drive_mounted")}
                 </span>
               {/if}
@@ -222,15 +220,15 @@
           {:else}
             <div class="flex items-center gap-1.5">
               <span class="text-neutral-500">{locale.t("settings.gpu.utilization")}</span>
-              <span class="text-neutral-200 font-medium">{gpu.gpu_util}%</span>
+              <span class="text-neutral-200 font-medium tabular-nums">{gpu.gpu_util}%</span>
             </div>
             <div class="flex items-center gap-1.5">
               <span class="text-neutral-500">{locale.t("settings.gpu.temp")}</span>
-              <span class="font-medium {tempColor(gpu.temperature)}">{gpu.temperature}°C</span>
+              <span class="font-medium tabular-nums {tempColor(gpu.temperature)}">{gpu.temperature}°C</span>
             </div>
             <div class="flex items-center gap-1.5">
               <span class="text-neutral-500">{locale.t("settings.gpu.power")}</span>
-              <span class="text-neutral-200 font-medium">{gpu.power_draw_w}W</span>
+              <span class="text-neutral-200 font-medium tabular-nums">{gpu.power_draw_w}W</span>
             </div>
             {#if gpu.worker?.label}
               <div class="flex items-center gap-1.5 ml-auto">

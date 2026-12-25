@@ -7,6 +7,7 @@
   import { portal } from "../../utils/portal.js";
   import { untrack } from "svelte";
   import { locale } from "../../stores/locale.svelte.js";
+  import Spinner from "../ui/Spinner.svelte";
   import type { CharacterMergeMode, CharacterMergeResult } from "../../utils/characterMerge.js";
 
   type FieldKey = "prompt" | "negative" | "character" | "characterNegative";
@@ -156,7 +157,7 @@
         {#if onchangemode}
           <div class="inline-flex items-center rounded-lg border border-neutral-700 bg-neutral-950 p-0.5 text-[11px]">
             {#if remerging}
-              <svg class="mx-1.5 h-3 w-3 animate-spin text-indigo-400" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><path d="M21 12a9 9 0 1 1-6.22-8.56" stroke-linecap="round"/></svg>
+              <Spinner size="h-3 w-3" class="mx-1.5 text-indigo-400" />
             {/if}
             <button
               type="button"

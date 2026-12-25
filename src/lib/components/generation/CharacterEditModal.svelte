@@ -10,6 +10,7 @@
   import { untrack } from "svelte";
   import { portal } from "../../utils/portal.js";
   import { enhanceChat } from "../../stores/enhanceChat.svelte.js";
+  import Spinner from "../ui/Spinner.svelte";
   import { gallery, isVideoImage } from "../../stores/gallery.svelte.js";
   import { generation } from "../../stores/generation.svelte.js";
   import { locale } from "../../stores/locale.svelte.js";
@@ -774,7 +775,7 @@
                 onclick={() => ongenerateref(liveCard)}
               >
                 {#if portraitGenerating}
-                  <svg class="w-3 h-3 animate-spin" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M21 12a9 9 0 1 1-6.22-8.56" stroke-linecap="round"/></svg>
+                  <Spinner size="w-3 h-3" />
                 {/if}
                 {locale.t("characters.references.generate")}
               </button>
@@ -1153,7 +1154,7 @@
                     disabled={!canWrite}
                   >
                     {#if remembering}
-                      <svg class="w-3 h-3 animate-spin" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M21 12a9 9 0 1 1-6.22-8.56" stroke-linecap="round"/></svg>
+                      <Spinner size="w-3 h-3" />
                     {/if}
                     {locale.t("characters.memory.write_button")}
                   </button>
@@ -1245,7 +1246,7 @@
             title={locale.t(promptAssistant.canUseMemory ? "characters.memory.remember_tip" : "characters.memory.needs_external")}
           >
             {#if remembering}
-              <svg class="w-3 h-3 animate-spin" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M21 12a9 9 0 1 1-6.22-8.56" stroke-linecap="round"/></svg>
+              <Spinner size="w-3 h-3" />
             {/if}
             {locale.t("characters.memory.remember")}
           </button>

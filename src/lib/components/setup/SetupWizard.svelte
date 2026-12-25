@@ -4,6 +4,7 @@
   import logo from "../../assets/logo.png";
   import { locale, LOCALE_OPTIONS } from "../../stores/locale.svelte.js";
   import { checkAttentionBackend, uploadImageBytes, type BackendSupport } from "../../utils/api.js";
+  import Spinner from "../ui/Spinner.svelte";
 
   let {
     onSetupComplete,
@@ -475,9 +476,7 @@
     <div class="bg-neutral-900 rounded-xl border border-neutral-800 p-6">
       {#if phase === "detecting"}
         <div class="text-center py-8">
-          <div
-            class="w-8 h-8 border-2 border-indigo-500 border-t-transparent rounded-full animate-spin mx-auto"
-          ></div>
+          <Spinner size="w-8 h-8" class="text-indigo-500 mx-auto" />
           <p class="text-neutral-400 mt-4">{locale.t('setup.detecting_hardware')}</p>
         </div>
       {:else if phase === "ready"}
@@ -500,27 +499,25 @@
           {locale.t("setup.intro")}
         </p>
 
-        <div class="mb-6 rounded-lg border border-neutral-800 bg-neutral-950/50 p-2">
-          <div class="grid grid-cols-2 gap-2">
-            <button
-              type="button"
-              onclick={() => setupMode = "local"}
-              class="rounded-lg border px-3 py-2 text-left text-sm transition-colors cursor-pointer {setupMode === 'local'
-                ? 'border-indigo-500/50 bg-indigo-600/15 text-indigo-300'
-                : 'border-neutral-700 bg-neutral-900/50 text-neutral-300 hover:border-neutral-600'}"
-            >
-              {locale.t('setup.mode_local')}
-            </button>
-            <button
-              type="button"
-              onclick={() => setupMode = "remote"}
-              class="rounded-lg border px-3 py-2 text-left text-sm transition-colors cursor-pointer {setupMode === 'remote'
-                ? 'border-indigo-500/50 bg-indigo-600/15 text-indigo-300'
-                : 'border-neutral-700 bg-neutral-900/50 text-neutral-300 hover:border-neutral-600'}"
-            >
-              {locale.t('setup.mode_remote')}
-            </button>
-          </div>
+        <div class="mb-6 grid grid-cols-2 gap-1 rounded-lg bg-neutral-950 p-1">
+          <button
+            type="button"
+            onclick={() => setupMode = "local"}
+            class="rounded-md px-3 py-2 text-left text-sm transition-colors cursor-pointer {setupMode === 'local'
+              ? 'bg-neutral-800 text-indigo-300 font-medium'
+              : 'text-neutral-400 hover:text-neutral-200'}"
+          >
+            {locale.t('setup.mode_local')}
+          </button>
+          <button
+            type="button"
+            onclick={() => setupMode = "remote"}
+            class="rounded-md px-3 py-2 text-left text-sm transition-colors cursor-pointer {setupMode === 'remote'
+              ? 'bg-neutral-800 text-indigo-300 font-medium'
+              : 'text-neutral-400 hover:text-neutral-200'}"
+          >
+            {locale.t('setup.mode_remote')}
+          </button>
         </div>
 
         {#if setupMode === "remote"}
@@ -788,7 +785,7 @@
                   </div>
                   <span class="text-neutral-500 line-through">{step.label}</span>
                 {:else if status === "active"}
-                  <div class="w-4 h-4 border-2 border-indigo-400 border-t-transparent rounded-full animate-spin shrink-0"></div>
+                  <Spinner class="text-indigo-400 shrink-0" />
                   <span class="text-indigo-300 font-medium">{step.label}</span>
                 {:else}
                   <div class="w-4 h-4 rounded-full border border-neutral-700 shrink-0"></div>
@@ -803,7 +800,7 @@
         <div class="mb-1">
           <div class="flex items-center justify-between text-xs text-neutral-500 mb-1">
             <span>{progressMessage}</span>
-            <span>{progressPercent}%</span>
+            <span class="tabular-nums">{progressPercent}%</span>
           </div>
           <div class="w-full bg-neutral-800 rounded-full h-2.5 overflow-hidden">
             <div

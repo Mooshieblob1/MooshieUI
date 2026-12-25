@@ -314,7 +314,7 @@
             <span class="font-medium text-neutral-100">
               {locale.t("prompt_assistant.path_subscription_title")}
             </span>
-            <span class="rounded bg-emerald-500/15 border border-emerald-500/30 px-2 py-0.5 text-[10px] font-medium text-emerald-300">
+            <span class="text-xs text-emerald-400">
               {locale.t("prompt_assistant.badge_no_extra_cost")}
             </span>
           </div>
@@ -333,12 +333,12 @@
             <span class="font-medium text-neutral-100">
               {locale.t("prompt_assistant.path_openrouter_title")}
             </span>
-            <div class="flex items-center gap-1.5">
+            <div class="flex items-center gap-2">
+              <span class="text-xs text-neutral-400">
+                {locale.t("prompt_assistant.badge_free_tier")}
+              </span>
               <span class="rounded bg-indigo-500/20 border border-indigo-500/40 px-2 py-0.5 text-[10px] font-medium text-indigo-200">
                 {locale.t("prompt_assistant.badge_recommended")}
-              </span>
-              <span class="rounded bg-neutral-800 border border-neutral-700 px-2 py-0.5 text-[10px] text-neutral-300">
-                {locale.t("prompt_assistant.badge_free_tier")}
               </span>
             </div>
           </div>
@@ -357,7 +357,7 @@
             <span class="font-medium text-neutral-100">
               {locale.t("prompt_assistant.path_local_title")}
             </span>
-            <span class="rounded bg-neutral-800 border border-neutral-700 px-2 py-0.5 text-[10px] text-neutral-300">
+            <span class="text-xs text-neutral-400">
               {locale.t("prompt_assistant.badge_offline")}
             </span>
           </div>

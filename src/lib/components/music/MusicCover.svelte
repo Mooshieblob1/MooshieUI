@@ -219,7 +219,7 @@
 
 <svelte:window onpagehide={clearSource} />
 
-<section class="space-y-3 border-l-2 border-indigo-400 pl-3" aria-label={locale.t("music.cover")}>
+<section class="space-y-3 rounded-lg border border-neutral-800 bg-neutral-900/50 p-3" aria-label={locale.t("music.cover")}>
   <p class="text-xs leading-relaxed text-neutral-400">{locale.t("music.cover_help")}</p>
   <div class="grid gap-3 sm:grid-cols-2">
     <label class="space-y-1 text-xs text-neutral-400"><span>{locale.t("music.cover_fidelity")}</span><select class={inputClass} bind:value={music.params.planning} disabled={locked} onchange={() => { music.reviewedCoverAbc = ""; music.saveSettings(); }}><option value="melody">{locale.t("music.cover_free_harmony")}</option><option value="full">{locale.t("music.cover_keep_harmony")}</option></select></label>

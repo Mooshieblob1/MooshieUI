@@ -162,7 +162,7 @@
                   <span class="text-[10px] text-neutral-600">{row.batchLabel}</span>
                 {/if}
                 {#if row.running && row.elapsedSecs != null}
-                  <span class="text-[10px] text-emerald-500">
+                  <span class="text-[10px] tabular-nums text-emerald-500">
                     {locale.t("queue.panel.elapsed", { secs: String(row.elapsedSecs) })}
                   </span>
                 {/if}

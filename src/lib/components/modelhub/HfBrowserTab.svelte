@@ -1060,7 +1060,7 @@
   {/if}
 </div>
 
-{#if tokenModalOpen}
+{#if tokenModalOpen && !dirPickerOpen}
   <!-- svelte-ignore a11y_no_static_element_interactions -->
   <div
     use:portal
@@ -1147,7 +1147,7 @@
   <!-- svelte-ignore a11y_no_static_element_interactions -->
   <div
     use:portal
-    class="fixed inset-0 z-[60] flex items-center justify-center bg-black/60"
+    class="fixed inset-0 z-50 flex items-center justify-center bg-black/60"
     onkeydown={(e) => {
       if (e.key === "Escape") confirmDirPick(null);
     }}

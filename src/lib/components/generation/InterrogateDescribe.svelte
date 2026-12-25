@@ -15,6 +15,7 @@
   import { classifyOpenRouterError, mapLlmError, type OpenRouterRecoveryKind } from "../../utils/llmError.js";
   import type { LlmCatalogEntry } from "../../types/index.js";
   import OpenRouterRecoveryActions from "./OpenRouterRecoveryActions.svelte";
+  import Spinner from "../ui/Spinner.svelte";
 
   interface Props {
     imageToken: string;
@@ -158,10 +159,7 @@
 
   {#if running}
     <div class="flex items-center gap-2 text-xs text-neutral-400">
-      <svg class="animate-spin h-3.5 w-3.5 text-sky-400" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24">
-        <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
-        <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.37 0 0 5.37 0 12h4z"></path>
-      </svg>
+      <Spinner size="h-3.5 w-3.5" class="text-sky-400" />
       {promptAssistant.stage === "loading_model"
         ? locale.t('generation.interrogate.describe.loading_model')
         : locale.t('generation.interrogate.describe.running')}

@@ -63,6 +63,7 @@
     type NewCharacterDecision,
   } from "./CharacterExtractReviewModal.svelte";
   import InterrogateDescribe from "./InterrogateDescribe.svelte";
+  import Spinner from "../ui/Spinner.svelte";
 
   interface Props {
     result: InterrogationResult | null;
@@ -664,16 +665,13 @@
           <div class="h-2 bg-neutral-700 rounded-full overflow-hidden">
             <div class="h-full bg-indigo-600 rounded-full transition-all" style="width: {downloadPercent}%"></div>
           </div>
-          <p class="text-xs text-neutral-500">{downloadProgress.filename} — {downloadPercent}%</p>
+          <p class="text-xs tabular-nums text-neutral-500">{downloadProgress.filename} — {downloadPercent}%</p>
         </div>
       {:else if loading}
         <!-- Loading spinner with stage info -->
         <div class="flex flex-col items-center justify-center py-12 gap-3">
           <div class="flex items-center gap-3">
-            <svg class="animate-spin h-5 w-5 text-indigo-400" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24">
-              <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
-              <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.37 0 0 5.37 0 12h4z"></path>
-            </svg>
+            <Spinner size="h-5 w-5" class="text-indigo-400" />
             <span class="text-neutral-300 text-sm">
               {#if stage === "loading_model"}
                 {locale.t('generation.interrogate.loading_model')}
@@ -728,10 +726,7 @@
               </p>
             {:else if detecting}
               <div class="flex items-center gap-2 text-xs text-neutral-400">
-                <svg class="animate-spin h-3.5 w-3.5 text-teal-400" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24">
-                  <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
-                  <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.37 0 0 5.37 0 12h4z"></path>
-                </svg>
+                <Spinner size="h-3.5 w-3.5" class="text-teal-400" />
                 {promptAssistant.stage === "loading_model"
                   ? locale.t('generation.interrogate.loading_assistant')
                   : locale.t('generation.interrogate.matching_characters')}

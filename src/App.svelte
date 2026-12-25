@@ -1,5 +1,6 @@
 <script lang="ts">
   import { portal } from "./lib/utils/portal.js";
+  import Spinner from "./lib/components/ui/Spinner.svelte";
   import { onMount, onDestroy, untrack } from "svelte";
   import { SvelteSet } from "svelte/reactivity";
   import {
@@ -4465,22 +4466,21 @@
     </defs>
   </svg>
 
-  <!-- Sidebar column: logo panel + nav -->
-  <div class="flex w-14 shrink-0 flex-col gap-1.5 self-stretch md:gap-3">
-    <div
-      class="theme-logo-panel flex shrink-0 items-center justify-center border-r border-neutral-800 bg-neutral-900 px-1.5 py-2 md:rounded-2xl md:border md:shadow-2xl md:shadow-black/30"
+  <!-- Sidebar column: unified nav rail -->
+  <div class="flex w-14 shrink-0 flex-col self-stretch">
+    <nav
+      class="flex min-h-0 flex-1 flex-col items-stretch gap-1.5 border-r border-neutral-800 bg-neutral-900 px-1.5 py-2.5 md:rounded-2xl md:border"
     >
       <div
-        class="flex size-8 items-center justify-center rounded-lg bg-neutral-800/60 text-neutral-400"
-        title={locale.t("app.theme_logo")}
+        class="theme-logo-panel mx-auto mb-0.5 flex shrink-0 items-center justify-center border-b border-neutral-800 pb-2 w-full"
       >
-        <img src={themeLogoUrl} alt={locale.t("app.theme_logo")} class="size-7 rounded-md object-contain" />
+        <div
+          class="flex size-8 items-center justify-center rounded-lg bg-neutral-800/60 text-neutral-400"
+          title={locale.t("app.theme_logo")}
+        >
+          <img src={themeLogoUrl} alt={locale.t("app.theme_logo")} class="size-7 rounded-md object-contain" />
+        </div>
       </div>
-    </div>
-
-    <nav
-      class="flex min-h-0 flex-1 flex-col items-stretch gap-1.5 border-r border-neutral-800 bg-neutral-900 px-1.5 py-3 md:rounded-2xl md:border md:shadow-2xl md:shadow-black/30"
-    >
     <div class="relative mx-auto">
       <button
         class="w-8 h-8 rounded-lg flex items-center justify-center transition-colors {currentPage ===
@@ -4883,11 +4883,11 @@
   <!-- The Generate page draws its own cards (side panels, preview, drawer), so it skips the frame. -->
   <main class="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden {currentPage === 'generate'
     ? ''
-    : 'md:rounded-2xl md:border md:border-neutral-800 md:bg-neutral-900 md:p-1 md:shadow-2xl md:shadow-black/30'}">
+    : 'md:rounded-2xl md:border md:border-neutral-800 md:bg-neutral-950'}">
     <UpdateNotification {userRole} />
     <DownloadBanner />
     {@render startupBanner(false)}
-    <div class="relative flex-1 overflow-hidden md:min-h-0 {currentPage === 'generate' ? '' : 'md:rounded-xl md:bg-neutral-950'}" inert={startup.locked}>
+    <div class="relative flex-1 overflow-hidden md:min-h-0" inert={startup.locked}>
     {#if currentPage === "generate"}
       <GenerationPage />
     {:else if currentPage === "music"}
@@ -5755,7 +5755,7 @@
         />
       {:else if gallery.lightboxLoading}
         <div class="flex items-center justify-center">
-          <div class="w-8 h-8 border-2 border-neutral-500 border-t-indigo-400 rounded-full animate-spin"></div>
+          <Spinner size="w-8 h-8" class="text-indigo-400" />
         </div>
       {/if}
 

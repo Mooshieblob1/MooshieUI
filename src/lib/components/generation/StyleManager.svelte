@@ -11,6 +11,7 @@
   import { gallery } from "../../stores/gallery.svelte.js";
   import { connection } from "../../stores/connection.svelte.js";
   import { singleArtistSlug } from "../../utils/artistTag.js";
+  import Spinner from "../ui/Spinner.svelte";
 
   interface Props {
     onclose?: () => void;
@@ -279,7 +280,14 @@
         <ul class="space-y-2">
           {#each styles.styles as style (style.id)}
             {@const active = styles.isActive(style.id)}
-            <li class="flex items-center gap-3 rounded-lg border {active ? 'border-indigo-500/60 bg-indigo-500/5' : 'border-neutral-800 bg-neutral-950/60'} p-2">
+            <li>
+              <div
+                role="button"
+                tabindex="0"
+                class="flex cursor-pointer items-center gap-3 rounded-lg border {active ? 'border-indigo-500/60 bg-indigo-500/5' : 'border-neutral-800 bg-neutral-950/60 hover:border-neutral-700'} p-2 transition-colors"
+                onclick={() => styles.toggleActive(style.id)}
+                onkeydown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); styles.toggleActive(style.id); } }}
+              >
               <div class="h-14 w-14 shrink-0 overflow-hidden rounded border border-neutral-800 bg-neutral-900">
                 {#if style.thumbnail}
                   <!-- The full-size view is a lightbox mounted at the app root,
@@ -289,7 +297,7 @@
                     class="h-full w-full cursor-zoom-in"
                     title={locale.t("styles.manager.view_thumb")}
                     aria-label={locale.t("styles.manager.view_thumb")}
-                    onclick={() => styleEditors.openThumbnail(style.id)}
+                    onclick={(e) => { e.stopPropagation(); styleEditors.openThumbnail(style.id); }}
                   >
                     <img src={style.thumbnail} alt="" class="h-full w-full object-cover" />
                   </button>
@@ -302,10 +310,10 @@
                     title={locale.t("styles.manager.gen_thumb")}
                     aria-label={locale.t("styles.manager.gen_thumb")}
                     disabled={style.artists.length === 0 || progress.isGenerating}
-                    onclick={() => void generateStyleThumbnail(style.id)}
+                    onclick={(e) => { e.stopPropagation(); void generateStyleThumbnail(style.id); }}
                   >
                     {#if styles.pendingThumbnail?.styleId === style.id}
-                      <span class="h-4 w-4 animate-spin rounded-full border-2 border-indigo-500 border-t-transparent"></span>
+                      <Spinner class="text-indigo-500" />
                     {:else}
                       {locale.t("styles.manager.no_thumb")}
                     {/if}
@@ -333,11 +341,11 @@
                     class="touch-target mt-1 rounded border border-neutral-700 bg-neutral-800 px-2 py-1 text-[11px] text-neutral-300 hover:text-indigo-200 disabled:opacity-50"
                     disabled={!slug || favourited}
                     title={locale.t(!slug ? "styles.manager.artist_unresolved" : "styles.manager.favourite_artist_hint")}
-                    onclick={() => favouriteArtist(style)}
+                    onclick={(e) => { e.stopPropagation(); favouriteArtist(style); }}
                   >{locale.t(favourited ? "styles.manager.artist_favourited" : "styles.manager.favourite_artist")}</button>
                 {/if}
               </div>
-              <div class="flex shrink-0 items-center gap-1">
+              <div class="flex shrink-0 items-center gap-1" onclick={(e) => e.stopPropagation()} role="presentation">
                 <button
                   type="button"
                   class="rounded border border-neutral-700 bg-neutral-800 px-2 py-1 text-[11px] {active ? 'text-indigo-300 hover:text-neutral-200' : 'text-neutral-300 hover:text-indigo-200'}"
@@ -369,6 +377,7 @@
                   title={locale.t("common.delete")}
                   aria-label={locale.t("styles.manager.delete_aria", { name: style.name })}
                 >✕</button>
+              </div>
               </div>
             </li>
           {/each}
@@ -408,7 +417,14 @@
             {@const active = promptPresets.isActive(preset.id)}
             {@const mode = promptPresets.activeMode(preset.id)}
             {@const choiceCount = promptPresets.countChoices(preset.id)}
-            <li class="rounded-lg border {active ? 'border-indigo-500/60 bg-indigo-500/5' : 'border-neutral-800 bg-neutral-950/60'} p-2">
+            <li>
+              <div
+                role="button"
+                tabindex="0"
+                class="cursor-pointer rounded-lg border {active ? 'border-indigo-500/60 bg-indigo-500/5' : 'border-neutral-800 bg-neutral-950/60 hover:border-neutral-700'} p-2 transition-colors"
+                onclick={() => onPresetActivateClick(preset)}
+                onkeydown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); onPresetActivateClick(preset); } }}
+              >
               <div class="flex items-center gap-3">
                 <div class="flex-1 min-w-0">
                   <div class="flex items-center gap-2">
@@ -436,11 +452,11 @@
                       type="button"
                       class="rounded border border-neutral-800 bg-neutral-900 px-1.5 py-0.5 font-mono text-[10px] text-neutral-400 hover:border-indigo-500/40 hover:text-indigo-200"
                       title={locale.t("styles.manager.inline_token_title")}
-                      onclick={() => navigator.clipboard?.writeText(inlineChunkToken(preset.name))}
+                      onclick={(e) => { e.stopPropagation(); void navigator.clipboard?.writeText(inlineChunkToken(preset.name)); }}
                     >{inlineChunkToken(preset.name)}</button>
                   </p>
                 </div>
-                <div class="flex shrink-0 items-center gap-1">
+                <div class="flex shrink-0 items-center gap-1" onclick={(e) => e.stopPropagation()} role="presentation">
                   <button
                     type="button"
                     class="rounded border border-neutral-700 bg-neutral-800 px-2 py-1 text-[11px] {active ? 'text-indigo-300 hover:text-neutral-200' : 'text-neutral-300 hover:text-indigo-200'}"
@@ -481,6 +497,7 @@
                     aria-label={locale.t("styles.manager.delete_aria", { name: preset.name })}
                   >✕</button>
                 </div>
+              </div>
               </div>
             </li>
           {/each}

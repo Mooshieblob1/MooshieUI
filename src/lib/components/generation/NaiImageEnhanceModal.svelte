@@ -26,6 +26,7 @@
    */
   import { portal } from "../../utils/portal.js";
   import InfoTip from "../ui/InfoTip.svelte";
+  import Spinner from "../ui/Spinner.svelte";
   import { gallery } from "../../stores/gallery.svelte.js";
   import { generation } from "../../stores/generation.svelte.js";
   import { locale } from "../../stores/locale.svelte.js";
@@ -1048,12 +1049,12 @@
             {locale.t("common.cancel")}
           </button>
           <button
-            class="rounded-lg bg-indigo-600 px-4 py-2 text-sm text-white hover:bg-indigo-500 disabled:opacity-40"
+            class="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-4 py-2 text-sm text-white hover:bg-indigo-500 disabled:opacity-40"
             disabled={!naiImageEnhance.canRun}
             onclick={run}
           >
             {#if naiImageEnhance.busy}
-              <span class="inline-block animate-spin">⟳</span>
+              <Spinner size="w-3.5 h-3.5" />
               {locale.t("novelai.enhance.running")}
             {:else}
               {locale.t(runKey, { factor: UPSCALE_FACTOR })}

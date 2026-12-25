@@ -87,7 +87,7 @@
 <div class="h-full min-h-0 overflow-y-auto overscroll-contain px-4 py-5 pb-[max(env(safe-area-inset-bottom),1rem)] md:px-6">
   <div class="mx-auto max-w-6xl">
     <header class="mb-6 flex items-center justify-between gap-4">
-      <div class="flex items-baseline gap-3 border-l-[3px] border-indigo-400 pl-3">
+      <div class="flex items-baseline gap-3">
         <h1 class="text-xl font-semibold tracking-tight text-neutral-100 sm:text-2xl">{locale.t("model3d.title")}</h1>
         <span class="rounded-sm border border-amber-500/40 bg-amber-500/10 px-1.5 py-0.5 text-[10px] font-medium uppercase tracking-wide text-amber-300">{locale.t("model3d.experimental")}</span>
         <span class="text-xs text-neutral-500">{pixal ? "Pixal3D · TRELLIS.2" : "Idol · TripoSplat"}</span>
@@ -103,9 +103,9 @@
     {#if !connection.connected}
       <p class="mb-5 text-sm text-neutral-400">{locale.t("model3d.connect")}</p>
     {:else if model3d.engineCapabilities && !model3d.nodesReady}
-      <p class="mb-5 border-l-2 border-amber-500 pl-3 text-sm text-amber-200">{locale.t("model3d.needs_comfyui", { nodes: model3d.engineCapabilities.missing_nodes.join(", ") })}</p>
+      <p class="mb-5 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-sm text-amber-200">{locale.t("model3d.needs_comfyui", { nodes: model3d.engineCapabilities.missing_nodes.join(", ") })}</p>
     {:else if model3d.engineCapabilities && missing.length > 0}
-      <div class="mb-5 space-y-2 border-l-2 border-indigo-400 pl-3 text-sm text-neutral-300">
+      <div class="mb-5 space-y-2 rounded-lg border border-neutral-700 bg-neutral-900 px-3 py-2.5 text-sm text-neutral-300">
         <p>{locale.t(pixal ? "model3d.needs_models_pixal3d" : "model3d.needs_models", { size: size(missingBytes) })}</p>
         <ul class="list-inside list-disc text-xs text-neutral-500">
           {#each missing as file (file.filename)}<li>{file.category}/{file.filename}</li>{/each}
@@ -170,9 +170,9 @@
             </label>
           {/if}
 
-          <label class="flex items-start gap-3 text-sm text-neutral-200">
-            <input type="checkbox" class="mt-1 accent-indigo-500" bind:checked={model3d.meshParams.remove_background} disabled={model3d.busy} />
-            <span>{locale.t("model3d.remove_background")}<span class="block text-xs text-neutral-500">{locale.t("model3d.remove_background_help")}</span></span>
+          <label class="flex items-center gap-3 text-sm text-neutral-200">
+            <input type="checkbox" class="accent-indigo-500" bind:checked={model3d.meshParams.remove_background} disabled={model3d.busy} />
+            <span class="inline-flex items-center">{locale.t("model3d.remove_background")}<InfoTip text={locale.t("model3d.remove_background_help")} /></span>
           </label>
 
           <label class="block space-y-1.5 text-sm text-neutral-200"><span>{locale.t("model3d.detail")}</span>
@@ -195,7 +195,7 @@
             </select>
           </label>
           {#if model3d.meshParams.direct3d_refine !== "off" && model3d.meshCapabilities && !model3d.direct3dNodesReady}
-            <p class="border-l-2 border-amber-500 pl-2.5 text-xs text-amber-200">{locale.t("model3d.direct3d_needs_comfyui")}</p>
+            <p class="rounded-lg border border-amber-500/30 bg-amber-500/10 px-2.5 py-2 text-xs text-amber-200">{locale.t("model3d.direct3d_needs_comfyui")}</p>
           {/if}
 
           <details class="text-sm text-neutral-300">
@@ -212,9 +212,9 @@
           </label>
         {/if}
 
-        <label class="flex items-start gap-3 text-sm text-neutral-200">
-          <input type="checkbox" class="mt-1 accent-indigo-500" bind:checked={model3d.params.remove_background} disabled={model3d.busy} />
-          <span>{locale.t("model3d.remove_background")}<span class="block text-xs text-neutral-500">{locale.t("model3d.remove_background_help")}</span></span>
+        <label class="flex items-center gap-3 text-sm text-neutral-200">
+          <input type="checkbox" class="accent-indigo-500" bind:checked={model3d.params.remove_background} disabled={model3d.busy} />
+          <span class="inline-flex items-center">{locale.t("model3d.remove_background")}<InfoTip text={locale.t("model3d.remove_background_help")} /></span>
         </label>
 
         <label class="block space-y-1.5 text-sm text-neutral-200"><span>{locale.t("model3d.detail")}</span>
@@ -241,11 +241,11 @@
             <svg class={`h-4 w-4 ${model3d.busy ? 'motion-safe:animate-pulse' : ''}`} viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2 3 7v10l9 5 9-5V7z"/><path d="M3 7l9 5 9-5M12 12v10"/></svg>
             {model3d.busy ? locale.t("model3d.generating") : locale.t("model3d.generate")}
           </button>
-          {#if model3d.busy}<button type="button" class="touch-target rounded-sm px-3 text-sm text-neutral-400 hover:bg-neutral-900 disabled:opacity-40" disabled={model3d.cancelling} onclick={() => model3d.cancel()}>{locale.t("common.cancel")}</button>{/if}
+          <button type="button" class="touch-target min-h-12 rounded-md border border-neutral-800 px-3 text-sm text-neutral-400 hover:bg-neutral-900 disabled:opacity-40" disabled={!model3d.busy || model3d.cancelling} onclick={() => model3d.cancel()}>{locale.t("common.cancel")}</button>
         </div>
         {#if model3d.busy}
           <div class="space-y-1.5" role="status">
-            <div class="flex justify-between text-xs text-neutral-400"><span>{stageLabel()}</span><span>{elapsed} s</span></div>
+            <div class="flex justify-between text-xs text-neutral-400"><span>{stageLabel()}</span><span class="tabular-nums">{elapsed} s</span></div>
             <div class="h-1 overflow-hidden rounded-full bg-neutral-800">
               <div class="h-full bg-indigo-400 transition-[width]" style="width: {model3d.progressPercent}%"></div>
             </div>

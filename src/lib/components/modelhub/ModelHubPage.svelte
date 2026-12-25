@@ -30,6 +30,7 @@
   import { KREA2_EDIT_LORAS } from "../../utils/krea2Edit.js";
   import { civitaiModelPageUrl, isCivitaiPageHost, isMatureCivitaiModel } from "../../utils/civitaiUrl.js";
   import HfBrowserTab from "./HfBrowserTab.svelte";
+  import Skeleton from "../ui/Skeleton.svelte";
 
   const CIVITAI_API_KEY_KEY = "mooshieui.civitai.apiKey.v1";
   const CIVITAI_COLUMNS_KEY = "mooshieui.civitai.columns.v1";
@@ -1649,8 +1650,15 @@
       </div>
 
       {#if loading}
-        <div class="rounded-xl border border-neutral-800 bg-neutral-900/50 p-8 text-sm text-neutral-400 text-center">
-          {locale.t("modelhub.civitai.loading")}
+        <div
+          class="grid gap-3"
+          style="grid-template-columns: repeat({civitaiColumns}, minmax(0, 1fr));"
+        >
+          {#each Array.from({ length: Math.max(4, civitaiColumns * 2) }) as _, idx (idx)}
+            <div class="rounded-lg border border-neutral-800 bg-neutral-900/50 overflow-hidden">
+              <Skeleton class="aspect-3/4 w-full rounded-none" />
+            </div>
+          {/each}
         </div>
       {:else if items.length === 0}
         <div class="rounded-xl border border-neutral-800 bg-neutral-900/50 p-8 text-sm text-neutral-400 text-center">
@@ -1705,7 +1713,7 @@
         </div>
 
         <!-- Detail modal -->
-        {#if selectedModel}
+        {#if selectedModel && !dirPickerOpen}
           {@const model = selectedModel}
           {@const version = selectedVersion(model)}
           {@const imageUrl = previewImage(model)}
@@ -1964,7 +1972,7 @@
        opens this picker from its install button. -->
   <div
     use:portal
-    class="fixed inset-0 z-[60] flex items-center justify-center bg-black/60"
+    class="fixed inset-0 z-50 flex items-center justify-center bg-black/60"
     onkeydown={(e) => { if (e.key === "Escape") confirmDirPick(null); }}
   >
     <div class="bg-neutral-900 border border-neutral-700 rounded-xl p-5 w-105 max-w-[92vw] space-y-3">

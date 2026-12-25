@@ -23,6 +23,7 @@
     parseCategoryQuery,
   } from "../../utils/modelCategorySearch.js";
   import ContextMenu, { type ContextMenuItem } from "../ui/ContextMenu.svelte";
+  import Spinner from "../ui/Spinner.svelte";
   import CategoryAssignPopover, { type CategoryAssignItem } from "./CategoryAssignPopover.svelte";
   import ModelPreviewActions from "./ModelPreviewActions.svelte";
 
@@ -544,7 +545,7 @@
               <ModelPreviewActions imageUrl={imgUrl} modelLabel={displayName(name)} />
             {:else if isLoading}
               <div class="absolute inset-0 flex items-center justify-center">
-                <div class="w-4 h-4 border-2 border-neutral-600 border-t-indigo-500 rounded-full animate-spin"></div>
+                <Spinner class="text-indigo-500" />
               </div>
             {:else}
               <div class="absolute inset-0 flex flex-col items-center justify-center gap-1.5 px-2">

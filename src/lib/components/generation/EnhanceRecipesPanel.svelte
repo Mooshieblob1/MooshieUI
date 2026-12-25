@@ -14,6 +14,7 @@
   } from "../../utils/enhanceRecipes.js";
   import { isLlmCancelled, saveTextFile } from "../../utils/api.js";
   import { mapLlmError } from "../../utils/llmError.js";
+  import Spinner from "../ui/Spinner.svelte";
 
   let mode = $state<"list" | "edit">("list");
   let editingId = $state<string | null>(null);
@@ -381,9 +382,13 @@
         {#each filteredRecipes as recipe (recipe.id)}
           {@const active = enhanceRecipes.isActive(recipe.id)}
           <div
-            class="flex items-start gap-2.5 rounded-xl border p-2.5 {active
+            role="button"
+            tabindex="0"
+            class="flex cursor-pointer items-start gap-2.5 rounded-xl border p-2.5 transition-colors {active
               ? 'border-indigo-500/60 bg-indigo-500/10'
-              : 'border-neutral-800 bg-neutral-950/70'}"
+              : 'border-neutral-800 bg-neutral-950/70 hover:border-neutral-700'}"
+            onclick={() => enhanceRecipes.toggleActive(recipe.id)}
+            onkeydown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); enhanceRecipes.toggleActive(recipe.id); } }}
           >
             <input
               type="checkbox"
@@ -391,24 +396,22 @@
               checked={active}
               title={locale.t("prompt_assistant.recipe_active_tip")}
               aria-label={recipe.name}
+              onclick={(e) => e.stopPropagation()}
               onchange={() => enhanceRecipes.toggleActive(recipe.id)}
             />
             <div class="min-w-0 flex-1">
               <div class="flex flex-wrap items-center gap-1.5">
                 <span class="text-xs font-medium text-neutral-100">{recipe.name}</span>
-                <span class="rounded bg-neutral-800 px-1.5 py-px font-mono text-[10px] text-neutral-400">#{recipe.slug}</span>
-                <span class="rounded bg-neutral-800/80 px-1.5 py-px text-[10px] text-neutral-400">
-                  {locale.t(`prompt_assistant.recipe_scope_${recipe.scope}`)}
-                </span>
-                <span class="rounded bg-neutral-800/80 px-1.5 py-px text-[10px] text-neutral-400">
-                  {locale.t(recipe.applyMode === "tags" ? "prompt_assistant.recipe_mode_tags" : "prompt_assistant.recipe_mode_ai")}
+                <span class="font-mono text-[10px] text-neutral-500">#{recipe.slug}</span>
+                <span class="text-[11px] text-neutral-400">
+                  · {locale.t(`prompt_assistant.recipe_scope_${recipe.scope}`)} · {locale.t(recipe.applyMode === "tags" ? "prompt_assistant.recipe_mode_tags" : "prompt_assistant.recipe_mode_ai")}
                 </span>
               </div>
               {#if recipe.intent}
                 <div class="mt-1 line-clamp-2 text-[11px] text-neutral-400">{recipe.intent}</div>
               {/if}
             </div>
-            <div class="flex shrink-0 items-center gap-1">
+            <div class="flex shrink-0 items-center gap-1" onclick={(e) => e.stopPropagation()} role="presentation">
               <button class={btn} onclick={() => startEdit(recipe)}>
                 {locale.t("common.edit")}
               </button>
@@ -433,7 +436,7 @@
     <div class="min-h-0 flex-1 space-y-2.5 overflow-y-auto pr-0.5">
       {#if distilling}
         <div class="flex items-center gap-2 rounded-lg border border-indigo-500/30 bg-indigo-500/10 px-2.5 py-2 text-xs text-indigo-200">
-          <span class="inline-block animate-spin">⟳</span>
+          <Spinner size="w-3.5 h-3.5" />
           {locale.t("prompt_assistant.recipe_distilling")}
         </div>
       {/if}
