@@ -20,6 +20,7 @@
   import { cdnVariantCountOf, imageExtOf, imageIdForVariant } from "../variants.js";
   import { ARTIST_PREVIEW_RECIPE } from "../previewRecipe.js";
   import type { ArtistPreviewStatus, ArtistPreviewVariant } from "../previewRecipe.js";
+  import Skeleton from "../../components/ui/Skeleton.svelte";
 
   type ExplorerTab = "artists" | "characters";
 
@@ -836,7 +837,16 @@
         {locale.t('artist_gallery.load_error', { error: allError ?? '' })}
       </div>
     {:else if allLoading}
-      <div class="p-8 text-center text-sm text-neutral-500">{locale.t('artist_gallery.loading_artists')}</div>
+      <div
+        class="grid gap-3 p-4"
+        style="grid-template-columns: repeat(auto-fill, minmax({cardMinWidth}px, 1fr))"
+        role="status"
+        aria-label={locale.t('artist_gallery.loading_artists')}
+      >
+        {#each Array(12) as _}
+          <Skeleton class="aspect-3/4 w-full rounded-lg" />
+        {/each}
+      </div>
     {:else}
       <p class="px-4 pt-2 text-xs text-neutral-500">
         {#if isSearching}

@@ -2052,7 +2052,7 @@
   {/snippet}
 
   {#snippet dimensionsSection()}
-    <div bind:this={sectionRefs['dimensions']} data-drop-section="dimensions" class="relative rounded-xl bg-[color-mix(in_srgb,var(--color-neutral-900)_60%,var(--color-neutral-950))] transition-[height,opacity] duration-150 {draggingSection === 'dimensions' ? 'h-0 overflow-hidden opacity-0 m-0! p-0! border-0!' : 'opacity-100'} border {metadataDropTarget === 'dimensions' ? 'border-indigo-500/70 ring-2 ring-indigo-500/40' : 'border-neutral-800'} transition-colors"
+    <div bind:this={sectionRefs['dimensions']} data-drop-section="dimensions" class="relative transition-[height,opacity] duration-150 {draggingSection === 'dimensions' ? 'h-0 overflow-hidden opacity-0 m-0! p-0! border-0!' : 'opacity-100'} {metadataDropTarget === 'dimensions' ? 'rounded-xl border border-indigo-500/70 ring-2 ring-indigo-500/40' : 'border-b border-neutral-800/80'} transition-colors"
       ondragenter={(e) => onMetadataDragEnter(e, "dimensions")}
       ondragover={(e) => onMetadataDragOver(e, "dimensions")}
       ondragleave={(e) => onMetadataDragLeave(e, "dimensions")}
@@ -2075,7 +2075,7 @@
   {/snippet}
 
   {#snippet promptsSection()}
-    <div bind:this={sectionRefs['prompts']} data-drop-section="prompts" class="relative rounded-xl bg-[color-mix(in_srgb,var(--color-neutral-900)_60%,var(--color-neutral-950))] transition-[height,opacity] duration-150 {draggingSection === 'prompts' ? 'h-0 overflow-hidden opacity-0 m-0! p-0! border-0!' : 'opacity-100'} border {metadataDropTarget === 'prompts' ? 'border-indigo-500/70 ring-2 ring-indigo-500/40' : 'border-neutral-800'} transition-colors"
+    <div bind:this={sectionRefs['prompts']} data-drop-section="prompts" class="relative transition-[height,opacity] duration-150 {draggingSection === 'prompts' ? 'h-0 overflow-hidden opacity-0 m-0! p-0! border-0!' : 'opacity-100'} {metadataDropTarget === 'prompts' ? 'rounded-xl border border-indigo-500/70 ring-2 ring-indigo-500/40' : 'border-b border-neutral-800/80'} transition-colors"
       ondragenter={(e) => onMetadataDragEnter(e, "prompts")}
       ondragover={(e) => onMetadataDragOver(e, "prompts")}
       ondragleave={(e) => onMetadataDragLeave(e, "prompts")}
@@ -2101,7 +2101,7 @@
   {/snippet}
 
   {#snippet imageInputsSection()}
-    <div bind:this={sectionRefs['imageInputs']} class="rounded-xl border border-neutral-800 bg-[color-mix(in_srgb,var(--color-neutral-900)_60%,var(--color-neutral-950))] transition-[height,opacity] duration-150 {draggingSection === 'imageInputs' ? 'h-0 overflow-hidden opacity-0 m-0! p-0! border-0!' : 'opacity-100'}">
+    <div bind:this={sectionRefs['imageInputs']} class="border-b border-neutral-800/80 transition-[height,opacity] duration-150 {draggingSection === 'imageInputs' ? 'h-0 overflow-hidden opacity-0 m-0! p-0! border-0!' : 'opacity-100'}">
       {@render sectionHeader("imageInputs", imageSectionOpen, () => (imageSectionOpen = !imageSectionOpen))}
       {#if imageSectionOpen}
         <div class="px-3 pb-3 pt-0.5 space-y-2">
@@ -2123,7 +2123,7 @@
             {#if resolvedImagePreviewUrl}
               <!-- svelte-ignore a11y_no_static_element_interactions -->
               <div
-                class="relative group"
+                class="relative group h-36 w-full rounded-lg border border-neutral-700 bg-neutral-900/60 flex items-center justify-center overflow-hidden"
                 data-drop-zone="img-input"
                 ondragenter={(e) => { e.preventDefault(); }}
                 ondragover={(e) => { e.preventDefault(); }}
@@ -2132,7 +2132,7 @@
                 <img
                   src={resolvedImagePreviewUrl}
                   alt={locale.t('generation.image.input')}
-                  class="w-full rounded-lg border border-neutral-700 object-contain max-h-40"
+                  class="max-h-full max-w-full object-contain"
                 />
                 <button
                   class="absolute top-1 right-1 w-6 h-6 flex items-center justify-center rounded bg-neutral-900/80 hover:bg-red-800 text-neutral-300 text-xs opacity-0 group-hover:opacity-100 transition-opacity"
@@ -2236,7 +2236,7 @@
               {#if maskPreviewUrl}
                 <!-- svelte-ignore a11y_no_static_element_interactions -->
                 <div
-                  class="relative group"
+                  class="relative group h-36 w-full rounded-lg border border-neutral-700 bg-neutral-900/60 flex items-center justify-center overflow-hidden"
                   data-drop-zone="mask-input"
                   ondragenter={(e) => { e.preventDefault(); }}
                   ondragover={(e) => { e.preventDefault(); }}
@@ -2245,7 +2245,7 @@
                   <img
                     src={maskPreviewUrl}
                     alt={locale.t('generation.inpaint.mask')}
-                    class="w-full rounded-lg border border-neutral-700 object-contain max-h-40"
+                    class="max-h-full max-w-full object-contain"
                   />
                   <button
                     class="absolute top-1 right-1 w-6 h-6 flex items-center justify-center rounded bg-neutral-900/80 hover:bg-red-800 text-neutral-300 text-xs opacity-0 group-hover:opacity-100 transition-opacity"
@@ -2320,7 +2320,7 @@
   {/snippet}
 
   {#snippet inpaintLayersSection()}
-    <div bind:this={sectionRefs['inpaintLayers']} class="rounded-xl border border-neutral-800 bg-[color-mix(in_srgb,var(--color-neutral-900)_60%,var(--color-neutral-950))] transition-[height,opacity] duration-150 {draggingSection === 'inpaintLayers' ? 'h-0 overflow-hidden opacity-0 m-0! p-0! border-0!' : 'opacity-100'}">
+    <div bind:this={sectionRefs['inpaintLayers']} class="border-b border-neutral-800/80 transition-[height,opacity] duration-150 {draggingSection === 'inpaintLayers' ? 'h-0 overflow-hidden opacity-0 m-0! p-0! border-0!' : 'opacity-100'}">
       {@render sectionHeader("inpaintLayers", layersSectionOpen, () => (layersSectionOpen = !layersSectionOpen))}
       {#if layersSectionOpen}
         <div class="px-3 pb-3 pt-0.5 space-y-2">
@@ -2370,7 +2370,7 @@
   {/snippet}
 
   {#snippet generationSettingsSection()}
-    <div bind:this={sectionRefs['generationSettings']} class="rounded-xl border border-neutral-800 bg-[color-mix(in_srgb,var(--color-neutral-900)_60%,var(--color-neutral-950))] transition-[height,opacity] duration-150 {draggingSection === 'generationSettings' ? 'h-0 overflow-hidden opacity-0 m-0! p-0! border-0!' : 'opacity-100'}">
+    <div bind:this={sectionRefs['generationSettings']} class="border-b border-neutral-800/80 transition-[height,opacity] duration-150 {draggingSection === 'generationSettings' ? 'h-0 overflow-hidden opacity-0 m-0! p-0! border-0!' : 'opacity-100'}">
       {@render sectionHeader("generationSettings", controlsSectionOpen, () => (controlsSectionOpen = !controlsSectionOpen))}
       {#if controlsSectionOpen}
         <div class="px-3 pb-3 pt-0.5 space-y-3">
@@ -2395,7 +2395,7 @@
   {/snippet}
 
   {#snippet modelSection()}
-    <div bind:this={sectionRefs['model']} data-drop-section="model" class="relative rounded-xl bg-[color-mix(in_srgb,var(--color-neutral-900)_60%,var(--color-neutral-950))] transition-[height,opacity] duration-150 {draggingSection === 'model' ? 'h-0 overflow-hidden opacity-0 m-0! p-0! border-0!' : 'opacity-100'} border {metadataDropTarget === 'model' ? 'border-indigo-500/70 ring-2 ring-indigo-500/40' : 'border-neutral-800'} transition-colors"
+    <div bind:this={sectionRefs['model']} data-drop-section="model" class="relative transition-[height,opacity] duration-150 {draggingSection === 'model' ? 'h-0 overflow-hidden opacity-0 m-0! p-0! border-0!' : 'opacity-100'} {metadataDropTarget === 'model' ? 'rounded-xl border border-indigo-500/70 ring-2 ring-indigo-500/40' : 'border-b border-neutral-800/80'} transition-colors"
       ondragenter={(e) => onMetadataDragEnter(e, "model")}
       ondragover={(e) => onMetadataDragOver(e, "model")}
       ondragleave={(e) => onMetadataDragLeave(e, "model")}
@@ -2421,7 +2421,7 @@
   {/snippet}
 
   {#snippet samplerSection()}
-    <div bind:this={sectionRefs['sampler']} data-drop-section="sampler" class="relative rounded-xl bg-[color-mix(in_srgb,var(--color-neutral-900)_60%,var(--color-neutral-950))] transition-[height,opacity] duration-150 {draggingSection === 'sampler' ? 'h-0 overflow-hidden opacity-0 m-0! p-0! border-0!' : 'opacity-100'} border {metadataDropTarget === 'sampler' ? 'border-indigo-500/70 ring-2 ring-indigo-500/40' : 'border-neutral-800'} transition-colors"
+    <div bind:this={sectionRefs['sampler']} data-drop-section="sampler" class="relative transition-[height,opacity] duration-150 {draggingSection === 'sampler' ? 'h-0 overflow-hidden opacity-0 m-0! p-0! border-0!' : 'opacity-100'} {metadataDropTarget === 'sampler' ? 'rounded-xl border border-indigo-500/70 ring-2 ring-indigo-500/40' : 'border-b border-neutral-800/80'} transition-colors"
       ondragenter={(e) => onMetadataDragEnter(e, "sampler")}
       ondragover={(e) => onMetadataDragOver(e, "sampler")}
       ondragleave={(e) => onMetadataDragLeave(e, "sampler")}
@@ -2444,7 +2444,7 @@
   {/snippet}
 
   {#snippet novelaiSection()}
-    <div bind:this={sectionRefs['novelai']} class="rounded-xl border border-neutral-800 bg-[color-mix(in_srgb,var(--color-neutral-900)_60%,var(--color-neutral-950))] transition-[height,opacity] duration-150 {draggingSection === 'novelai' ? 'h-0 overflow-hidden opacity-0 m-0! p-0! border-0!' : 'opacity-100'}">
+    <div bind:this={sectionRefs['novelai']} class="border-b border-neutral-800/80 transition-[height,opacity] duration-150 {draggingSection === 'novelai' ? 'h-0 overflow-hidden opacity-0 m-0! p-0! border-0!' : 'opacity-100'}">
       {@render sectionHeader("novelai", novelaiSectionOpen, () => (novelaiSectionOpen = !novelaiSectionOpen))}
       {#if novelaiSectionOpen}
         <div class="px-3 pb-3 pt-0.5 space-y-3">
@@ -2455,7 +2455,7 @@
   {/snippet}
 
   {#snippet naiFaceDetailSection()}
-    <div bind:this={sectionRefs['naiFaceDetail']} class="rounded-xl border border-neutral-800 bg-[color-mix(in_srgb,var(--color-neutral-900)_60%,var(--color-neutral-950))] transition-[height,opacity] duration-150 {draggingSection === 'naiFaceDetail' ? 'h-0 overflow-hidden opacity-0 m-0! p-0! border-0!' : 'opacity-100'}">
+    <div bind:this={sectionRefs['naiFaceDetail']} class="border-b border-neutral-800/80 transition-[height,opacity] duration-150 {draggingSection === 'naiFaceDetail' ? 'h-0 overflow-hidden opacity-0 m-0! p-0! border-0!' : 'opacity-100'}">
       {@render sectionHeader("naiFaceDetail", naiFaceDetailSectionOpen, () => (naiFaceDetailSectionOpen = !naiFaceDetailSectionOpen))}
       {#if naiFaceDetailSectionOpen}
         <div class="px-3 pb-3 pt-0.5 space-y-3">
@@ -2466,7 +2466,7 @@
   {/snippet}
 
   {#snippet controlnetSection()}
-    <div bind:this={sectionRefs['controlnet']} class="rounded-xl border border-neutral-800 bg-[color-mix(in_srgb,var(--color-neutral-900)_60%,var(--color-neutral-950))] transition-[height,opacity] duration-150 {draggingSection === 'controlnet' ? 'h-0 overflow-hidden opacity-0 m-0! p-0! border-0!' : 'opacity-100'}">
+    <div bind:this={sectionRefs['controlnet']} class="border-b border-neutral-800/80 transition-[height,opacity] duration-150 {draggingSection === 'controlnet' ? 'h-0 overflow-hidden opacity-0 m-0! p-0! border-0!' : 'opacity-100'}">
       {@render sectionHeader("controlnet", controlnetSectionOpen, () => (controlnetSectionOpen = !controlnetSectionOpen))}
       {#if controlnetSectionOpen}
         <div class="px-3 pb-3 pt-0.5 space-y-3">
@@ -2477,7 +2477,7 @@
   {/snippet}
 
   {#snippet styleTransferSection()}
-    <div bind:this={sectionRefs['styleTransfer']} class="rounded-xl border border-neutral-800 bg-[color-mix(in_srgb,var(--color-neutral-900)_60%,var(--color-neutral-950))] transition-[height,opacity] duration-150 {draggingSection === 'styleTransfer' ? 'h-0 overflow-hidden opacity-0 m-0! p-0! border-0!' : 'opacity-100'}">
+    <div bind:this={sectionRefs['styleTransfer']} class="border-b border-neutral-800/80 transition-[height,opacity] duration-150 {draggingSection === 'styleTransfer' ? 'h-0 overflow-hidden opacity-0 m-0! p-0! border-0!' : 'opacity-100'}">
       {@render sectionHeader("styleTransfer", styleTransferSectionOpen, () => (styleTransferSectionOpen = !styleTransferSectionOpen))}
       {#if styleTransferSectionOpen}
         <div class="px-3 pb-3 pt-0.5 space-y-3">
@@ -2488,7 +2488,7 @@
   {/snippet}
 
   {#snippet styleRefSection()}
-    <div bind:this={sectionRefs['styleRef']} class="rounded-xl border border-neutral-800 bg-[color-mix(in_srgb,var(--color-neutral-900)_60%,var(--color-neutral-950))] transition-[height,opacity] duration-150 {draggingSection === 'styleRef' ? 'h-0 overflow-hidden opacity-0 m-0! p-0! border-0!' : 'opacity-100'}">
+    <div bind:this={sectionRefs['styleRef']} class="border-b border-neutral-800/80 transition-[height,opacity] duration-150 {draggingSection === 'styleRef' ? 'h-0 overflow-hidden opacity-0 m-0! p-0! border-0!' : 'opacity-100'}">
       {@render sectionHeader("styleRef", styleRefSectionOpen, () => (styleRefSectionOpen = !styleRefSectionOpen))}
       {#if styleRefSectionOpen}
         <div class="px-3 pb-3 pt-0.5 space-y-3">
@@ -2504,7 +2504,7 @@
   {/snippet}
 
   {#snippet imageEditSection()}
-    <div bind:this={sectionRefs['imageEdit']} class="rounded-xl border border-neutral-800 bg-[color-mix(in_srgb,var(--color-neutral-900)_60%,var(--color-neutral-950))] transition-[height,opacity] duration-150 {draggingSection === 'imageEdit' ? 'h-0 overflow-hidden opacity-0 m-0! p-0! border-0!' : 'opacity-100'}">
+    <div bind:this={sectionRefs['imageEdit']} class="border-b border-neutral-800/80 transition-[height,opacity] duration-150 {draggingSection === 'imageEdit' ? 'h-0 overflow-hidden opacity-0 m-0! p-0! border-0!' : 'opacity-100'}">
       {@render sectionHeader("imageEdit", imageEditSectionOpen, () => (imageEditSectionOpen = !imageEditSectionOpen))}
       {#if imageEditSectionOpen}
         <div class="px-3 pb-3 pt-0.5 space-y-3">
@@ -2515,7 +2515,7 @@
   {/snippet}
 
   {#snippet videoSettingsSection()}
-    <div bind:this={sectionRefs['videoSettings']} class="rounded-xl border border-neutral-800 bg-[color-mix(in_srgb,var(--color-neutral-900)_60%,var(--color-neutral-950))] transition-[height,opacity] duration-150 {draggingSection === 'videoSettings' ? 'h-0 overflow-hidden opacity-0 m-0! p-0! border-0!' : 'opacity-100'}">
+    <div bind:this={sectionRefs['videoSettings']} class="border-b border-neutral-800/80 transition-[height,opacity] duration-150 {draggingSection === 'videoSettings' ? 'h-0 overflow-hidden opacity-0 m-0! p-0! border-0!' : 'opacity-100'}">
       {@render sectionHeader("videoSettings", videoSettingsSectionOpen, () => (videoSettingsSectionOpen = !videoSettingsSectionOpen))}
       <!-- Keep readiness probes and installation listeners alive while collapsed. -->
       <div hidden={!videoSettingsSectionOpen} class="px-3 pb-3 pt-0.5 space-y-3">
@@ -2525,7 +2525,7 @@
   {/snippet}
 
   {#snippet facefixSection()}
-    <div bind:this={sectionRefs['facefix']} data-drop-section="facefix" class="relative rounded-xl bg-[color-mix(in_srgb,var(--color-neutral-900)_60%,var(--color-neutral-950))] transition-[height,opacity] duration-150 {draggingSection === 'facefix' ? 'h-0 overflow-hidden opacity-0 m-0! p-0! border-0!' : 'opacity-100'} border {metadataDropTarget === 'facefix' ? 'border-indigo-500/70 ring-2 ring-indigo-500/40' : 'border-neutral-800'} transition-colors"
+    <div bind:this={sectionRefs['facefix']} data-drop-section="facefix" class="relative transition-[height,opacity] duration-150 {draggingSection === 'facefix' ? 'h-0 overflow-hidden opacity-0 m-0! p-0! border-0!' : 'opacity-100'} {metadataDropTarget === 'facefix' ? 'rounded-xl border border-indigo-500/70 ring-2 ring-indigo-500/40' : 'border-b border-neutral-800/80'} transition-colors"
       ondragenter={(e) => onMetadataDragEnter(e, "facefix")}
       ondragover={(e) => onMetadataDragOver(e, "facefix")}
       ondragleave={(e) => onMetadataDragLeave(e, "facefix")}
@@ -2548,7 +2548,7 @@
   {/snippet}
 
   {#snippet upscaleHistorySection()}
-    <div bind:this={sectionRefs['upscaleHistory']} data-drop-section="upscaleHistory" class="relative rounded-xl bg-[color-mix(in_srgb,var(--color-neutral-900)_60%,var(--color-neutral-950))] transition-[height,opacity] duration-150 {draggingSection === 'upscaleHistory' ? 'h-0 overflow-hidden opacity-0 m-0! p-0! border-0!' : 'opacity-100'} border {metadataDropTarget === 'upscaleHistory' ? 'border-indigo-500/70 ring-2 ring-indigo-500/40' : 'border-neutral-800'} transition-colors"
+    <div bind:this={sectionRefs['upscaleHistory']} data-drop-section="upscaleHistory" class="relative transition-[height,opacity] duration-150 {draggingSection === 'upscaleHistory' ? 'h-0 overflow-hidden opacity-0 m-0! p-0! border-0!' : 'opacity-100'} {metadataDropTarget === 'upscaleHistory' ? 'rounded-xl border border-indigo-500/70 ring-2 ring-indigo-500/40' : 'border-b border-neutral-800/80'} transition-colors"
       ondragenter={(e) => onMetadataDragEnter(e, "upscaleHistory")}
       ondragover={(e) => onMetadataDragOver(e, "upscaleHistory")}
       ondragleave={(e) => onMetadataDragLeave(e, "upscaleHistory")}
@@ -2701,7 +2701,7 @@
           use:wheelScrollLock
           class="{mobileFriendly
             ? 'fixed left-0 right-0 bg-neutral-950 flex flex-col overflow-hidden will-change-transform'
-            : 'overflow-y-auto overflow-x-hidden [scrollbar-gutter:stable] px-2.5 pt-2.5 flex flex-col gap-2 shrink-0 rounded-2xl border bg-[color-mix(in_srgb,var(--color-neutral-900)_60%,var(--color-neutral-950))]'} {draggingSection && pendingDrop?.side === 'left' ? 'border-indigo-500/50' : mobileFriendly ? 'border-transparent' : 'border-neutral-800'} {compare.active ? 'compare-cell-glow' : ''}"
+            : 'overflow-y-auto overflow-x-hidden [scrollbar-gutter:stable] px-2.5 pt-1.5 flex flex-col gap-0 shrink-0 rounded-2xl border bg-[color-mix(in_srgb,var(--color-neutral-900)_60%,var(--color-neutral-950))]'} {draggingSection && pendingDrop?.side === 'left' ? 'border-indigo-500/50' : mobileFriendly ? 'border-transparent' : 'border-neutral-800'} {compare.active ? 'compare-cell-glow' : ''}"
           style={mobileFriendly
             ? `top: ${mobileInsetTop}px; bottom: ${mobileInsetBottom}px; transform: ${mobilePanelTransform("left")}; transition: ${mobilePanelTransition("left")}; z-index: ${mobilePanelZIndex("left")};${compare.active ? ` --compare-color: ${compare.activeColor};` : ""}`
             : `width: ${leftWidth}px${compare.active ? `; --compare-color: ${compare.activeColor}` : ""}`}
@@ -2728,11 +2728,13 @@
           </div>
         {/if}
         <div class="{mobileFriendly ? 'flex-1 min-h-0 overflow-y-auto overflow-x-hidden overscroll-contain pl-3 pr-5 pt-1 pb-6 flex flex-col gap-2' : 'contents'}">
-        {@render sectionDropZone("left", 0)}
-        {#each leftRenderSections as section, i}
-          {@render renderSection(section)}
-          {@render sectionDropZone("left", i + 1)}
-        {/each}
+        <div class="flex flex-col [&>*:last-child]:border-b-0">
+          {@render sectionDropZone("left", 0)}
+          {#each leftRenderSections as section, i}
+            {@render renderSection(section)}
+            {@render sectionDropZone("left", i + 1)}
+          {/each}
+        </div>
 
         {#if controlsSide === "left" && !mobileFriendly}
           <div class="sticky bottom-0 z-20 mt-auto -mx-2.5 border-t border-neutral-800 bg-[color-mix(in_srgb,var(--color-neutral-900)_60%,var(--color-neutral-950))] px-3.5 pt-3 pb-3.5">
@@ -2783,7 +2785,9 @@
         <div
           class="relative flex-1 min-h-0 {mobileFriendly ? 'px-3 pt-1 pb-3 gap-3' : 'px-6 pt-4 pb-6 gap-4'} flex flex-col overflow-hidden"
         >
-          <ProgressBar />
+          <div class="pointer-events-none absolute inset-x-4 top-2 z-20 md:inset-x-6 md:top-3">
+            <ProgressBar />
+          </div>
           <!-- The preview takes the shape of its image and fits itself to this
                frame. `max-w`/`max-h` can't do that: clamping one axis of an
                aspect-ratio box doesn't feed back into the other. `container-type:
@@ -2836,7 +2840,7 @@
         use:wheelScrollLock
         class="{mobileFriendly
           ? 'fixed left-0 right-0 bg-neutral-950 flex flex-col overflow-hidden will-change-transform'
-          : 'overflow-y-auto overflow-x-hidden [scrollbar-gutter:stable] px-2.5 pt-2.5 flex flex-col gap-2 shrink-0 rounded-2xl border bg-[color-mix(in_srgb,var(--color-neutral-900)_60%,var(--color-neutral-950))]'} {draggingSection && pendingDrop?.side === 'right' ? 'border-indigo-500/50' : mobileFriendly ? 'border-transparent' : 'border-neutral-800'} {compare.active ? 'compare-cell-glow' : ''}"
+          : 'overflow-y-auto overflow-x-hidden [scrollbar-gutter:stable] px-2.5 pt-1.5 flex flex-col gap-0 shrink-0 rounded-2xl border bg-[color-mix(in_srgb,var(--color-neutral-900)_60%,var(--color-neutral-950))]'} {draggingSection && pendingDrop?.side === 'right' ? 'border-indigo-500/50' : mobileFriendly ? 'border-transparent' : 'border-neutral-800'} {compare.active ? 'compare-cell-glow' : ''}"
         style={mobileFriendly
           ? `top: ${mobileInsetTop}px; bottom: ${mobileInsetBottom}px; transform: ${mobilePanelTransform("right")}; transition: ${mobilePanelTransition("right")}; z-index: ${mobilePanelZIndex("right")};${compare.active ? ` --compare-color: ${compare.activeColor};` : ""}`
           : `width: ${rightWidth}px${compare.active ? `; --compare-color: ${compare.activeColor}` : ""}`}
@@ -2863,11 +2867,13 @@
           </div>
         {/if}
         <div class="{mobileFriendly ? 'flex-1 min-h-0 overflow-y-auto overscroll-contain pl-5 pr-3 pt-1 pb-6 space-y-2' : 'contents'}">
-        {@render sectionDropZone("right", 0)}
-        {#each rightRenderSections as section, i}
-          {@render renderSection(section)}
-          {@render sectionDropZone("right", i + 1)}
-        {/each}
+        <div class="flex flex-col [&>*:last-child]:border-b-0">
+          {@render sectionDropZone("right", 0)}
+          {#each rightRenderSections as section, i}
+            {@render renderSection(section)}
+            {@render sectionDropZone("right", i + 1)}
+          {/each}
+        </div>
 
         {#if controlsSide === "right" && !mobileFriendly}
           <div class="sticky bottom-0 z-20 mt-auto -mx-2.5 border-t border-neutral-800 bg-[color-mix(in_srgb,var(--color-neutral-900)_60%,var(--color-neutral-950))] px-3.5 pt-3 pb-3.5">

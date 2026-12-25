@@ -3,6 +3,7 @@
   import type { ArtistEntry } from "../types.js";
   import { cachedSrc } from "../imageCache.js";
   import { locale } from "../../stores/locale.svelte.js";
+  import Skeleton from "../../components/ui/Skeleton.svelte";
 
   interface Props {
     manifestUrl: string;
@@ -46,7 +47,7 @@
   class="pointer-events-none flex h-44 w-32 items-center justify-center overflow-hidden rounded-md border border-neutral-700 bg-neutral-900 shadow-xl"
 >
   {#if loading}
-    <div class="h-full w-full animate-pulse bg-neutral-800"></div>
+    <Skeleton class="h-full w-full rounded-none" />
   {:else if entry && entry.imageUrl && !failed}
     <img
       use:cachedSrc={entry.imageUrl}

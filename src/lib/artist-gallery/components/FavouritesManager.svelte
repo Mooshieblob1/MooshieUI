@@ -270,48 +270,58 @@
         <ul class="space-y-1.5">
           {#each artistFavourites.categories as cat (cat.id)}
             {@const count = artistFavourites.countsByCategory[cat.id] ?? 0}
-            <li class="flex items-center gap-2 rounded-md border border-neutral-800 bg-neutral-950/50 px-2 py-1.5">
+            <li>
               {#if editingId === cat.id}
-                <input
-                  type="color"
-                  aria-label={locale.t('artist_gallery.fav_manager.cat_colour')}
-                  bind:value={editColor}
-                  class="h-6 w-7 cursor-pointer rounded border border-neutral-700 bg-transparent p-0"
-                />
-                <input
-                  type="text"
-                  bind:value={editName}
-                  onkeydown={(e) => { if (e.key === "Enter") { e.preventDefault(); commitEdit(); } else if (e.key === "Escape") { e.preventDefault(); cancelEdit(); } }}
-                  class="flex-1 rounded border border-neutral-700 bg-neutral-800 px-2 py-0.5 text-sm text-neutral-100 focus:border-indigo-500 focus:outline-none"
-                />
-                <button
-                  type="button"
-                  class="rounded border border-emerald-600 px-2 py-0.5 text-xs text-emerald-300 hover:bg-emerald-950"
-                  onclick={commitEdit}
-                >{locale.t('artist_gallery.fav_manager.save_btn')}</button>
-                <button
-                  type="button"
-                  class="rounded border border-neutral-700 px-2 py-0.5 text-xs text-neutral-400 hover:text-neutral-200"
-                  onclick={cancelEdit}
-                >{locale.t('artist_gallery.fav_manager.cancel_btn')}</button>
+                <div class="flex items-center gap-2 rounded-md border border-neutral-800 bg-neutral-950/50 px-2 py-1.5">
+                  <input
+                    type="color"
+                    aria-label={locale.t('artist_gallery.fav_manager.cat_colour')}
+                    bind:value={editColor}
+                    class="h-6 w-7 cursor-pointer rounded border border-neutral-700 bg-transparent p-0"
+                  />
+                  <input
+                    type="text"
+                    bind:value={editName}
+                    onkeydown={(e) => { if (e.key === "Enter") { e.preventDefault(); commitEdit(); } else if (e.key === "Escape") { e.preventDefault(); cancelEdit(); } }}
+                    class="flex-1 rounded border border-neutral-700 bg-neutral-800 px-2 py-0.5 text-sm text-neutral-100 focus:border-indigo-500 focus:outline-none"
+                  />
+                  <button
+                    type="button"
+                    class="rounded border border-emerald-600 px-2 py-0.5 text-xs text-emerald-300 hover:bg-emerald-950"
+                    onclick={commitEdit}
+                  >{locale.t('artist_gallery.fav_manager.save_btn')}</button>
+                  <button
+                    type="button"
+                    class="rounded border border-neutral-700 px-2 py-0.5 text-xs text-neutral-400 hover:text-neutral-200"
+                    onclick={cancelEdit}
+                  >{locale.t('artist_gallery.fav_manager.cancel_btn')}</button>
+                </div>
               {:else}
-                <span
-                  class="h-4 w-4 shrink-0 rounded-full border border-neutral-700"
-                  style="background-color: {cat.color}"
-                  aria-hidden="true"
-                ></span>
-                <span class="flex-1 truncate text-sm text-neutral-100">{cat.name}</span>
-                <span class="text-xs text-neutral-500">{count === 1 ? locale.t('artist_gallery.fav_manager.fav_one') : locale.t('artist_gallery.fav_manager.fav_count', { count })}</span>
-                <button
-                  type="button"
-                  class="rounded border border-neutral-700 px-2 py-0.5 text-xs text-neutral-300 hover:border-indigo-500 hover:text-indigo-300"
+                <div
+                  role="button"
+                  tabindex="0"
+                  class="flex cursor-pointer items-center gap-2 rounded-md border border-neutral-800 bg-neutral-950/50 px-2 py-1.5 hover:border-neutral-700 transition-colors"
                   onclick={() => startEdit(cat)}
-                >{locale.t('artist_gallery.fav_manager.edit_btn')}</button>
-                <button
-                  type="button"
-                  class="rounded border border-neutral-700 px-2 py-0.5 text-xs text-neutral-300 hover:border-red-500 hover:text-red-300"
-                  onclick={() => deleteCategory(cat)}
-                >{locale.t('artist_gallery.fav_manager.delete_btn')}</button>
+                  onkeydown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); startEdit(cat); } }}
+                >
+                  <span
+                    class="h-4 w-4 shrink-0 rounded-full border border-neutral-700"
+                    style="background-color: {cat.color}"
+                    aria-hidden="true"
+                  ></span>
+                  <span class="flex-1 truncate text-sm text-neutral-100">{cat.name}</span>
+                  <span class="text-xs tabular-nums text-neutral-500">{count === 1 ? locale.t('artist_gallery.fav_manager.fav_one') : locale.t('artist_gallery.fav_manager.fav_count', { count })}</span>
+                  <button
+                    type="button"
+                    class="rounded border border-neutral-700 px-2 py-0.5 text-xs text-neutral-300 hover:border-indigo-500 hover:text-indigo-300"
+                    onclick={(e) => { e.stopPropagation(); startEdit(cat); }}
+                  >{locale.t('artist_gallery.fav_manager.edit_btn')}</button>
+                  <button
+                    type="button"
+                    class="rounded border border-neutral-700 px-2 py-0.5 text-xs text-neutral-300 hover:border-red-500 hover:text-red-300"
+                    onclick={(e) => { e.stopPropagation(); deleteCategory(cat); }}
+                  >{locale.t('artist_gallery.fav_manager.delete_btn')}</button>
+                </div>
               {/if}
             </li>
           {/each}

@@ -15,6 +15,7 @@
   import { untrack } from "svelte";
   import { portal } from "../../utils/portal.js";
   import { generation } from "../../stores/generation.svelte.js";
+  import Spinner from "../ui/Spinner.svelte";
   import { gallery, isVideoImage } from "../../stores/gallery.svelte.js";
   import { locale } from "../../stores/locale.svelte.js";
   import { novelai } from "../../stores/novelai.svelte.js";
@@ -805,7 +806,7 @@
               onclick={() => suggestExpression(true)}
             >
               {#if suggesting}
-                <span class="inline-block animate-spin text-neutral-400">⟳</span>
+                <Spinner size="w-3 h-3" class="text-neutral-400" />
               {:else}
                 ✨
               {/if}
@@ -1186,7 +1187,7 @@
         onclick={generate}
       >
         {#if submitting}
-          <svg class="w-3 h-3 animate-spin" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M21 12a9 9 0 1 1-6.22-8.56" stroke-linecap="round"/></svg>
+          <Spinner size="w-3 h-3" />
         {/if}
         {locale.t("characters.portrait.generate")}
         {#if anlas !== null}

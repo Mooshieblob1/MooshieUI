@@ -15,6 +15,7 @@
   import NovelAiTokenBar from "./NovelAiTokenBar.svelte";
   import NovelAiCharacters from "./NovelAiCharacters.svelte";
   import InfoTip from "../ui/InfoTip.svelte";
+  import Spinner from "../ui/Spinner.svelte";
   import { portal } from "../../utils/portal.js";
   import { parseScheduledPrompt, hasRegionalTags, hasSchedulingTags } from "../../utils/promptSchedule.js";
   import { hasRandomSyntax, previewRandomPrompt } from "../../utils/randomPrompt.js";
@@ -297,7 +298,7 @@
              The image one grounds on danbooru tags, which is exactly wrong for
              H3 prose, so video mode swaps it out rather than offering both. -->
         <button
-          class="rounded-md px-1.5 py-0.5 text-[11px] text-neutral-300 hover:bg-neutral-800 hover:text-neutral-100 disabled:opacity-40 transition-colors"
+          class="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] text-neutral-300 hover:bg-neutral-800 hover:text-neutral-100 disabled:opacity-40 transition-colors"
           title={isVideoMode
             ? locale.t("prompt_assistant.enhance_h3_tooltip")
             : isNaiV5
@@ -306,7 +307,7 @@
           onclick={onEnhanceClick}
         >
           {#if enhanceChat.busy}
-            <span class="inline-block animate-spin">⟳</span>
+            <Spinner size="w-3 h-3" />
           {:else}
             ✨
           {/if}

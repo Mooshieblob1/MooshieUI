@@ -34,6 +34,7 @@
   import KeyEnvToggle from "./KeyEnvToggle.svelte";
   import NovelAiSavedKeys from "./NovelAiSavedKeys.svelte";
   import InfoTip from "../ui/InfoTip.svelte";
+  import Spinner from "../ui/Spinner.svelte";
   import { keyEnv, isEnvRef, toStoredKey } from "../../stores/keyEnv.svelte.js";
   import { ipcInvoke, ipcListen, isTauri, isBrowserMode, authHeaders, clearAuthToken, responseErrorText } from "../../utils/ipc.js";
   import { checkForAppUpdate, isUpdateServerUnreachable, packageManagerUpdateCommand, RELEASES_PAGE_URL, type AutoUpdateMode } from "../../utils/updater.js";
@@ -2596,7 +2597,7 @@
       <div class="{mobileFriendly ? '' : 'max-w-3xl'}">
       {#if loading}
         <div class="flex flex-col items-center justify-center py-12 text-neutral-500 gap-3">
-          <div class="w-6 h-6 border-2 border-indigo-500 border-t-transparent rounded-full animate-spin"></div>
+          <Spinner size="w-6 h-6" class="text-indigo-500" />
           <p class="text-xs text-neutral-500">{locale.t("common.loading")}</p>
         </div>
       {:else if settingsLoadError}
@@ -3425,7 +3426,10 @@
           </div>
 
           <div>
-            <label class="block text-xs text-neutral-400 mb-1">{locale.t('settings.appearance.color_vision')}</label>
+            <label class="inline-flex items-center text-xs text-neutral-400 mb-1">
+              {locale.t('settings.appearance.color_vision')}
+              <InfoTip text={locale.t('settings.appearance.sim_note')} />
+            </label>
             <select
               bind:value={accessibility.visionSimulatorMode}
               onchange={() => accessibility.saveSettings()}
@@ -3436,7 +3440,6 @@
               <option value="deuteranopia">{locale.t('settings.appearance.sim_deuteranopia')}</option>
               <option value="tritanopia">{locale.t('settings.appearance.sim_tritanopia')}</option>
             </select>
-            <p class="text-[10px] text-neutral-500 mt-0.5">{locale.t('settings.appearance.sim_note')}</p>
           </div>
 
           <div class="flex items-start gap-3">
@@ -3455,32 +3458,26 @@
             </div>
           </div>
 
-          <div class="flex items-start gap-3">
+          <div class="flex items-center gap-3">
             <input
               type="checkbox"
               id="show-info-tips"
               bind:checked={accessibility.showInfoTips}
               onchange={() => accessibility.saveSettings()}
-              class="w-4 h-4 mt-0.5 accent-indigo-500 rounded"
+              class="w-4 h-4 accent-indigo-500 rounded"
             />
-            <div>
-              <label for="show-info-tips" class="text-sm text-neutral-200">{locale.t('settings.appearance.show_info_tips_label')}</label>
-              <p class="text-[10px] text-neutral-500 mt-0.5">{locale.t('settings.appearance.show_info_tips_tip')}</p>
-            </div>
+            <label for="show-info-tips" class="text-sm text-neutral-200">{locale.t('settings.appearance.show_info_tips_label')}</label>
           </div>
 
-          <div class="flex items-start gap-3">
+          <div class="flex items-center gap-3">
             <input
               type="checkbox"
               id="dyslexic-font"
               bind:checked={accessibility.dyslexicFont}
               onchange={() => accessibility.saveSettings()}
-              class="w-4 h-4 mt-0.5 accent-indigo-500 rounded"
+              class="w-4 h-4 accent-indigo-500 rounded"
             />
-            <div>
-              <label for="dyslexic-font" class="text-sm text-neutral-200">{locale.t('settings.appearance.dyslexic_font')}</label>
-              <p class="text-[10px] text-neutral-500 mt-0.5">{locale.t('settings.appearance.dyslexic_font_desc')}</p>
-            </div>
+            <label for="dyslexic-font" class="text-sm text-neutral-200">{locale.t('settings.appearance.dyslexic_font')}</label>
           </div>
 
           <div class="flex items-start gap-3">
@@ -3526,7 +3523,6 @@
                 <option value={opt.value}>{opt.label}</option>
               {/each}
             </select>
-            <p class="text-[10px] text-neutral-500 mt-0.5">{locale.t('settings.appearance.language_desc')}</p>
           </div>
           </div>
         </section>
@@ -3572,7 +3568,7 @@
             </select>
             {#if attentionInstalling}
               <p class="text-[10px] text-indigo-400 mt-0.5 flex items-center gap-1">
-                <span class="inline-block w-3 h-3 border border-indigo-400 border-t-transparent rounded-full animate-spin"></span>
+                <Spinner size="w-3 h-3" class="text-indigo-400" />
                 {locale.t('settings.performance.attention_installing')}
               </p>
             {:else if attentionError}
@@ -3724,7 +3720,7 @@
 
               {#if comfyuiUpdateBusy}
                 <p class="text-[10px] text-indigo-400 flex items-center gap-1">
-                  <span class="inline-block w-3 h-3 border border-indigo-400 border-t-transparent rounded-full animate-spin"></span>
+                  <Spinner size="w-3 h-3" class="text-indigo-400" />
                   {activeComfyuiProgress || locale.t('settings.performance.comfyui_updating')}
                 </p>
                 {#if activeComfyuiDetail}
@@ -4249,7 +4245,7 @@
               {/if}
             {:else}
               <div class="flex items-center gap-2 text-xs text-neutral-400">
-                <div class="w-3.5 h-3.5 border-2 border-indigo-400 border-t-transparent rounded-full animate-spin shrink-0"></div>
+                <Spinner size="w-3.5 h-3.5" class="text-indigo-400" />
                 <span>{moveProgress}</span>
               </div>
             {/if}
@@ -4444,7 +4440,6 @@
                 />
                 <span class="text-sm text-neutral-200">{locale.t('settings.notifications.os_enabled_label')}</span>
               </label>
-              <p class="text-[10px] text-neutral-500 mt-1 ml-6">{locale.t('settings.notifications.os_enabled_desc')}</p>
               {#if osNotifPermissionDenied}
                 <p class="text-[10px] text-red-400 mt-1 ml-6">{locale.t('settings.notifications.permission_denied')}</p>
               {/if}
@@ -4465,7 +4460,6 @@
                 />
                 <span class="text-sm text-neutral-200">{locale.t('settings.notifications.os_unfocused_label')}</span>
               </label>
-              <p class="text-[10px] text-neutral-500 mt-1 ml-6">{locale.t('settings.notifications.os_unfocused_desc')}</p>
             </div>
             {/if}
 
@@ -4946,10 +4940,7 @@
           <div class="px-5 pb-5 space-y-4">
             <!-- Enabled toggle -->
             <label class="flex items-center justify-between gap-3 cursor-pointer">
-              <div>
-                <p class="text-sm text-neutral-200">{locale.t('settings.autocomplete.enabled')}</p>
-                <p class="text-[11px] text-neutral-500 mt-0.5">{locale.t('settings.autocomplete.enabled_desc')}</p>
-              </div>
+              <p class="text-sm text-neutral-200">{locale.t('settings.autocomplete.enabled')}</p>
               <button
                 class="relative w-10 h-5 rounded-full transition-colors shrink-0 {autocomplete.enabled ? 'bg-indigo-600' : 'bg-neutral-700'}"
                 onclick={() => { autocomplete.enabled = !autocomplete.enabled; autocomplete.saveSettings(); }}
@@ -5105,7 +5096,7 @@
             <div>
               <label class="flex items-center justify-between text-xs text-neutral-400 mb-1">
                 {locale.t('settings.autocomplete.max_suggestions')}
-                <span class="text-neutral-300">{autocomplete.maxResults}</span>
+                <span class="text-neutral-300 tabular-nums">{autocomplete.maxResults}</span>
               </label>
               <input
                 type="range"
@@ -5116,7 +5107,6 @@
                 step="1"
                 class="w-full accent-indigo-500"
               />
-              <p class="text-[10px] text-neutral-500 mt-0.5">{locale.t('settings.autocomplete.results_hint')}</p>
             </div>
 
             <!-- Undo/redo hint -->
@@ -5916,7 +5906,7 @@
               <div class="px-3 pb-3 pt-1 text-xs text-neutral-400 space-y-2 max-h-64 overflow-y-auto">
                 {#if releaseNotesLoading}
                   <div class="flex items-center gap-2 py-2">
-                    <div class="w-3.5 h-3.5 border-2 border-indigo-400 border-t-transparent rounded-full animate-spin"></div>
+                    <Spinner size="w-3.5 h-3.5" class="text-indigo-400" />
                     <span>{locale.t('settings.about.fetching_notes')}</span>
                   </div>
                 {:else if releaseNotesError}
@@ -5945,7 +5935,7 @@
 
               {:else if updateState === "checking"}
                 <div class="flex items-center gap-2 text-sm text-neutral-400">
-                  <div class="w-4 h-4 border-2 border-indigo-400 border-t-transparent rounded-full animate-spin"></div>
+                  <Spinner size="w-4 h-4" class="text-indigo-400" />
                   {locale.t('settings.about.checking_updates')}
                 </div>
 
@@ -6184,7 +6174,7 @@
   </div>
 </div>
 
-{#if showThemeCreatorModal}
+{#if showThemeCreatorModal && !(showLogoCropModal && logoCropTarget === "draft")}
 <div
   use:portal
   class="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4"
@@ -6197,14 +6187,11 @@
 >
   <div class="bg-neutral-900 border border-neutral-700 rounded-xl shadow-2xl w-full max-w-3xl max-h-[90vh] overflow-auto p-5 space-y-4">
     <div class="flex items-start justify-between gap-3">
-      <div>
-        <h3 id="theme-creator-title" class="text-sm font-semibold text-neutral-100">
-          {draftEditingProfileId
-            ? locale.t("settings.appearance.theme_modal_edit_title")
-            : locale.t("settings.appearance.theme_modal_title")}
-        </h3>
-        <p class="text-xs text-neutral-400 mt-1">{locale.t("settings.appearance.theme_modal_desc")}</p>
-      </div>
+      <h3 id="theme-creator-title" class="text-sm font-semibold text-neutral-100">
+        {draftEditingProfileId
+          ? locale.t("settings.appearance.theme_modal_edit_title")
+          : locale.t("settings.appearance.theme_modal_title")}
+      </h3>
       <button
         type="button"
         class="px-2 py-1 rounded bg-neutral-800 hover:bg-neutral-700 text-neutral-300 text-xs cursor-pointer"
@@ -6333,7 +6320,6 @@
 >
   <div class="bg-neutral-900 border border-neutral-700 rounded-xl shadow-2xl w-full max-w-md p-5 space-y-3">
     <h3 id="logo-crop-title" class="text-sm font-semibold text-neutral-100">{locale.t("settings.appearance.logo_crop_title")}</h3>
-    <p class="text-xs text-neutral-400">{locale.t("settings.appearance.logo_crop_desc")}</p>
 
     <div class="w-56 h-56 mx-auto rounded-xl border border-neutral-700 overflow-hidden bg-neutral-950 relative">
       <img
@@ -6767,7 +6753,6 @@
 >
   <div class="bg-neutral-900 border border-neutral-700 rounded-xl p-5 w-80 space-y-3">
     <h3 class="text-sm font-medium text-neutral-200">{locale.t('settings.lan.storage_limit_title', { user: storageTargetUser })}</h3>
-    <p class="text-xs text-neutral-400">{locale.t('settings.lan.storage_limit_desc')}</p>
     <input
       type="text"
       inputmode="decimal"

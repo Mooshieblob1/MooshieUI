@@ -2,6 +2,7 @@
   import { music } from "../../stores/music.svelte.js";
   import { locale } from "../../stores/locale.svelte.js";
   import { audioTime } from "../../utils/musicAudio.js";
+  import Skeleton from "../ui/Skeleton.svelte";
   let selectedPlaylist = $state("");
   let query = $state("");
   let sort = $state("added");
@@ -74,7 +75,13 @@
           <select class="min-h-11 max-w-40 rounded-md bg-neutral-900 px-2 text-xs text-neutral-400" bind:value={sort} aria-label={locale.t("music.sort")}><option value="added">{locale.t(playlist ? "music.playlist_order" : "music.date_added")}</option><option value="title">{locale.t("music.song_title")}</option></select>
         </div>
       </div>
-      {#if music.libraryLoading}<p class="text-sm text-neutral-400" role="status">{locale.t("common.loading")}</p>{/if}
+      {#if music.libraryLoading}
+        <div class="space-y-2" role="status" aria-label={locale.t("common.loading")}>
+          {#each Array(4) as _}
+            <Skeleton class="h-12 w-full rounded-md" />
+          {/each}
+        </div>
+      {/if}
       {#if music.libraryError}<p class="text-sm text-red-300" role="alert">{music.libraryError} <button type="button" class="touch-target px-2 underline" onclick={() => music.loadLibrary()}>{locale.t("common.retry")}</button></p>{/if}
       {#if music.error}<p class="text-xs text-red-300" role="alert">{music.error}</p>{/if}
       <div class="overflow-x-auto">
@@ -83,12 +90,15 @@
           <tbody>
             {#each songs as song, index (song.prompt_id)}
               {@const selected = music.selectedResult?.prompt_id === song.prompt_id}
-              <tr class={`group border-b border-neutral-800/30 hover:bg-neutral-800/60 ${selected ? 'bg-indigo-500/5' : ''}`}>
-                <td class="px-1 py-2"><button type="button" class="touch-target w-11 rounded-md font-mono text-xs text-neutral-500 group-hover:text-neutral-100" aria-label={locale.t(selected && music.playing ? "music.pause" : "music.play")} onclick={() => selected && !music.loadingAudio ? music.togglePlayback() : music.play(song, true, songs)}><span class={selected ? "text-indigo-300" : ""} aria-hidden="true">{selected && music.playing ? "Ⅱ" : String(index + 1).padStart(2, "0")}</span></button></td>
-                <td class="min-w-0 px-2 py-3"><button type="button" class="min-h-11 w-full text-left focus-visible:outline-2 focus-visible:outline-indigo-400" onclick={() => music.play(song, true, songs)}><span class={`block truncate font-medium ${selected ? 'text-indigo-300' : 'text-neutral-200'}`}>{music.resultTitle(song)}</span><span class="mt-1 block truncate text-xs text-neutral-500">{song.params.style}</span></button>{#if !song.saved}<span class="text-[10px] text-amber-300">{locale.t("music.not_saved")}</span>{/if}</td>
+              <tr
+                class={`group cursor-pointer border-b border-neutral-800/30 hover:bg-neutral-800/60 ${selected ? 'bg-indigo-500/5' : ''}`}
+                onclick={() => music.play(song, true, songs)}
+              >
+                <td class="px-1 py-2" onclick={(e) => e.stopPropagation()}><button type="button" class="touch-target w-11 rounded-md font-mono text-xs text-neutral-500 group-hover:text-neutral-100" aria-label={locale.t(selected && music.playing ? "music.pause" : "music.play")} onclick={() => selected && !music.loadingAudio ? music.togglePlayback() : music.play(song, true, songs)}><span class={selected ? "text-indigo-300" : ""} aria-hidden="true">{selected && music.playing ? "Ⅱ" : String(index + 1).padStart(2, "0")}</span></button></td>
+                <td class="min-w-0 px-2 py-3"><button type="button" class="min-h-11 w-full text-left focus-visible:outline-2 focus-visible:outline-indigo-400" onclick={(e) => { e.stopPropagation(); music.play(song, true, songs); }}><span class={`block truncate font-medium ${selected ? 'text-indigo-300' : 'text-neutral-200'}`}>{music.resultTitle(song)}</span><span class="mt-1 block truncate text-xs text-neutral-500">{song.params.style}</span></button>{#if !song.saved}<span class="text-[10px] text-amber-300">{locale.t("music.not_saved")}</span>{/if}</td>
                 <td class="hidden px-2 text-xs text-neutral-500 md:table-cell">{song.createdAt ? new Date(song.createdAt).toLocaleDateString(locale.intlTag) : "—"}</td>
-                <td class="px-2 text-right font-mono text-xs text-neutral-500">{song.duration ? audioTime(song.duration) : "—"}</td>
-                <td><button type="button" class="touch-target w-11 rounded-full text-lg text-neutral-500 hover:bg-neutral-700 hover:text-neutral-200" aria-label={locale.t("music.edit_song")} onclick={() => { music.editingSong = song.prompt_id; }}>···</button></td>
+                <td class="px-2 text-right font-mono text-xs tabular-nums text-neutral-500">{song.duration ? audioTime(song.duration) : "—"}</td>
+                <td onclick={(e) => e.stopPropagation()}><button type="button" class="touch-target w-11 rounded-full text-lg text-neutral-500 hover:bg-neutral-700 hover:text-neutral-200" aria-label={locale.t("music.edit_song")} onclick={() => { music.editingSong = song.prompt_id; }}>···</button></td>
               </tr>
             {/each}
           </tbody>

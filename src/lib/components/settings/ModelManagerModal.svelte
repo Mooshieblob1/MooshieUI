@@ -26,6 +26,7 @@
   import { buildFolderTrees, countFilesRecursive, type FolderTreeNode } from "../../utils/modelFolderTree.js";
   import { resolveAvailableModel } from "../../utils/modelAvailability.js";
   import { modelFolderPath } from "../../utils/modelGallerySort.js";
+  import Spinner from "../ui/Spinner.svelte";
 
   interface Props {
     onclose: () => void;
@@ -832,7 +833,7 @@
       <div class="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 py-3 {mobileFriendly && !moveTarget && !deleteTarget ? 'pb-[max(env(safe-area-inset-bottom),0.75rem)]' : ''}">
         {#if loading}
           <div class="flex h-full items-center justify-center text-sm text-neutral-500">
-            <div class="mr-2 h-4 w-4 rounded-full border-2 border-indigo-400 border-t-transparent animate-spin"></div>
+            <Spinner class="mr-2 text-indigo-400" />
             {locale.t("common.loading")}
           </div>
         {:else if viewMode === "tree" && !parsedSearchQuery.remainingQuery.trim()}
@@ -857,7 +858,13 @@
               {@const moveGroups = moveGroupsFor(file)}
               {@const fileCats = activeModelKind ? modelCategories.categoriesFor(activeModelKind, file.filename) : []}
               {@const checked = activeModelKind !== null && selectedFileKeys.has(fileSelectionKey(file))}
-              <div class="rounded-xl border border-neutral-700 bg-neutral-900 p-3">
+              <div
+                role="button"
+                tabindex={activeModelKind !== null ? 0 : undefined}
+                class="rounded-xl border border-neutral-700 bg-neutral-900 p-3 {activeModelKind !== null ? 'cursor-pointer hover:border-neutral-600' : ''}"
+                onclick={() => { if (activeModelKind !== null) toggleFileSelection(file); }}
+                onkeydown={(e) => { if (activeModelKind !== null && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); toggleFileSelection(file); } }}
+              >
                 <div class="flex items-start gap-2">
                   {#if activeModelKind !== null}
                     <input
@@ -865,6 +872,7 @@
                       class="mt-1 accent-indigo-500 shrink-0"
                       checked={checked}
                       aria-label={file.filename}
+                      onclick={(e) => e.stopPropagation()}
                       onchange={() => toggleFileSelection(file)}
                     />
                   {/if}
@@ -890,7 +898,7 @@
                   <span class="text-neutral-600">·</span>
                   <span>{formatModified(file.modified_ms)}</span>
                 </div>
-                <div class="mt-3 flex flex-wrap gap-2">
+                <div class="mt-3 flex flex-wrap gap-2" onclick={(e) => e.stopPropagation()} role="presentation">
                   {#if activeModelKind !== null}
                     <button
                       type="button"
@@ -945,13 +953,20 @@
               {@const moveGroups = moveGroupsFor(file)}
               {@const fileCats = activeModelKind ? modelCategories.categoriesFor(activeModelKind, file.filename) : []}
               {@const checked = activeModelKind !== null && selectedFileKeys.has(fileSelectionKey(file))}
-              <div class="grid {activeModelKind !== null ? 'grid-cols-[24px_minmax(0,1fr)_130px_90px_110px_220px]' : 'grid-cols-[minmax(0,1fr)_150px_110px_120px_142px]'} items-center gap-3 border-b border-neutral-800 px-3 py-2.5 transition-colors last:border-b-0 hover:bg-neutral-800">
+              <div
+                role="row"
+                tabindex={activeModelKind !== null ? 0 : undefined}
+                class="grid {activeModelKind !== null ? 'grid-cols-[24px_minmax(0,1fr)_130px_90px_110px_220px] cursor-pointer' : 'grid-cols-[minmax(0,1fr)_150px_110px_120px_142px]'} items-center gap-3 border-b border-neutral-800 px-3 py-2.5 transition-colors last:border-b-0 hover:bg-neutral-800"
+                onclick={() => { if (activeModelKind !== null) toggleFileSelection(file); }}
+                onkeydown={(e) => { if (activeModelKind !== null && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); toggleFileSelection(file); } }}
+              >
                 {#if activeModelKind !== null}
                   <input
                     type="checkbox"
                     class="accent-indigo-500"
                     checked={checked}
                     aria-label={file.filename}
+                    onclick={(e) => e.stopPropagation()}
                     onchange={() => toggleFileSelection(file)}
                   />
                 {/if}
@@ -974,7 +989,7 @@
                 <div class="truncate text-xs text-neutral-400" title={file.directory_label}>{file.directory_label}</div>
                 <div class="text-xs tabular-nums text-neutral-400">{locale.formatBytes(file.size_bytes)}</div>
                 <div class="text-xs text-neutral-500">{formatModified(file.modified_ms)}</div>
-                <div class="flex justify-end gap-1.5">
+                <div class="flex justify-end gap-1.5" onclick={(e) => e.stopPropagation()} role="presentation">
                   {#if activeModelKind !== null}
                     <button
                       type="button"

@@ -107,18 +107,16 @@
                 title={locale.t("tagger.recommended")}
               >{locale.t("tagger.recommended_short")}</span>
             {/if}
-            <span
-              class="rounded px-1.5 py-0.25 text-[9px] font-medium {m.requires_python
-                ? 'bg-emerald-500/15 text-emerald-300'
-                : 'bg-sky-500/15 text-sky-300'}"
-            >{runtimeBadge(m)}</span>
             <InfoTip text={m.license_note ? `${m.description} (${m.license_note})` : m.description} />
           </div>
-          <div class="mt-0.5 flex items-center gap-2 text-[10px] text-neutral-500">
+          <div class="mt-0.5 flex items-center gap-2 text-[10px] text-neutral-500 tabular-nums">
+            <span class={m.requires_python ? 'text-emerald-400/90' : 'text-sky-400/90'}>{runtimeBadge(m)}</span>
             {#if !m.is_custom && m.size_bytes > 0}
               <span>{locale.formatBytes(m.size_bytes)}</span>
             {/if}
-            <span>{m.input_size > 0 ? `${m.input_size}px` : ""}</span>
+            {#if m.input_size > 0}
+              <span>{m.input_size}px</span>
+            {/if}
             {#if m.downloaded}
               <span class="text-emerald-400">{locale.t("tagger.ready")}</span>
             {:else}

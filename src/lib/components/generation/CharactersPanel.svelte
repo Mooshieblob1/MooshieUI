@@ -48,6 +48,7 @@
     type CharacterSceneActionMode,
   } from "../../utils/characterSceneInsert.js";
   import ContextMenu, { type ContextMenuItem } from "../ui/ContextMenu.svelte";
+  import Spinner from "../ui/Spinner.svelte";
   import CharacterMergeModal from "./CharacterMergeModal.svelte";
   import CharacterPortraitModal from "./CharacterPortraitModal.svelte";
   import CharacterEditModal from "./CharacterEditModal.svelte";
@@ -1792,7 +1793,7 @@
       }}
     >
       {#if thumbBusyId === character.id || portraitBusy(character.id)}
-        <svg class="w-4 h-4 animate-spin" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M21 12a9 9 0 1 1-6.22-8.56" stroke-linecap="round"/></svg>
+        <Spinner />
       {:else if character.thumbnail}
         <img
           src={savedCharacters.cardSize > 96 ? (character.reference ?? character.thumbnail) : character.thumbnail}
@@ -1846,7 +1847,7 @@
           onclick={(e) => onPrimaryUseClick(character, e.currentTarget)}
         >
           {#if mergingId === character.id}
-            <svg class="w-3 h-3 animate-spin" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M21 12a9 9 0 1 1-6.22-8.56" stroke-linecap="round"/></svg>
+            <Spinner size="w-3 h-3" />
             {locale.t("characters.merging")}
           {:else if sceneState.kind === "single"}
             {locale.t("characters.replace")}
@@ -1970,7 +1971,7 @@
         onclick={() => { moreMenuId = moreMenuId === character.id ? null : character.id; }}
       >
         {#if copyingId === character.id}
-          <svg class="w-3 h-3 animate-spin" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M21 12a9 9 0 1 1-6.22-8.56" stroke-linecap="round"/></svg>
+          <Spinner size="w-3 h-3" />
         {:else}
           <svg xmlns="http://www.w3.org/2000/svg" class="w-3 h-3" viewBox="0 0 24 24" fill="currentColor"><circle cx="5" cy="12" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="19" cy="12" r="1.8"/></svg>
         {/if}
@@ -2181,7 +2182,7 @@
         title={locale.t("characters.extract_tip")}
       >
         {#if extracting}
-          <svg class="w-3 h-3 animate-spin" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M21 12a9 9 0 1 1-6.22-8.56" stroke-linecap="round"/></svg>
+          <Spinner size="w-3 h-3" />
           {promptAssistant.stage === "loading_model"
             ? locale.t("prompt_assistant.loading_model")
             : extractPhase === "interrogating"

@@ -42,6 +42,7 @@
   import { UPSCALE_FACTOR } from "../../utils/novelaiEnhance.js";
   import { isTauri } from "../../utils/ipc.js";
   import { buildGalleryRows, rowOffsets, selectionRange, visibleRowRange } from "../../utils/galleryGrid.js";
+  import Skeleton from "../ui/Skeleton.svelte";
   import {
     CHECKERBOARD_CLASS,
     detectImageAlpha,
@@ -270,7 +271,7 @@
     e.preventDefault();
     e.stopPropagation();
     const menuW = 200;
-    const menuH = 260;
+    const menuH = 420;
     const x = Math.min(e.clientX, Math.max(8, window.innerWidth - menuW - 8));
     const y = Math.min(e.clientY, Math.max(8, window.innerHeight - menuH - 8));
     tileContextMenu = { image, x, y };
@@ -1150,7 +1151,15 @@
     </button>
   </div>
   {#if gallery.loading && gallery.images.length === 0}
-    <div class="flex flex-1 items-center justify-center text-neutral-500">{locale.t("gallery.loading")}</div>
+    <div
+      class="grid flex-1 content-start grid-cols-2 gap-3 p-4 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6"
+      role="status"
+      aria-label={locale.t("gallery.loading")}
+    >
+      {#each Array(12) as _}
+        <Skeleton class="aspect-square w-full rounded-lg" />
+      {/each}
+    </div>
   {:else if gallery.images.length === 0}
     <div class="flex flex-1 items-center justify-center text-neutral-500">{locale.t("gallery.empty_generate")}</div>
   {:else}
@@ -1309,7 +1318,7 @@
               {:else if semantic.status && !semantic.status.model_installed}
                 {#if semantic.downloading && semantic.downloadProgress}
                   <div class="flex-1 min-w-48 space-y-1">
-                    <div class="flex items-center justify-between text-[11px] text-neutral-300">
+                    <div class="flex items-center justify-between text-[11px] tabular-nums text-neutral-300">
                       <span>
                         {locale.t("gallery.semantic.downloading_progress", {
                           percent: Math.round(semantic.downloadProgress.percent),
@@ -1340,7 +1349,7 @@
                   {@const doneCount = semantic.indexProgress?.done ?? semantic.status.indexed_count}
                   {@const totalCount = semantic.indexProgress?.total ?? semantic.status.total_count}
                   <div class="flex-1 min-w-44 space-y-1">
-                    <div class="flex items-center justify-between gap-2 text-[11px] text-indigo-300">
+                    <div class="flex items-center justify-between gap-2 text-[11px] tabular-nums text-indigo-300">
                       <span>
                         {locale.t("gallery.semantic.indexing_progress", {
                           done: doneCount,
@@ -1721,16 +1730,26 @@
               </div>
             {/if}
             <div class="rounded-xl border border-neutral-800 overflow-hidden">
-              <div class="grid grid-cols-[28px_72px_1fr_150px_120px_420px] gap-2 px-3 py-2 bg-neutral-900 text-[11px] uppercase tracking-wide text-neutral-500 border-b border-neutral-800">
+              <div class="grid grid-cols-[28px_72px_1fr_150px_120px_250px] gap-2 px-3 py-2 bg-neutral-900 text-[11px] uppercase tracking-wide text-neutral-500 border-b border-neutral-800">
                 <div></div><div>{locale.t("gallery.col_preview")}</div><div>{locale.t("gallery.col_name")}</div><div>{locale.t("gallery.col_date")}</div><div>{locale.t("gallery.col_size")}</div><div>{locale.t("gallery.col_actions")}</div>
               </div>
               {#each group.images as image (image)}
                 {@const transparentTile = isTransparentImage(image) || alphaThumbs.has(thumbKey(image))}
                 {@const layerInfo = mingLayerBadgeInfo(image, image.prompt_id ? layerSiblingsByPrompt.get(image.prompt_id) : undefined)}
                 {@const semanticScore = semantic.scoreFor(image)}
-                <div role="row" tabindex="0" oncontextmenu={(e) => openTileContextMenu(e, image)} class="grid grid-cols-[28px_72px_1fr_150px_120px_420px] gap-2 px-3 py-2 items-center border-b border-neutral-900/80 last:border-b-0 [content-visibility:auto] [contain-intrinsic-size:auto_76px] {selection.has(image) ? 'bg-indigo-500/10' : ''} {cursor === image ? 'outline-2 -outline-offset-2 outline-white' : ''}" data-gallery-cursor={cursor === image ? "" : undefined}>
-                  {@render selectBox(image, true)}
-                  <button class="w-14 h-14 rounded border border-neutral-800 overflow-hidden" onclick={(e) => onTileClick(e, image)}>
+                <div
+                  role="row"
+                  tabindex="0"
+                  onclick={(e) => onTileClick(e, image)}
+                  onkeydown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); onTileClick(e as unknown as MouseEvent, image); } }}
+                  oncontextmenu={(e) => openTileContextMenu(e, image)}
+                  class="grid grid-cols-[28px_72px_1fr_150px_120px_250px] gap-2 px-3 py-2 items-center border-b border-neutral-900/80 last:border-b-0 cursor-pointer hover:bg-neutral-900/60 transition-colors [content-visibility:auto] [contain-intrinsic-size:auto_76px] {selection.has(image) ? 'bg-indigo-500/10' : ''} {cursor === image ? 'outline-2 -outline-offset-2 outline-white' : ''}"
+                  data-gallery-cursor={cursor === image ? "" : undefined}
+                >
+                  <div onclick={(e) => e.stopPropagation()} role="presentation">
+                    {@render selectBox(image, true)}
+                  </div>
+                  <button class="w-14 h-14 rounded border border-neutral-800 overflow-hidden" onclick={(e) => { e.stopPropagation(); onTileClick(e, image); }}>
                     <img use:lazyThumbnail={{ image, size: thumbSize }} onload={(e) => handleThumbLoad(e, image)} alt={image.filename} loading="lazy" decoding="async" class="w-full h-full object-cover {transparentTile ? CHECKERBOARD_CLASS : ''} {gallery.shouldBlur(image) ? 'blur-md scale-110' : ''}" />
                   </button>
                   <div class="min-w-0">
@@ -1754,14 +1773,14 @@
                       <div class="text-[10px] text-indigo-300/80 truncate">{gallery.charactersIn(image).join(", ")}</div>
                     {/if}
                   </div>
-                  <div class="text-xs text-neutral-400">
+                  <div class="text-xs tabular-nums text-neutral-400">
                     {formatDate(image.generated_at_ms)}
                     {#if gallery.showGenerationTime && image.generationTimeMs != null}
                       <span class="text-amber-300/80">· {formatGenerationTime(image.generationTimeMs, locale.current)}</span>
                     {/if}
                   </div>
-                  <div class="text-xs text-neutral-400">{formatBytes(image.file_size_bytes)}</div>
-                  <div class="flex flex-wrap gap-1">
+                  <div class="text-xs tabular-nums text-neutral-400">{formatBytes(image.file_size_bytes)}</div>
+                  <div class="flex flex-wrap items-center gap-1" onclick={(e) => e.stopPropagation()} role="presentation">
                     <button
                       class="px-2 py-1 text-[11px] rounded {gallery.isFavourite(image) ? 'bg-pink-700/80 hover:bg-pink-600 text-white' : 'bg-neutral-800 hover:bg-neutral-700 text-neutral-300'}"
                       aria-pressed={gallery.isFavourite(image)}
@@ -1780,45 +1799,19 @@
                         <option value={stars}>{"★".repeat(stars)}</option>
                       {/each}
                     </select>
-                    <button
-                      class="px-2 py-1 text-[11px] rounded {gallery.isNsfw(image) ? 'bg-red-900/80 hover:bg-red-800 text-red-200' : 'bg-neutral-800 hover:bg-neutral-700 text-neutral-300'}"
-                      aria-pressed={gallery.isNsfw(image)}
-                      title={locale.t(gallery.isNsfw(image) ? "gallery.mark_safe" : "gallery.mark_nsfw")}
-                      onclick={() => gallery.toggleNsfw(image)}
-                    >{locale.t("gallery.nsfw_badge")}</button>
                     <select class="px-2 py-1 text-[11px] rounded bg-neutral-800 border border-neutral-700 text-neutral-200" value={boardLabel(image)} onchange={(e) => assignBoard(image, (e.target as HTMLSelectElement).value)}>
                       <option value="Unsorted">{locale.t("gallery.unsorted")}</option>
                       {#each gallery.boards as board}
                         <option value={board}>{board}</option>
                       {/each}
                     </select>
-                    {#if generation.manualSaveMode && !image.gallery_filename}
-                      <button class="px-2 py-1 text-[11px] rounded bg-indigo-700 hover:bg-indigo-600 text-neutral-100" onclick={() => saveToDir(image)}>{locale.t("gallery.save_to_folder")}</button>
-                    {/if}
-                    {#if !isVideoImage(image)}
-                      <button class="px-2 py-1 text-[11px] rounded bg-[#FFCC00] hover:bg-[#FFDD4D] text-black font-semibold" onclick={() => img2imgImage(image)}>{locale.t("gallery.i2i")}</button>
-                      <button class="px-2 py-1 text-[11px] rounded bg-[#FFCC00] hover:bg-[#FFDD4D] text-black font-semibold" onclick={() => inpaintImage(image)}>{locale.t("gallery.inpaint")}</button>
-                      {#if !generation.isNovelAi && !generation.isComfyPartner}
-                        <button class="px-2 py-1 text-[11px] rounded bg-neutral-800 hover:bg-neutral-700 text-indigo-300 font-medium" onclick={() => void useAsControlImage(image)}>{locale.t("gallery.use_as_control")}</button>
-                      {/if}
-                      <button class="px-2 py-1 text-[11px] rounded bg-[#FFCC00] hover:bg-[#FFDD4D] text-black font-semibold" onclick={() => imageEditor.open(image, image.url ?? null)}>{locale.t("gallery.edit")}</button>
-                      {#if !image.is_upscaled}
-                        <button class="px-2 py-1 text-[11px] rounded bg-[#FFCC00] hover:bg-[#FFDD4D] text-black font-semibold" onclick={() => upscaleImage(image)}>{locale.t("gallery.upscale")}</button>
-                      {/if}
-                      {#if directorToolsAvailable()}
-                        <button class="px-2 py-1 text-[11px] rounded bg-[#FFCC00] hover:bg-[#FFDD4D] text-black font-semibold" onclick={() => directorTools.open(image, image.thumbnailUrl || image.url || null)}>{locale.t("novelai.director.action")}</button>
-                      {/if}
-                      {#if onMake3D}
-                        <button class="px-2 py-1 text-[11px] rounded bg-[#FFCC00] hover:bg-[#FFDD4D] text-black font-semibold" title={locale.t("gallery.make_3d_title")} onclick={() => onMake3D?.(image)}>{locale.t("gallery.make_3d")}</button>
-                      {/if}
-                      <button class="px-2 py-1 text-[11px] rounded bg-neutral-800 hover:bg-neutral-700 text-neutral-100" onclick={() => gallery.copyToClipboard(image)}>{locale.t("gallery.copy")}</button>
-                      {#if image.gallery_filename}
-                        <button class="px-2 py-1 text-[11px] rounded bg-neutral-800 hover:bg-neutral-700 text-indigo-200" title={locale.t("gallery.semantic.find_similar")} onclick={() => void findSimilarToImage(image)}>{locale.t("gallery.semantic.find_similar_short")}</button>
-                      {/if}
-                      <button class="px-2 py-1 text-[11px] rounded text-neutral-100 {gallery.comparePin === image ? 'bg-indigo-600 hover:bg-indigo-500' : 'bg-neutral-800 hover:bg-neutral-700'}" title={comparePinTitle(image)} onclick={() => gallery.toggleComparePin(image)}>{locale.t("gallery.compare.short")}</button>
-                    {/if}
-                    <button class="px-2 py-1 text-[11px] rounded bg-neutral-800 hover:bg-neutral-700 text-neutral-100 disabled:opacity-50" disabled={gallery.saving} onclick={() => gallery.saveImageAs(image)}>{gallery.saving ? locale.t("gallery.saving") : locale.t("gallery.save")}</button>
-                    <button class="px-2 py-1 text-[11px] rounded bg-red-900/80 hover:bg-red-800 text-neutral-100" onclick={() => deleteWithUndo([image])}>{locale.t("gallery.delete")}</button>
+                    <button
+                      type="button"
+                      class="px-2 py-1 text-[11px] rounded bg-neutral-800 hover:bg-neutral-700 text-neutral-300"
+                      aria-label={locale.t("gallery.col_actions")}
+                      title={locale.t("gallery.col_actions")}
+                      onclick={(e) => openTileContextMenu(e, image)}
+                    >···</button>
                   </div>
                 </div>
               {/each}
@@ -1886,7 +1879,9 @@
                       {/if}
                       <div class="absolute top-1 left-1 flex items-center gap-1 pointer-events-none">
                         {@render selectBox(image, selection.size > 0)}
-                        <div class="px-1.5 py-0.5 rounded bg-black/70 text-[10px] text-neutral-200">{boardLabel(image)}</div>
+                        {#if boardLabel(image) !== "Unsorted"}
+                          <div class="px-1.5 py-0.5 rounded bg-black/70 text-[10px] text-neutral-200">{boardLabel(image)}</div>
+                        {/if}
                         {#if gallery.isFavourite(image)}
                           <div class="px-1.5 py-0.5 rounded bg-black/70 text-[10px] text-pink-400" title={locale.t("gallery.favourite")}>♥</div>
                         {/if}
@@ -2076,7 +2071,7 @@
     }}
   >
     <div
-      class="fixed w-48 rounded-xl border border-neutral-700 bg-neutral-900/95 shadow-2xl py-1 text-xs text-neutral-200"
+      class="fixed w-48 max-h-[75vh] overflow-y-auto rounded-xl border border-neutral-700 bg-neutral-900/95 shadow-2xl py-1 text-xs text-neutral-200"
       style="left: {tileContextMenu.x}px; top: {tileContextMenu.y}px;"
       role="menu"
       tabindex="-1"
@@ -2132,6 +2127,8 @@
         >
           {comparePinTitle(ctxImg)}
         </button>
+      {/if}
+      {#if !isVideoImage(ctxImg)}
         <button
           type="button"
           role="menuitem"
@@ -2154,6 +2151,117 @@
         }}
       >
         {locale.t(gallery.isFavourite(ctxImg) ? "gallery.unfavourite" : "gallery.favourite")}
+      </button>
+      <button
+        type="button"
+        role="menuitem"
+        class="w-full text-left px-3 py-1.5 hover:bg-neutral-800 transition-colors"
+        onclick={() => {
+          tileContextMenu = null;
+          gallery.toggleNsfw(ctxImg);
+        }}
+      >
+        {locale.t(gallery.isNsfw(ctxImg) ? "gallery.mark_safe" : "gallery.mark_nsfw")}
+      </button>
+      <div class="my-1 border-t border-neutral-800"></div>
+      {#if generation.manualSaveMode && !ctxImg.gallery_filename}
+        <button
+          type="button"
+          role="menuitem"
+          class="w-full text-left px-3 py-1.5 text-indigo-300 hover:bg-neutral-800 transition-colors"
+          onclick={() => {
+            tileContextMenu = null;
+            void saveToDir(ctxImg);
+          }}
+        >
+          {locale.t("gallery.save_to_folder")}
+        </button>
+      {/if}
+      {#if !isVideoImage(ctxImg)}
+        <button
+          type="button"
+          role="menuitem"
+          class="w-full text-left px-3 py-1.5 hover:bg-neutral-800 transition-colors"
+          onclick={() => {
+            tileContextMenu = null;
+            void img2imgImage(ctxImg);
+          }}
+        >
+          {locale.t("gallery.i2i")}
+        </button>
+        <button
+          type="button"
+          role="menuitem"
+          class="w-full text-left px-3 py-1.5 hover:bg-neutral-800 transition-colors"
+          onclick={() => {
+            tileContextMenu = null;
+            void inpaintImage(ctxImg);
+          }}
+        >
+          {locale.t("gallery.inpaint")}
+        </button>
+        <button
+          type="button"
+          role="menuitem"
+          class="w-full text-left px-3 py-1.5 hover:bg-neutral-800 transition-colors"
+          onclick={() => {
+            tileContextMenu = null;
+            imageEditor.open(ctxImg, ctxImg.url ?? null);
+          }}
+        >
+          {locale.t("gallery.edit")}
+        </button>
+        {#if !ctxImg.is_upscaled}
+          <button
+            type="button"
+            role="menuitem"
+            class="w-full text-left px-3 py-1.5 hover:bg-neutral-800 transition-colors"
+            onclick={() => {
+              tileContextMenu = null;
+              void upscaleImage(ctxImg);
+            }}
+          >
+            {locale.t("gallery.upscale")}
+          </button>
+        {/if}
+        {#if directorToolsAvailable()}
+          <button
+            type="button"
+            role="menuitem"
+            class="w-full text-left px-3 py-1.5 hover:bg-neutral-800 transition-colors"
+            onclick={() => {
+              tileContextMenu = null;
+              directorTools.open(ctxImg, ctxImg.thumbnailUrl || ctxImg.url || null);
+            }}
+          >
+            {locale.t("novelai.director.action")}
+          </button>
+        {/if}
+        {#if onMake3D}
+          <button
+            type="button"
+            role="menuitem"
+            class="w-full text-left px-3 py-1.5 hover:bg-neutral-800 transition-colors"
+            onclick={() => {
+              tileContextMenu = null;
+              onMake3D?.(ctxImg);
+            }}
+          >
+            {locale.t("gallery.make_3d")}
+          </button>
+        {/if}
+      {/if}
+      <button
+        type="button"
+        role="menuitem"
+        class="w-full text-left px-3 py-1.5 hover:bg-neutral-800 disabled:opacity-50 transition-colors"
+        disabled={gallery.saving}
+        onclick={() => {
+          tileContextMenu = null;
+          void gallery.saveImageAs(ctxImg);
+        }}
+      >
+        {gallery.saving ? locale.t("gallery.saving") : locale.t("gallery.save")}
       </button>
       <div class="my-1 border-t border-neutral-800"></div>
       <button

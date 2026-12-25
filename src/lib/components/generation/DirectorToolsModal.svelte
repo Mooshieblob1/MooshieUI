@@ -17,6 +17,7 @@
    */
   import { portal } from "../../utils/portal.js";
   import InfoTip from "../ui/InfoTip.svelte";
+  import Spinner from "../ui/Spinner.svelte";
   import {
     directorTools,
     DIRECTOR_TOOLS,
@@ -254,12 +255,12 @@
           {locale.t("common.cancel")}
         </button>
         <button
-          class="rounded-lg bg-indigo-600 px-4 py-2 text-sm text-white hover:bg-indigo-500 disabled:opacity-40"
+          class="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-4 py-2 text-sm text-white hover:bg-indigo-500 disabled:opacity-40"
           disabled={!directorTools.canRun}
           onclick={run}
         >
           {#if directorTools.busy}
-            <span class="inline-block animate-spin">⟳</span>
+            <Spinner size="w-3.5 h-3.5" />
             {locale.t("novelai.director.running")}
           {:else}
             {locale.t("novelai.director.run")}

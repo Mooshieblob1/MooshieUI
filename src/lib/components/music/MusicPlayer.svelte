@@ -113,7 +113,7 @@
       </div>
     {/if}
     {#if playError}
-      <div class="mt-3 flex items-center justify-between gap-3 border-l-2 border-red-400 pl-3 text-xs text-red-300" role="alert">
+      <div class="mt-3 flex items-center justify-between gap-3 rounded-lg border border-red-500/30 bg-red-500/10 px-3 py-2 text-xs text-red-300" role="alert">
         <p>{locale.t("music.playback_error")}</p>
         <button type="button" class="touch-target shrink-0 rounded-sm px-3 hover:bg-neutral-800" onclick={() => music.retryPlayback()}>{locale.t("common.retry")}</button>
       </div>

@@ -263,7 +263,7 @@
 <div class="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 py-5 pb-[max(env(safe-area-inset-bottom),1rem)] md:px-6">
   <div class="mx-auto max-w-6xl">
     <header class="mb-6 flex items-center justify-between gap-4">
-      <div class="flex items-baseline gap-3 border-l-[3px] border-indigo-400 pl-3">
+      <div class="flex items-baseline gap-3">
         <h1 class="text-xl font-semibold tracking-tight text-neutral-100 sm:text-2xl">{locale.t("music.studio_title")}</h1>
         <span class="text-xs text-neutral-500">{comfyMusicSpec ? comfyMusicSpec.label : musicEngineLabel(activeEngine)}</span>
       </div>
@@ -276,7 +276,7 @@
     {#if !connection.connected && !comfyCredits.eligible && !music.isComfyPartner}
       <p class="mb-5 text-sm text-neutral-400">{locale.t("music.connect")}</p>
     {:else if connection.connected && !music.isComfyPartner && music.capabilities && missingEngineNodes.length > 0}
-      <div class="mb-5 space-y-2 border-l-2 border-amber-500 pl-3 text-sm text-amber-200">
+      <div class="mb-5 space-y-2 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2.5 text-sm text-amber-200">
         {#if isYue2Local}
           <p>{locale.t("music.needs_comfyui")}</p>
           <a class="inline-block underline" href="https://github.com/Comfy-Org/ComfyUI/pull/16250" target="_blank" rel="noreferrer">{locale.t("music.support_details")}</a>
@@ -287,7 +287,7 @@
     {/if}
 
     {#if managedRuntime && isYue2Local && (comfyuiUpdate.updateAvailable || (music.capabilities?.missing_nodes.length ?? 0) > 0)}
-      <div class="mb-5 space-y-2 border-l-2 border-indigo-400 pl-3 text-sm text-neutral-300">
+      <div class="mb-5 space-y-2 rounded-lg border border-neutral-700 bg-neutral-900 px-3 py-2.5 text-sm text-neutral-300">
         <p>{locale.t("music.managed_update_help")}</p>
         <button class="touch-target rounded-sm bg-indigo-500 px-4 text-[var(--theme-accent-foreground)] disabled:opacity-40" disabled={comfyuiUpdate.updating || music.busy || music.downloading} onclick={updateRuntime}>{locale.t("music.update_runtime")}</button>
         {#if comfyuiUpdate.progress}<p role="status">{comfyuiUpdate.progress}</p>{/if}
@@ -340,7 +340,7 @@
         </div>
         <div>
           <div class="flex flex-wrap items-center justify-between gap-x-3">
-            <label for="music-lyrics" class="text-sm font-medium text-neutral-200">{locale.t("music.lyrics")}</label>
+            <label for="music-lyrics" class="inline-flex items-center text-sm font-medium text-neutral-200">{locale.t("music.lyrics")}<InfoTip text={locale.t("music.lyrics_dialog_help")} /></label>
             <div class="flex flex-wrap items-center gap-1">
               {@render writingActions("lyrics")}
               {#each (["verse", "chorus"] as const) as section}
@@ -351,12 +351,11 @@
               {/each}
             </div>
           </div>
-          <textarea id="music-lyrics" class={`${inputClass} min-h-48 leading-7`} rows="8" maxlength="64000" bind:this={lyricsEl} bind:value={music.params.lyrics} placeholder={locale.t("music.lyrics_placeholder")} aria-describedby="music-instrumental-help music-writing-help"></textarea>
+          <textarea id="music-lyrics" class={`${inputClass} min-h-48 leading-7`} rows="8" maxlength="64000" bind:this={lyricsEl} bind:value={music.params.lyrics} placeholder={locale.t("music.lyrics_placeholder")} aria-describedby="music-instrumental-help"></textarea>
           <p id="music-instrumental-help" class="mt-2 text-xs leading-relaxed text-neutral-400">{locale.t("music.instrumental_help")}</p>
-          <p id="music-writing-help" class="mt-2 text-xs leading-relaxed text-neutral-500">{locale.t("music.lyrics_dialog_help")}</p>
           {#if isYue2Local && music.params.abc.trim()}<p class="mt-2 text-xs leading-relaxed text-amber-300">{locale.t("music.assistant_score_help")}</p>{/if}
         </div>
-        {#if writingError}<p class="whitespace-pre-wrap break-words border-l-2 border-red-400 pl-3 text-xs leading-relaxed text-red-300" role="alert">{writingError}</p>{/if}
+        {#if writingError}<p class="whitespace-pre-wrap break-words rounded-lg border border-red-500/30 bg-red-500/10 px-3 py-2 text-xs leading-relaxed text-red-300" role="alert">{writingError}</p>{/if}
         {#if isYue2Local}
           <MusicScoreTools />
         {/if}
@@ -576,8 +575,7 @@
             {/if}
           </div>
         </details>
-        <label class="flex items-center justify-between gap-3 text-xs text-neutral-400"><span>{locale.t("music.candidates")}</span><select class={`${inputClass} max-w-28`} bind:value={music.candidateCount} disabled={music.busy}>{#each [1, 2, 4, 8] as count}<option value={count}>{count}</option>{/each}</select></label>
-        <p class="text-xs text-neutral-500">{locale.t("music.candidates_help")}</p>
+        <label class="flex items-center justify-between gap-3 text-xs text-neutral-400"><span class="inline-flex items-center">{locale.t("music.candidates")}<InfoTip text={locale.t("music.candidates_help")} /></span><select class={`${inputClass} max-w-28`} bind:value={music.candidateCount} disabled={music.busy}>{#each [1, 2, 4, 8] as count}<option value={count}>{count}</option>{/each}</select></label>
         <ComfyCreditsUsage />
         <div class="flex items-center gap-3">
           <button type="submit" class="touch-target inline-flex min-h-12 flex-1 items-center justify-center gap-2.5 rounded-md bg-indigo-500 px-4 text-sm font-semibold text-[var(--theme-accent-foreground)] transition-colors hover:bg-indigo-400 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-400 disabled:opacity-40" disabled={(!connection.connected && !music.isComfyPartner) || !music.ready || !music.coverReady || music.busy || musicCover.busy || !!writing || preparingStyle || audioStyle?.isAnalyzing()}>
@@ -591,11 +589,11 @@
               </span>
             {/if}
           </button>
-          {#if music.busy}<button type="button" class="touch-target rounded-sm px-3 text-sm text-neutral-400 hover:bg-neutral-900 disabled:opacity-40" disabled={music.cancelling} onclick={() => music.cancel()}>{locale.t("common.cancel")}</button>{/if}
+          <button type="button" class="touch-target min-h-12 rounded-md border border-neutral-800 px-3 text-sm text-neutral-400 hover:bg-neutral-900 disabled:opacity-40" disabled={!music.busy || music.cancelling} onclick={() => music.cancel()}>{locale.t("common.cancel")}</button>
         </div>
         <MusicProgress />
         {#if music.batches.length}<details><summary class="touch-target cursor-pointer content-center text-xs text-neutral-400">{locale.t("music.candidate_history")}</summary><div class="max-h-64 space-y-3 overflow-auto">{#each music.batches as batch}<div class="space-y-1 border-l border-neutral-700 pl-3"><p class="text-xs text-neutral-300">{batch.params.title || batch.params.style.slice(0, 80)}</p>{#each batch.attempts as attempt, index}<p class="text-xs text-neutral-500">{index + 1}. {locale.t(`music.attempt_${attempt.status}`)} · {attempt.seed}{#if attempt.error}<span class="block text-red-300">{attempt.error}</span>{/if}</p>{/each}{#if batch.attempts.some(a => a.status === "pending")}<button type="button" class="touch-target text-xs text-indigo-300 disabled:opacity-40" disabled={music.busy} onclick={() => music.resumeBatch(batch)}>{locale.t("music.candidate_resume")}</button>{/if}</div>{/each}</div></details>{/if}
-        {#if music.error}<p class="whitespace-pre-wrap break-words border-l-2 border-red-400 pl-3 text-xs leading-relaxed text-red-300" role="alert">{music.error}</p>{/if}
+        {#if music.error}<p class="whitespace-pre-wrap break-words rounded-lg border border-red-500/30 bg-red-500/10 px-3 py-2 text-xs leading-relaxed text-red-300" role="alert">{music.error}</p>{/if}
       </form>
 
       <section class="min-w-0 space-y-5 lg:sticky lg:top-0" aria-label={locale.t("music.results")}>
