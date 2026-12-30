@@ -3,6 +3,9 @@
 ### Characters & NovelAI
 - **One-click character and turnaround sheet from Precise Reference**: added **Create character + sheet** in the **Precise Reference** panel (and a **Character + sheet** shortcut in the active Precise Reference bar above **Generate**) whenever at least one non-Style Precise Reference is active. One click creates a NovelAI character card and queues a 3-view turnaround sheet guided by your active references (preserving positioned Front / Side / Back turnaround slots even with no manual character prompt), then saves the completed sheet as the card picture and Precise Reference ready for **Use** and **Enhance**.
 
+### Maintenance
+- **Security dependency updates**: updated `zbus` to `5.19.2` and `zvariant` to `5.15.2` to address RustSec advisories (`RUSTSEC-2026-0724`, `RUSTSEC-2026-0740`, `RUSTSEC-2026-0741`).
+
 ---
 
 ## What's New in v2.4.31
