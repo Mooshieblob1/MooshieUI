@@ -1,5 +1,12 @@
 # Changelog
 
+## What's New in v2.4.32
+
+### Characters & NovelAI
+- **One-click character and turnaround sheet from Precise Reference**: added **Create character + sheet** in the **Precise Reference** panel (and a **Character + sheet** shortcut in the active Precise Reference bar above **Generate**) whenever at least one non-Style Precise Reference is active. One click creates a NovelAI character card and queues a 3-view turnaround sheet guided by your active references (preserving positioned Front / Side / Back turnaround slots even with no manual character prompt), then saves the completed sheet as the card picture and Precise Reference ready for **Use** and **Enhance**.
+
+---
+
 ## What's New in v2.4.31
 
 ### Video Generation
