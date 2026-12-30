@@ -11,6 +11,13 @@ Apply only to **changed** files; check `+` lines in `git diff HEAD`.
 | No direct `invoke()` or `listen()` from `@tauri-apps/api` (use `ipcInvoke`/`ipcListen`) | ERROR |
 | Tailwind only; no inline `style=` except dynamic values | WARN |
 | `installPipPackage` args must include `==` | ERROR |
+| Use `<Spinner />` (`ui/Spinner.svelte`) instead of hand-rolled CSS rings, Heroicons spinners, or `⟳` glyphs | WARN |
+| Use `<Skeleton />` (`ui/Skeleton.svelte`) instead of bare `"Loading..."` placeholders | WARN |
+| Use `<InfoTip text={...} />` (`ui/InfoTip.svelte`) instead of explanatory `<p>` captions or raw `title=` help | WARN |
+| No colored `border-l-*` accent bars on cards, headers, or alerts | WARN |
+| No nested/stacked modals; mutually exclude child pickers or drill in-place | WARN |
+| Exception-only badges (`18+`, `Beta`, `Recommended`, `Gated`, `NSFW`, errors); keep routine metadata plain inline | WARN |
+| Use `tabular-nums` on dynamic counters/timers/sizes; keep full rows/cards clickable (`<li><div role="button" tabindex="0">`) | WARN |
 
 ## Stores (`src/lib/stores/**/*.svelte.ts`)
 

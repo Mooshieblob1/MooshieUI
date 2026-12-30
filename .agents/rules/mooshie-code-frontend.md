@@ -53,7 +53,16 @@ globs: src/**/*.svelte,src/**/*.svelte.ts,src/**/*.ts
   - `neutral-500` (#737373) → Placeholder, muted text
   - `neutral-300` (#d4d4d4) → Primary text
 - **Accent colors & palettes**: Remapped in `app.css` to `--theme-accent-*`. Default is gold; alternatives (`nord`, `solarized`, `gruvbox`, `catppuccin`, `custom`) set via `data-palette`, plus light mode via `html.light`.
-- **Show, don't tell**: trust concise labels plus tooltips (`InfoTip` / `title`). Do not add explanatory `<p>` help text under controls or descriptive subtitles on model names (mark Full models with an `18+` pill; Curated gets none). Keep group headers and toasts terse.
+- **Show, don't tell**: trust concise labels plus `<InfoTip text={...} />` (`src/lib/components/ui/InfoTip.svelte`, never bare `title=` alone). Do not add explanatory `<p>` help text under controls or descriptive subtitles on model names (mark Full models with an `18+` pill; Curated gets none). Keep group headers and toasts terse.
+- **Strict UI Design Language (Mandatory)**:
+  1. **No colored left borders**: Never put `border-l-*` accent bars on cards, alerts, callouts, headers, or list items (use full bordered boxes or `border-b border-neutral-800/80` hairline dividers; only active-item selection indicators like active lyric/song/TOC rows are exempt).
+  2. **Never nest/stack modals**: Do not open a modal inside another modal or stack mobile drawers over dialogs. Drill down in-place with a back button (`NotificationBell.svelte`) or hide parent modals while child pickers/croppers are active.
+  3. **Plain copy, zero filler**: Short labels, direct headings/toasts, no marketing fluff, no em dashes (`—`) in UI strings.
+  4. **Minimal chrome**: No double outer bezels, nested card-in-card wrappers, or row button walls; separate side-panel sections with hairline dividers and collapse secondary row actions into `···` menus.
+  5. **Exception-only badges**: Reserve pills for `18+`, `Beta`, `Recommended`, `Gated`, `NSFW`, comic warnings, or active detections. Render routine metadata (folders, sizes, runtime, pricing, `"Unsorted"`, `"Absent"`) as plain inline text (` · `).
+  6. **Zero layout shift**: Float transient progress (`ProgressBar`), reserve fixed heights (`h-36` / aspect ratios) for dynamic previews, keep steady disabled `Cancel` slots, and put `tabular-nums` on every counter, timer, percentage, file size, or metric.
+  7. **Full-row click targets**: Make entire list/table rows and navigation cards clickable (`cursor-pointer`, hover state, `Enter`/`Space`, `stopPropagation()` on inner checkboxes/selects/buttons; wrap `<div role="button" tabindex="0">` inside `<li>`, never `role="button"` directly on `<li>`).
+  8. **Single `<Spinner />` and `<Skeleton />` primitives**: Always import `src/lib/components/ui/Spinner.svelte` and `src/lib/components/ui/Skeleton.svelte`; never write inline CSS border-spin rings, Heroicons spinner SVGs, `⟳` glyph spinners, or bare `"Loading..."` placeholders.
 - **Redesign parity**: restyling work must keep full feature parity with existing components (options, limits, interactions).
 - **CivitAI links**: always build model page URLs with `civitaiModelPageUrl()` (`src/lib/utils/civitaiUrl.ts`), never hardcode `civitai.com`.
 - **Hover Reveal**: Use Tailwind `group` + `group-hover:` utility class patterns.
