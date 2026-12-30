@@ -7,7 +7,7 @@ applyTo: "src/lib/components/**"
 ## Styling
 
 - **Tailwind CSS utility classes only.** Do NOT add `<style>` blocks to components.
-- Dark theme only: use `neutral-950`/`900`/`800`/`700` for backgrounds/borders, `neutral-400`/`300`/`50` for text.
+- **Theme variables (dark & light):** use `neutral-950`/`900`/`800`/`700` for backgrounds/borders and `neutral-400`/`300`/`50` for text (themed via CSS variables in `src/app.css`).
 - Accent color: `bg-indigo-600`, `hover:bg-indigo-500` for primary actions.
 - Dynamic classes via ternary in the `class` attribute:
   ```svelte
@@ -18,6 +18,15 @@ applyTo: "src/lib/components/**"
   style="width: {progress.percentage}%"
   ```
 - Hover effects use Tailwind `group`/`group-hover:` pattern for reveal-on-hover UI.
+
+## Strict Design Language (Mandatory)
+
+- **One `<Spinner />` and `<Skeleton />` primitive**: import `src/lib/components/ui/Spinner.svelte` and `src/lib/components/ui/Skeleton.svelte`; never write CSS border-spin rings, Heroicons spinner SVGs, `⟳` glyphs, or bare `"Loading..."` text.
+- **No colored left borders** on cards, alerts, callouts, headers, or list items (active lyric/song/TOC markers only).
+- **Show, don't tell**: no explanatory `<p>`/`<span>` help captions under controls or model subtitles; use `<InfoTip text={...} />` (`src/lib/components/ui/InfoTip.svelte`, portaled popover; never bare `title=`).
+- **No nested/stacked modals**: drill down in-place (`NotificationBell.svelte`) or hide parent modals when child pickers/croppers open. Keep `use:portal` on all `fixed inset-0` overlays.
+- **Minimal chrome & plain copy**: separate side-panel sections with hairline dividers instead of nested cards, move secondary row actions into `···` menus, write terse plain copy without em dashes, and keep badges strictly for exceptions (`18+`, `Beta`, `Recommended`, `Gated`, `NSFW`, errors).
+- **Zero layout shift & clickable full rows**: float transient progress bars, reserve fixed heights on dynamic previews, keep steady disabled `Cancel` slots, apply `tabular-nums` to dynamic counters/sizes/timers, and make whole rows/cards clickable (`<li><div role="button" tabindex="0">`, `Enter`/`Space`, `stopPropagation()` on inner buttons).
 
 ## Store Consumption
 

@@ -56,7 +56,7 @@ cargo clippy                 # Rust lint (run in src-tauri/)
 
 ### Color Palette
 
-**Dark theme only** — no light mode. Colors use Tailwind neutral scale (50–950) with a theme-accent system.
+**Dark and light modes + custom palettes** driven by CSS variables in `src/app.css`. Colors use Tailwind neutral scale (50–950) with a theme-accent system (`data-palette`, plus `html.light`).
 
 ```css
 /* Neutral (backgrounds, borders, text) */
@@ -174,16 +174,20 @@ class="{active
 <input type="checkbox" class="accent-indigo-500" />
 ```
 
-### Section Cards
+### Sections & Cards
+
+Separate generation side-panel sections with hairline dividers inside one flat column (`border-b border-neutral-800/80 last:border-b-0`) rather than nesting card-inside-card borders:
 
 ```svelte
-<section class="rounded-xl border border-neutral-800 bg-neutral-900/60 p-4 space-y-3">
+<div class="border-b border-neutral-800/80 py-3">
   <h2 class="text-xs font-semibold uppercase tracking-wide text-neutral-400">
     Section Title
   </h2>
   <!-- content -->
-</section>
+</div>
 ```
+
+For standalone summary boxes or alerts, use a subtle full border (`rounded-lg border border-neutral-800 bg-neutral-900/60 p-4` or semantic `border-red-500/30 bg-red-500/10`) — **never** a colored `border-l-*` accent bar.
 
 ### Progress Bars
 
@@ -198,11 +202,16 @@ class="{active
 
 **Color coding**: `bg-indigo-500` (generation), `bg-emerald-500` (upscale), `bg-violet-500` (server-side progress).
 
-### Loading Spinners
+### Loading Spinners & Skeletons
+
+Always use the shared primitives — never hand-roll CSS border-spin rings, Heroicons spinning SVGs, `⟳` glyph spinners, or bare `"Loading..."` text:
 
 ```svelte
-<div class="w-4 h-4 border-2 border-neutral-600 border-t-indigo-500 rounded-full animate-spin"></div>
+<Spinner />
+<Skeleton class="aspect-square w-full rounded-lg" />
 ```
+
+(`src/lib/components/ui/Spinner.svelte`, `src/lib/components/ui/Skeleton.svelte`)
 
 ### Separators
 
@@ -216,17 +225,25 @@ class="{active
 
 ### Tooltips (InfoTip)
 
+Always use `<InfoTip text={...} />` (`src/lib/components/ui/InfoTip.svelte`, portaled instant hover/focus/click popover via `use:portal`) — never raw browser `title=` alone or explanatory `<p>` text under controls:
+
 ```svelte
-<span class="inline-flex items-center ml-1">
-  <button type="button"
-    class="w-3.5 h-3.5 rounded-full border border-neutral-600 text-neutral-500
-           hover:border-neutral-400 hover:text-neutral-300 transition-colors
-           inline-flex items-center justify-center text-[9px] leading-none font-medium cursor-help"
-    title="Explanation text">
-    ?
-  </button>
-</span>
+<InfoTip text={locale.t('some.help_key')} />
 ```
+
+### Strict UI Design Language (Mandatory)
+
+All MooshieUI and MooshieUI-Site UI changes must strictly satisfy these 10 rules:
+1. **No colored left borders** on cards, alerts, headers, or list items (active selection indicators like active lyric line, selected song, or active TOC entry only).
+2. **Delete extra text ("show, don't tell")**: no explanatory `<p>`/`<span>` captions under controls or model-name subtitles; move help into `<InfoTip text={...} />`.
+3. **Never nest or stack modals/overlays**: drill down in-place with Back (like `NotificationBell.svelte`) or hide parent modals while child pickers/croppers are active. Keep `use:portal` on every `fixed inset-0` overlay.
+4. **Plain, direct copy**: short labels, terse headers/toasts, no fluff, no em dashes in UI strings.
+5. **Minimal chrome**: no double outer bezels, card-in-card nesting, duplicate footer boxes, or row action walls; move secondary row actions into `···` menus.
+6. **Exception-only badges**: pills only for `18+`, `Beta`, `Recommended`, `Gated`, `NSFW`, comic issue counts, and active detections (Curated gets none; routine metadata stays inline muted text).
+7. **Zero layout shift**: float transient progress bars (`ProgressBar`), reserve fixed preview/frame heights, keep steady disabled `Cancel` slots, use explicit image `width`/`height`, and apply `tabular-nums` on every counter, timer, `%`, or size readout.
+8. **Clickable full rows/cards**: make full list/table rows and navigation cards clickable (`cursor-pointer`, `Enter`/`Space`, `stopPropagation()` on nested controls; wrap `<div role="button" tabindex="0">` inside `<li>`, never `role="button"` directly on `<li>`).
+9. **Real-app patterns**: in-place drill-down views, `···` overflow menus, portaled tooltips, standard keyboard nav.
+10. **One `<Spinner />` and `<Skeleton />` primitive** everywhere.
 
 ### SVG Icons
 
