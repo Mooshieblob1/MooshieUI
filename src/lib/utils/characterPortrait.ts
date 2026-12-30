@@ -447,7 +447,15 @@ export async function generateCharacterPortrait(
   // The character box, while the selected model still takes one. When the
   // model was switched since the dialog opened, or the box was emptied, the
   // character goes back into the main prompt and its UC into the main UC.
-  const box = prompts.character?.positive.trim() && portraitUsesCharacterBox() ? prompts.character : null;
+  // Turnaround sheets still allocate positioned Front/Side/Back slots even
+  // when guided purely by Precise References with an empty character prompt.
+  const usesBox = portraitUsesCharacterBox();
+  const useSheetTurnaroundBox =
+    framing === "sheet" && usesBox && prompts.character != null;
+  const box =
+    (prompts.character?.positive.trim() || useSheetTurnaroundBox) && usesBox
+      ? prompts.character!
+      : null;
   const boxNegative = !!box && !!generation.novelAiModel?.characterNegatives;
   const mainPositive = box ? prompts.positive : joinParts([prompts.positive, prompts.character?.positive ?? ""]);
   const mainNegative = boxNegative

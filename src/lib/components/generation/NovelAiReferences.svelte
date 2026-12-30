@@ -48,10 +48,13 @@
   import { portal } from "../../utils/portal.js";
   import { scrollCapture } from "../../utils/scrollCapture.js";
   import { VIBE_ENCODE_COST } from "../../utils/novelaiCost.js";
+  import { createCharacterWithSheetFromActivePreciseRefs } from "../../utils/characterFromPreciseRefs.js";
+  import { selectActivePreciseRefsForCharacterSheet } from "../../utils/characterFromPreciseRefsLogic.js";
   import { CHECKERBOARD_CLASS } from "../../utils/transparentBackdrop.js";
   import GalleryPickerModal from "../gallery/GalleryPickerModal.svelte";
   import EditableValue from "../ui/EditableValue.svelte";
   import InfoTip from "../ui/InfoTip.svelte";
+  import Spinner from "../ui/Spinner.svelte";
   import NovelAiReferenceSheetPreview from "./NovelAiReferenceSheetPreview.svelte";
   import type { NovelAiDirectorReference, NovelAiVibe, OutputImage } from "../../types/index.js";
 
@@ -123,6 +126,14 @@
     !supportsOutfits && references.some((r) => r.enabled !== false && r.description === NAI_REF_OUTFIT),
   );
   const hasActiveReference = $derived(references.some((r) => r.enabled !== false));
+  const activeSheetRefs = $derived(
+    selectActivePreciseRefsForCharacterSheet(novelAiModel, references, vibes.length),
+  );
+  const canCreateCharacterFromRefs = $derived(
+    activeSheetRefs.hasCharacterRef &&
+      generation.supportsNovelAiPreciseReference &&
+      generation.mode !== "video",
+  );
   const anySupported = $derived(
     generation.supportsNovelAiVibeTransfer || generation.supportsNovelAiPreciseReference,
   );
@@ -864,6 +875,30 @@
             </div>
           </div>
         {/each}
+
+        {#if canCreateCharacterFromRefs}
+          <div class="flex items-center gap-1.5">
+            <button
+              type="button"
+              class="flex-1 h-7 px-2.5 text-[11px] font-medium rounded-md border border-indigo-500/40 bg-indigo-500/15 hover:bg-indigo-500/25 text-indigo-200 transition-colors disabled:opacity-40 disabled:cursor-not-allowed flex items-center justify-center gap-1.5"
+              disabled={savedCharacters.creatingFromPreciseRefs || !generation.checkpoint}
+              onclick={() => void createCharacterWithSheetFromActivePreciseRefs()}
+            >
+              {#if savedCharacters.creatingFromPreciseRefs}
+                <Spinner size="w-3 h-3" />
+                <span>{locale.t("generation.novelai.reference.create_character_sheet_busy")}</span>
+              {:else}
+                <svg xmlns="http://www.w3.org/2000/svg" class="w-3.5 h-3.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M16 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="8.5" cy="7" r="4"/><line x1="20" y1="8" x2="20" y2="14"/><line x1="23" y1="11" x2="17" y2="11"/></svg>
+                <span>{locale.t("generation.novelai.reference.create_character_sheet")}</span>
+              {/if}
+            </button>
+            <InfoTip
+              text={locale.t("generation.novelai.reference.create_character_sheet_tip", {
+                anlas: String(activeSheetRefs.anlas),
+              })}
+            />
+          </div>
+        {/if}
 
         {#if showMultiCharIsolation}
           <div class="rounded-lg border border-neutral-800 bg-neutral-900/40 p-2.5 space-y-2.5">

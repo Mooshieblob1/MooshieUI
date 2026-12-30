@@ -317,6 +317,11 @@ jobs:
           npx esbuild scripts/tests/characterPreciseRef.test.ts --bundle --platform=node --format=esm --outfile="$RUNNER_TEMP/characterPreciseRef.test.mjs" --log-level=warning
           node --test "$RUNNER_TEMP/characterPreciseRef.test.mjs"
 
+      - name: Character from Precise References tests
+        run: |
+          npx esbuild scripts/tests/characterFromPreciseRefs.test.ts --bundle --platform=node --format=esm --outfile="$RUNNER_TEMP/characterFromPreciseRefs.test.mjs" --log-level=warning
+          node --test "$RUNNER_TEMP/characterFromPreciseRefs.test.mjs"
+
       - name: Tagger format tests
         run: |
           npx esbuild scripts/tests/taggerFormat.test.ts --bundle --platform=node --format=esm --outfile="$RUNNER_TEMP/taggerFormat.test.mjs" --log-level=warning
