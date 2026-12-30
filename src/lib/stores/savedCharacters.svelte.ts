@@ -298,6 +298,8 @@ class SavedCharactersStore {
   sortOrder = $state<CharacterSortOrder>(DEFAULT_CHARACTER_SORT_ORDER);
   /** Queued browser/clipboard image waiting for CharactersPanel to run image extraction. */
   pendingImageExtract = $state<{ bytes: Uint8Array; filename: string } | null>(null);
+  /** True while a one-click character + sheet creation from active Precise References is submitting. */
+  creatingFromPreciseRefs = $state(false);
   /**
    * Sample characters already added for this user (see `sampleCharacters.ts`),
    * so one deleted stays deleted. Saved and synced with the cards.
@@ -378,19 +380,12 @@ class SavedCharactersStore {
       .sort((a, b) => b.updatedAt - a.updatedAt);
   }
 
-  /**
-   * Save characters under `architecture` as new cards. Duplicates of saved
-   * cards are sorted out before this by the Characters tab's review; a name
-   * already taken there gets a number so two cards never share one.
-   * Returns how many were added.
-   */
-  saveExtracted(extracted: NewCharacter[], architecture: string): number {
+  private prepareNewCharacters(extracted: NewCharacter[], architecture: string): SavedCharacter[] {
     const now = Date.now();
-    const next = [...this.characters];
     const taken = new Set(
-      next.filter((c) => c.architecture === architecture).map((c) => c.name.toLowerCase()),
+      this.characters.filter((c) => c.architecture === architecture).map((c) => c.name.toLowerCase()),
     );
-    let added = 0;
+    const created: SavedCharacter[] = [];
     for (const item of extracted) {
       let name = item.name.trim();
       for (let n = 2; taken.has(name.toLowerCase()); n++) name = `${item.name.trim()} ${n}`;
@@ -398,7 +393,7 @@ class SavedCharactersStore {
       const cleanRefs = item.preciseReferences ? sanitizePreciseReferences(item.preciseReferences) : [];
       const thumbnail = item.thumbnail ?? null;
       const thumbnailGalleryFilename = thumbnail ? sanitizeGalleryFilename(item.thumbnailGalleryFilename) : undefined;
-      next.push({
+      created.push({
         id: newId(),
         name,
         prompt: item.prompt,
@@ -414,13 +409,34 @@ class SavedCharactersStore {
         createdAt: now,
         updatedAt: now,
       });
-      added++;
     }
-    if (added > 0) {
-      this.characters = next;
+    return created;
+  }
+
+  /**
+   * Create and persist a single character card under `architecture`, returning
+   * the newly created record.
+   */
+  createCharacter(item: NewCharacter, architecture: string): SavedCharacter {
+    const [created] = this.prepareNewCharacters([item], architecture);
+    this.characters = [...this.characters, created];
+    this.saveSettings();
+    return created;
+  }
+
+  /**
+   * Save characters under `architecture` as new cards. Duplicates of saved
+   * cards are sorted out before this by the Characters tab's review; a name
+   * already taken there gets a number so two cards never share one.
+   * Returns how many were added.
+   */
+  saveExtracted(extracted: NewCharacter[], architecture: string): number {
+    const created = this.prepareNewCharacters(extracted, architecture);
+    if (created.length > 0) {
+      this.characters = [...this.characters, ...created];
       this.saveSettings();
     }
-    return added;
+    return created.length;
   }
 
   /** Empty name or prompt keeps the old one; an empty negative clears it. */

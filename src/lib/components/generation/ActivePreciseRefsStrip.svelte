@@ -9,6 +9,9 @@
   import { PRECISE_REFERENCE_COST } from "../../utils/novelaiCost.js";
   import { novelAiBase64ToSrc } from "../../utils/novelaiImage.js";
   import { NAI_REF_CHARACTER, novelAiReferenceLabelKey } from "../../utils/novelaiModels.js";
+  import { createCharacterWithSheetFromActivePreciseRefs } from "../../utils/characterFromPreciseRefs.js";
+  import { selectActivePreciseRefsForCharacterSheet } from "../../utils/characterFromPreciseRefsLogic.js";
+  import Spinner from "../ui/Spinner.svelte";
   import PreciseRefHoverTooltip from "./PreciseRefHoverTooltip.svelte";
 
   interface Props {
@@ -28,6 +31,21 @@
       generation.isNovelAiInfill,
       savedCharacters.characters,
     ),
+  );
+
+  const activeSheetRefs = $derived(
+    selectActivePreciseRefsForCharacterSheet(
+      generation.isNovelAi ? generation.novelAiModel : null,
+      generation.novelaiSettings.director_references,
+      generation.novelaiSettings.vibes.length,
+    ),
+  );
+
+  const canCreateCharacterFromRefs = $derived(
+    activeSheetRefs.hasCharacterRef &&
+      generation.supportsNovelAiPreciseReference &&
+      generation.mode !== "video" &&
+      Boolean(generation.checkpoint),
   );
 
   const targets = $derived(
@@ -119,14 +137,34 @@
             {locale.t("characters.references.anlas_badge", { anlas: String(summary.anlas) })}
           </span>
         </button>
-        {#if summary.count >= 2}
-          <button
-            type="button"
-            onclick={() => { clearHover(); generation.clearNovelAiDirectorReferences(); }}
-            class="shrink-0 text-[10px] text-neutral-400 hover:text-red-300 transition-colors"
-          >
-            {locale.t("generation.novelai.reference.clear_all")}
-          </button>
+        {#if canCreateCharacterFromRefs || summary.count >= 2}
+          <div class="flex items-center gap-2 shrink-0">
+            {#if canCreateCharacterFromRefs}
+              <button
+                type="button"
+                disabled={savedCharacters.creatingFromPreciseRefs}
+                aria-label={locale.t("generation.novelai.reference.create_character_sheet")}
+                onclick={() => { clearHover(); void createCharacterWithSheetFromActivePreciseRefs(); }}
+                class="inline-flex h-4 items-center gap-1 text-[10px] font-medium text-indigo-300 hover:text-indigo-200 disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
+              >
+                {#if savedCharacters.creatingFromPreciseRefs}
+                  <Spinner size="w-2.5 h-2.5" />
+                  <span>{locale.t("generation.novelai.reference.create_character_sheet_busy")}</span>
+                {:else}
+                  <span>{locale.t("generation.novelai.reference.create_character_sheet_short")}</span>
+                {/if}
+              </button>
+            {/if}
+            {#if summary.count >= 2}
+              <button
+                type="button"
+                onclick={() => { clearHover(); generation.clearNovelAiDirectorReferences(); }}
+                class="shrink-0 text-[10px] text-neutral-400 hover:text-red-300 transition-colors"
+              >
+                {locale.t("generation.novelai.reference.clear_all")}
+              </button>
+            {/if}
+          </div>
         {/if}
       </div>
       <div class="flex flex-wrap gap-1">
