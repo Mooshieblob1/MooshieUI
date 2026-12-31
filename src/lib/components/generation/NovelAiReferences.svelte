@@ -48,7 +48,7 @@
   import { portal } from "../../utils/portal.js";
   import { scrollCapture } from "../../utils/scrollCapture.js";
   import { VIBE_ENCODE_COST } from "../../utils/novelaiCost.js";
-  import { createCharacterWithSheetFromActivePreciseRefs } from "../../utils/characterFromPreciseRefs.js";
+  import { openCreateCharacterSheetModal } from "../../utils/characterFromPreciseRefs.js";
   import { selectActivePreciseRefsForCharacterSheet } from "../../utils/characterFromPreciseRefsLogic.js";
   import { CHECKERBOARD_CLASS } from "../../utils/transparentBackdrop.js";
   import GalleryPickerModal from "../gallery/GalleryPickerModal.svelte";
@@ -882,7 +882,7 @@
               type="button"
               class="flex-1 h-7 px-2.5 text-[11px] font-medium rounded-md border border-indigo-500/40 bg-indigo-500/15 hover:bg-indigo-500/25 text-indigo-200 transition-colors disabled:opacity-40 disabled:cursor-not-allowed flex items-center justify-center gap-1.5"
               disabled={savedCharacters.creatingFromPreciseRefs || !generation.checkpoint}
-              onclick={() => void createCharacterWithSheetFromActivePreciseRefs()}
+              onclick={() => openCreateCharacterSheetModal()}
             >
               {#if savedCharacters.creatingFromPreciseRefs}
                 <Spinner size="w-3 h-3" />
@@ -893,9 +893,7 @@
               {/if}
             </button>
             <InfoTip
-              text={locale.t("generation.novelai.reference.create_character_sheet_tip", {
-                anlas: String(activeSheetRefs.anlas),
-              })}
+              text={locale.t("generation.novelai.reference.create_character_sheet_tip")}
             />
           </div>
         {/if}

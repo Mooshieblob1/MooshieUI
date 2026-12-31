@@ -1,11 +1,10 @@
 /**
- * Pure helpers for creating a saved NovelAI character card and 3-view
+ * Pure helpers for creating a saved NovelAI character card and 3-view or 4-view
  * turnaround character sheet from currently active Precise References.
  *
  * Leaf util with zero store or Svelte imports so Node `node:test` can bundle
  * and run it directly.
  */
-import { boxCharacters } from "./characterExtract.js";
 import type { DirectorRefEntry } from "./characterPreciseRefLogic.js";
 import { promptTags } from "./galleryCharacters.js";
 import { PRECISE_REFERENCE_COST } from "./novelaiCost.js";
@@ -24,18 +23,20 @@ export interface ActiveSheetPreciseRefsResult {
   anlas: number;
 }
 
-/** Derived name, saved card prompts, and sheet generation prompts. */
+/** Derived name, saved card prompts, and genericised sheet generation prompts. */
 export interface CharacterFromRefsDraft {
   name: string;
   /** Always non-empty so CharacterEditModal Save and card Use work immediately. */
   prompt: string;
   negative: string;
-  /** Passed to `referencePrompts(..., "sheet", ...)`; empty string when purely PR-guided. */
+  /** Generic subject tag (`1girl`/`1boy`/`1other`) or empty string for PR-only sheet posing. */
   sheetPrompt: string;
   sheetNegative: string;
 }
 
 const SUBJECT_TAG_RE = /^(\d+\+?\s*)?(girl|boy|other)s?$/;
+const PROSE_FEMALE_RE = /\b(?:girl|girls|woman|women|lady|ladies|female)\b/i;
+const PROSE_MALE_RE = /\b(?:boy|boys|man|men|male)\b/i;
 
 /**
  * Filter active NovelAI `director_references` eligible to guide creating a
@@ -74,8 +75,62 @@ export function selectActivePreciseRefsForCharacterSheet(
 }
 
 /**
+ * Partition active Precise References into character/outfit references and
+ * Style Precise References (`NAI_REF_STYLE`). Disabled or empty items are skipped.
+ */
+export function splitSheetPreciseRefs(refs: readonly DirectorRefEntry[]): {
+  characterRefs: DirectorRefEntry[];
+  styleRefs: DirectorRefEntry[];
+} {
+  const characterRefs: DirectorRefEntry[] = [];
+  const styleRefs: DirectorRefEntry[] = [];
+  for (const r of refs) {
+    if (r.enabled === false || !r.image || !r.image.trim()) continue;
+    if (novelAiReferenceBaseType(r.description) === NAI_REF_STYLE) {
+      styleRefs.push(r);
+    } else {
+      characterRefs.push(r);
+    }
+  }
+  return { characterRefs, styleRefs };
+}
+
+/**
+ * Combine character Precise References with Style Precise References for a
+ * turnaround sheet, keeping character refs first, coercing appended style refs
+ * to `NAI_REF_STYLE`, deduplicating repeated style images, and enforcing `max`.
+ */
+export function mergeSheetPreciseRefs(
+  characterRefs: readonly DirectorRefEntry[],
+  styleRefs: readonly DirectorRefEntry[],
+  max = NOVELAI_MAX_DIRECTOR_REFERENCES,
+): DirectorRefEntry[] {
+  const limit = Math.max(0, Math.trunc(max));
+  const out: DirectorRefEntry[] = [];
+  for (const r of characterRefs) {
+    if (out.length >= limit) break;
+    if (r.enabled === false || !r.image || !r.image.trim()) continue;
+    out.push({ ...r });
+  }
+  const seenStyleImages = new Set<string>();
+  for (const r of styleRefs) {
+    if (out.length >= limit) break;
+    if (r.enabled === false || !r.image || !r.image.trim()) continue;
+    if (seenStyleImages.has(r.image)) continue;
+    seenStyleImages.add(r.image);
+    out.push({
+      ...r,
+      description: NAI_REF_STYLE,
+      enabled: true,
+    });
+  }
+  return out;
+}
+
+/**
  * Detect a single unambiguous subject count tag (`1girl`, `1boy`, `1other`)
- * from `prompt`. Returns `null` when zero or multiple distinct genders appear.
+ * from `prompt` (tags or prose). Returns `null` when zero or multiple
+ * distinct genders appear.
  */
 export function detectSingleSubjectTag(prompt: string): "1girl" | "1boy" | "1other" | null {
   if (!prompt.trim()) return null;
@@ -102,14 +157,26 @@ export function detectSingleSubjectTag(prompt: string): "1girl" | "1boy" | "1oth
     }
   }
 
+  if (genders.size === 0) {
+    const prose = prompt.replace(/_/g, " ");
+    if (PROSE_FEMALE_RE.test(prose)) {
+      genders.add("girl");
+    }
+    if (PROSE_MALE_RE.test(prose)) {
+      genders.add("boy");
+    }
+  }
+
   if (genders.size !== 1) return null;
   const [only] = genders;
   return only === "girl" ? "1girl" : only === "boy" ? "1boy" : "1other";
 }
 
 /**
- * Build initial character card metadata and turnaround-sheet prompts from the
- * currently active Precise References and scene context.
+ * Build initial character card metadata and genericised turnaround-sheet
+ * prompts from the currently active Precise References and scene context.
+ * Scene, pose, action, prop, and expression text are stripped from the sheet
+ * prompt so generation only asks for turnaround views guided by the PRs.
  */
 export function buildCharacterDraftFromPreciseRefs(input: {
   activeRefs: readonly DirectorRefEntry[];
@@ -158,7 +225,7 @@ export function buildCharacterDraftFromPreciseRefs(input: {
     }
   }
 
-  // Priority 1: matching active NovelAI character box.
+  // Resolve targeted/single enabled NovelAI character box solely for subject detection.
   const explicitIndices = new Set<number>();
   for (const r of nonStyleRefs) {
     if (
@@ -187,53 +254,29 @@ export function buildCharacterDraftFromPreciseRefs(input: {
     }
   }
 
-  if (candidateBox) {
-    const cleaned = boxCharacters([
-      { prompt: candidateBox.prompt, negative: candidateBox.negative_prompt },
-    ]);
-    const boxPrompt = cleaned[0]?.prompt.trim() ?? "";
-    const boxNegative = cleaned[0]?.negative.trim() ?? "";
-    if (boxPrompt) {
-      return {
-        name,
-        prompt: boxPrompt,
-        negative: boxNegative,
-        sheetPrompt: boxPrompt,
-        sheetNegative: boxNegative,
-      };
-    }
-  }
+  const subject =
+    (candidateBox ? detectSingleSubjectTag(candidateBox.prompt) : null) ??
+    (linkedCard ? detectSingleSubjectTag(linkedCard.prompt) : null) ??
+    detectSingleSubjectTag(input.positivePrompt);
 
-  // Priority 2: single linked saved character.
+  const sheetPrompt = subject ?? "";
+  const sheetNegative = "";
+
   if (linkedCard?.prompt.trim()) {
-    const prompt = linkedCard.prompt.trim();
-    const negative = linkedCard.negative.trim();
     return {
       name,
-      prompt,
-      negative,
-      sheetPrompt: prompt,
-      sheetNegative: negative,
-    };
-  }
-
-  // Priority 3: single subject tag from positive prompt, else PR-guided fallback.
-  const subject = detectSingleSubjectTag(input.positivePrompt);
-  if (subject) {
-    return {
-      name,
-      prompt: subject,
-      negative: "",
-      sheetPrompt: subject,
-      sheetNegative: "",
+      prompt: linkedCard.prompt.trim(),
+      negative: linkedCard.negative.trim(),
+      sheetPrompt,
+      sheetNegative,
     };
   }
 
   return {
     name,
-    prompt: "character",
+    prompt: subject ?? "character",
     negative: "",
-    sheetPrompt: "",
-    sheetNegative: "",
+    sheetPrompt,
+    sheetNegative,
   };
 }

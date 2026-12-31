@@ -65,6 +65,8 @@
   import type { ContextMenuItem } from "../ui/ContextMenu.svelte";
   import InterrogateModal from "./InterrogateModal.svelte";
   import NovelAiImportModal from "./NovelAiImportModal.svelte";
+  import CreateCharacterSheetModal from "./CreateCharacterSheetModal.svelte";
+  import { OPEN_CREATE_CHARACTER_SHEET_EVENT } from "../../utils/characterFromPreciseRefs.js";
   import { interrogateGalleryImage, interrogateImage } from "../../utils/api.js";
   import { ipcListen, isTauri } from "../../utils/ipc.js";
   import { progress } from "../../stores/progress.svelte.js";
@@ -131,6 +133,7 @@
   let imagePasteTarget = $state<"input" | "mask" | null>(null);
   let promptsSectionOpen = $state(true);
   let regionalPromptModalOpen = $state(false);
+  let createCharacterSheetOpen = $state(false);
 
   /** Which section (or "preview") currently has an image dragged over it */
   let metadataDropTarget = $state<string | null>(null);
@@ -610,6 +613,17 @@
     };
     window.addEventListener("mooshie:open-characters-panel", handler);
     return () => window.removeEventListener("mooshie:open-characters-panel", handler);
+  });
+
+  $effect(() => {
+    const handler = () => {
+      showInterrogateModal = false;
+      regionalPromptModalOpen = false;
+      mobileBottomPeek = null;
+      createCharacterSheetOpen = true;
+    };
+    window.addEventListener(OPEN_CREATE_CHARACTER_SHEET_EVENT, handler);
+    return () => window.removeEventListener(OPEN_CREATE_CHARACTER_SHEET_EVENT, handler);
   });
 
   let collapseSaveTimer: ReturnType<typeof setTimeout> | null = null;
@@ -3006,6 +3020,10 @@
 
   {#if regionalPromptModalOpen}
     <RegionalPromptModal onclose={() => (regionalPromptModalOpen = false)} />
+  {/if}
+
+  {#if createCharacterSheetOpen}
+    <CreateCharacterSheetModal onclose={() => { createCharacterSheetOpen = false; }} />
   {/if}
 
   <!-- Staged by any drop or paste of a NovelAI image, wherever it landed. -->
