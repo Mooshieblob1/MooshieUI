@@ -3,7 +3,9 @@ import test from "node:test";
 import {
   buildCharacterDraftFromPreciseRefs,
   detectSingleSubjectTag,
+  mergeSheetPreciseRefs,
   selectActivePreciseRefsForCharacterSheet,
+  splitSheetPreciseRefs,
 } from "../../src/lib/utils/characterFromPreciseRefsLogic.ts";
 import { buildTurnaroundCharacterSlots } from "../../src/lib/utils/portraitCharacterBox.ts";
 import { PRECISE_REFERENCE_COST } from "../../src/lib/utils/novelaiCost.ts";
@@ -84,17 +86,20 @@ test("selectActivePreciseRefsForCharacterSheet gates unsupported models, vibes, 
   assert.equal(capped.anlas, 8 * PRECISE_REFERENCE_COST);
 });
 
-test("detectSingleSubjectTag identifies single unambiguous gender subjects", () => {
+test("detectSingleSubjectTag identifies single unambiguous gender subjects in tags and prose", () => {
   assert.equal(detectSingleSubjectTag("1girl, cafe, warm sunlight"), "1girl");
   assert.equal(detectSingleSubjectTag("girl, long silver hair"), "1girl");
   assert.equal(detectSingleSubjectTag("1boy, knight armor"), "1boy");
   assert.equal(detectSingleSubjectTag("1other, android"), "1other");
+  assert.equal(detectSingleSubjectTag("A young woman sitting at a cafe holding tea"), "1girl");
+  assert.equal(detectSingleSubjectTag("A young man leaning against a railing"), "1boy");
+  assert.equal(detectSingleSubjectTag("a girl talking to a boy on a bridge"), null);
   assert.equal(detectSingleSubjectTag("1girl, 1boy, holding hands"), null);
   assert.equal(detectSingleSubjectTag("sunny street, bench"), null);
   assert.equal(detectSingleSubjectTag(""), null);
 });
 
-test("buildCharacterDraftFromPreciseRefs resolves box override, linked card, prompt subject, and PR-only fallback", () => {
+test("buildCharacterDraftFromPreciseRefs genericises sheetPrompt and avoids copying scene box text", () => {
   const saved = [
     {
       id: "c1",
@@ -113,52 +118,58 @@ test("buildCharacterDraftFromPreciseRefs resolves box override, linked card, pro
   ];
   const formatDefaultName = (n: number) => `Character ${n}`;
 
-  // Priority 1a: explicit target_character_index takes targeted box and cleans count/quality tags.
+  // Priority 1a: explicit target_character_index detects subject only; strips scene, pose, action, prop, and negative text.
   const fromExplicitBox = buildCharacterDraftFromPreciseRefs({
     activeRefs: [
       mkRef({ description: NAI_REF_CHARACTER_STYLE, target_character_index: 1, source_character_id: "c2" }),
     ],
-    positivePrompt: "2girls, street",
-    negativePrompt: "",
+    positivePrompt: "2girls, street, rain",
+    negativePrompt: "crowd",
     novelAiCharacters: [
-      { prompt: "girl, dark hair, masterpiece", negative_prompt: "lowres", enabled: true },
-      { prompt: "1girl, green hair, green eyes, masterpiece, hoodie", negative_prompt: "watermark, glasses", enabled: true },
+      { prompt: "girl, dark hair, masterpiece, sitting on bench", negative_prompt: "lowres", enabled: true },
+      {
+        prompt: "1girl, green hair, green eyes, masterpiece, hoodie, holding coffee cup, cafe",
+        negative_prompt: "watermark, glasses, umbrella",
+        enabled: true,
+      },
     ],
     savedCharacters: saved,
     targetArchitecture: "novelai",
     formatDefaultName,
   });
   assert.equal(fromExplicitBox.name, "Yue");
-  assert.equal(fromExplicitBox.prompt, "green hair, green eyes, hoodie");
-  assert.equal(fromExplicitBox.negative, "glasses");
-  assert.equal(fromExplicitBox.sheetPrompt, "green hair, green eyes, hoodie");
-  assert.equal(fromExplicitBox.sheetNegative, "glasses");
+  assert.equal(fromExplicitBox.prompt, "1girl, blonde hair, crimson eyes, vampire");
+  assert.equal(fromExplicitBox.negative, "sunglasses");
+  assert.equal(fromExplicitBox.sheetPrompt, "1girl");
+  assert.equal(fromExplicitBox.sheetNegative, "");
 
-  // Priority 1b: single enabled non-empty box picked when no explicit target index exists.
-  const fromSingleEnabledBox = buildCharacterDraftFromPreciseRefs({
+  // Priority 1b: unlinked single enabled prose box resolves generic subject tag without copying scene/pose text onto card or sheet.
+  const fromSingleProseBox = buildCharacterDraftFromPreciseRefs({
     activeRefs: [mkRef({ description: NAI_REF_CHARACTER })],
     positivePrompt: "",
     negativePrompt: "",
     novelAiCharacters: [
-      { prompt: "girl, pink hair, beret", negative_prompt: "monochrome", enabled: true },
+      { prompt: "A young woman sitting on a wooden bench drinking coffee in autumn rain", negative_prompt: "monochrome, umbrella", enabled: true },
       { prompt: "boy, unused", negative_prompt: "", enabled: false },
     ],
     savedCharacters: saved,
     targetArchitecture: "novelai",
     formatDefaultName,
   });
-  assert.equal(fromSingleEnabledBox.name, "Character 2");
-  assert.equal(fromSingleEnabledBox.prompt, "girl, pink hair, beret");
-  assert.equal(fromSingleEnabledBox.negative, "monochrome");
+  assert.equal(fromSingleProseBox.name, "Character 2");
+  assert.equal(fromSingleProseBox.prompt, "1girl");
+  assert.equal(fromSingleProseBox.negative, "");
+  assert.equal(fromSingleProseBox.sheetPrompt, "1girl");
+  assert.equal(fromSingleProseBox.sheetNegative, "");
 
-  // Priority 2: single shared source_character_id inherits linked card prompt when no single box applies.
+  // Priority 2: single shared source_character_id inherits linked card prompt/negative while sheet remains genericised.
   const fromLinkedCard = buildCharacterDraftFromPreciseRefs({
     activeRefs: [
       mkRef({ source_character_id: "c2" }),
       mkRef({ description: NAI_REF_STYLE }),
     ],
     positivePrompt: "1girl, forest",
-    negativePrompt: "",
+    negativePrompt: "fog",
     novelAiCharacters: [],
     savedCharacters: saved,
     targetArchitecture: "novelai",
@@ -167,13 +178,14 @@ test("buildCharacterDraftFromPreciseRefs resolves box override, linked card, pro
   assert.equal(fromLinkedCard.name, "Yue");
   assert.equal(fromLinkedCard.prompt, "1girl, blonde hair, crimson eyes, vampire");
   assert.equal(fromLinkedCard.negative, "sunglasses");
-  assert.equal(fromLinkedCard.sheetPrompt, "1girl, blonde hair, crimson eyes, vampire");
+  assert.equal(fromLinkedCard.sheetPrompt, "1girl");
+  assert.equal(fromLinkedCard.sheetNegative, "");
 
   // Priority 3a: unlinked refs + positivePrompt with single gender tag uses count tag and next free sequential name.
   const fromPromptSubject = buildCharacterDraftFromPreciseRefs({
     activeRefs: [mkRef()],
-    positivePrompt: "1girl, cafe",
-    negativePrompt: "",
+    positivePrompt: "1girl, cafe, sitting",
+    negativePrompt: "tea",
     novelAiCharacters: [],
     savedCharacters: saved,
     targetArchitecture: "novelai",
@@ -183,6 +195,7 @@ test("buildCharacterDraftFromPreciseRefs resolves box override, linked card, pro
   assert.equal(fromPromptSubject.prompt, "1girl");
   assert.equal(fromPromptSubject.sheetPrompt, "1girl");
   assert.equal(fromPromptSubject.negative, "");
+  assert.equal(fromPromptSubject.sheetNegative, "");
 
   // Priority 3b: unlinked refs + empty prompt uses non-empty card fallback and empty sheetPrompt for PR-only turnaround.
   const fromPrOnly = buildCharacterDraftFromPreciseRefs({
@@ -200,23 +213,76 @@ test("buildCharacterDraftFromPreciseRefs resolves box override, linked card, pro
   assert.equal(fromPrOnly.sheetNegative, "");
 });
 
-test("buildTurnaroundCharacterSlots handles empty PR-only characterPrompt without leading commas", () => {
-  const slots = buildTurnaroundCharacterSlots({
-    characterPrompt: "",
-    characterNegative: "",
-    expression: "",
-    style: "tags",
-    views: 3,
-    includeNegative: true,
-  });
-  assert.equal(slots.length, 3);
+test("splitSheetPreciseRefs and mergeSheetPreciseRefs prioritize character refs, coerce style PRs, deduplicate, and enforce cap", () => {
+  const split = splitSheetPreciseRefs([
+    mkRef({ image: "char-1", description: NAI_REF_CHARACTER }),
+    mkRef({ image: "style-1", description: NAI_REF_STYLE }),
+    mkRef({ image: "outfit-1", description: NAI_REF_OUTFIT }),
+    mkRef({ image: "disabled", description: NAI_REF_STYLE, enabled: false }),
+    mkRef({ image: "   ", description: NAI_REF_CHARACTER }),
+  ]);
   assert.deepEqual(
-    slots.map((s) => s.center.x),
-    [0.18, 0.5, 0.82],
+    split.characterRefs.map((r) => r.image),
+    ["char-1", "outfit-1"],
   );
-  for (const slot of slots) {
-    assert.ok(slot.prompt.length > 0);
-    assert.ok(!slot.prompt.startsWith(","));
-    assert.ok(slot.negative_prompt.length > 0);
+  assert.deepEqual(
+    split.styleRefs.map((r) => r.image),
+    ["style-1"],
+  );
+
+  const merged = mergeSheetPreciseRefs(
+    [
+      mkRef({ image: "c1", description: NAI_REF_CHARACTER }),
+      mkRef({ image: "c2", description: NAI_REF_CHARACTER_MAIN_OUTFIT }),
+      mkRef({ image: "c-disabled", description: NAI_REF_CHARACTER, enabled: false }),
+    ],
+    [
+      mkRef({ image: "s1", description: NAI_REF_CHARACTER, strength: 0.7 }),
+      mkRef({ image: "s1", description: NAI_REF_STYLE, strength: 0.5 }),
+      mkRef({ image: "s2", description: NAI_REF_STYLE }),
+      mkRef({ image: "s-empty", description: NAI_REF_STYLE, enabled: false }),
+      mkRef({ image: "s3", description: NAI_REF_STYLE }),
+    ],
+    4,
+  );
+  assert.equal(merged.length, 4);
+  assert.deepEqual(
+    merged.map((r) => [r.image, r.description]),
+    [
+      ["c1", NAI_REF_CHARACTER],
+      ["c2", NAI_REF_CHARACTER_MAIN_OUTFIT],
+      ["s1", NAI_REF_STYLE],
+      ["s2", NAI_REF_STYLE],
+    ],
+  );
+  assert.equal(merged[2].strength, 0.7);
+});
+
+test("buildTurnaroundCharacterSlots produces view-only 3-view and 4-view slots on genericised prompts", () => {
+  for (const [charPrompt, views, expectedXs] of [
+    ["girl", 3, [0.18, 0.5, 0.82]],
+    ["girl", 4, [0.14, 0.38, 0.62, 0.86]],
+    ["", 3, [0.18, 0.5, 0.82]],
+    ["", 4, [0.14, 0.38, 0.62, 0.86]],
+  ] as const) {
+    const slots = buildTurnaroundCharacterSlots({
+      characterPrompt: charPrompt,
+      characterNegative: "",
+      expression: "",
+      style: "tags",
+      views,
+      includeNegative: true,
+    });
+    assert.equal(slots.length, views);
+    assert.deepEqual(
+      slots.map((s) => s.center.x),
+      [...expectedXs],
+    );
+    for (const slot of slots) {
+      assert.ok(slot.prompt.length > 0);
+      assert.ok(!slot.prompt.startsWith(","));
+      assert.ok(slot.negative_prompt.length > 0);
+      assert.ok(slot.prompt.includes("standing, full body"));
+    }
   }
 });

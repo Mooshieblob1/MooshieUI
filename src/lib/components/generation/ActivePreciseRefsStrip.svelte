@@ -9,7 +9,7 @@
   import { PRECISE_REFERENCE_COST } from "../../utils/novelaiCost.js";
   import { novelAiBase64ToSrc } from "../../utils/novelaiImage.js";
   import { NAI_REF_CHARACTER, novelAiReferenceLabelKey } from "../../utils/novelaiModels.js";
-  import { createCharacterWithSheetFromActivePreciseRefs } from "../../utils/characterFromPreciseRefs.js";
+  import { openCreateCharacterSheetModal } from "../../utils/characterFromPreciseRefs.js";
   import { selectActivePreciseRefsForCharacterSheet } from "../../utils/characterFromPreciseRefsLogic.js";
   import Spinner from "../ui/Spinner.svelte";
   import PreciseRefHoverTooltip from "./PreciseRefHoverTooltip.svelte";
@@ -144,7 +144,7 @@
                 type="button"
                 disabled={savedCharacters.creatingFromPreciseRefs}
                 aria-label={locale.t("generation.novelai.reference.create_character_sheet")}
-                onclick={() => { clearHover(); void createCharacterWithSheetFromActivePreciseRefs(); }}
+                onclick={() => { clearHover(); openCreateCharacterSheetModal(); }}
                 class="inline-flex h-4 items-center gap-1 text-[10px] font-medium text-indigo-300 hover:text-indigo-200 disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
               >
                 {#if savedCharacters.creatingFromPreciseRefs}
