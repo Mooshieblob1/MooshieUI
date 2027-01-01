@@ -71,15 +71,55 @@
     }
     return map;
   });
+  const cardById = $derived(
+    new Map<string, SavedCharacter>(savedCharacters.characters.map((c) => [c.id, c])),
+  );
   const activePrCards = $derived.by(() => {
     if (activePrSummary.characterIds.length === 0) return [];
     const activeIds = new Set(activePrSummary.characterIds);
     return savedCharacters.characters.filter((c) => activeIds.has(c.id));
   });
+  const activeStitchedPr = $derived(
+    activePrSummary.items.find((item) => item.stitchedTemporary) ?? null,
+  );
+  const enabledOrdinalByBox = $derived.by(() => {
+    let nextOrdinal = 0;
+    return characters.map((c) => {
+      if (c.enabled && c.prompt.trim() !== "") {
+        return nextOrdinal++;
+      }
+      return -1;
+    });
+  });
+  const stitchedSlotByBox = $derived(
+    characters.map((character, index) => {
+      if (!activeStitchedPr || !character.enabled || !character.prompt.trim()) {
+        return null;
+      }
+      const ids = activeStitchedPr.stitchedCharacterIds ?? [];
+      const labels = activeStitchedPr.stitchedCharacterLabels ?? [];
+      let slotIdx = character.source_character_id ? ids.indexOf(character.source_character_id) : -1;
+      if (slotIdx === -1) {
+        const ord = enabledOrdinalByBox[index] ?? -1;
+        if (ord >= 0 && ord < labels.length) slotIdx = ord;
+      }
+      if (slotIdx === -1) return null;
+      const bound = character.source_character_id ? cardById.get(character.source_character_id) : null;
+      const label =
+        labels[slotIdx]?.trim() ||
+        bound?.name.trim() ||
+        locale.t("generation.novelai.characters.label", { index: String(index + 1) });
+      return { label, item: activeStitchedPr };
+    }),
+  );
   const matchedPrCardsByBox = $derived(
     characters.map((character) => {
       if (!character.enabled || !character.prompt.trim() || activePrCards.length === 0) {
         return [];
+      }
+      if (character.source_character_id && activePrMetaByCharId.has(character.source_character_id)) {
+        const direct = cardById.get(character.source_character_id);
+        if (direct) return [direct];
       }
       return matchCharacterCardsInText(activePrCards, [], {
         base: "",
@@ -88,15 +128,20 @@
     }),
   );
   let hoveredBoxPrAnchor = $state<HTMLElement | null>(null);
-  let hoveredBoxPrCharId = $state<string | null>(null);
-  const hoveredBoxPrItems = $derived(
-    hoveredBoxPrCharId
-      ? activePrSummary.items.filter((item) => item.characterId === hoveredBoxPrCharId)
-      : [],
-  );
+  let hoveredBoxPrKey = $state<{ charId?: string; itemIndex?: number } | null>(null);
+  const hoveredBoxPrItems = $derived.by(() => {
+    if (!hoveredBoxPrKey) return [];
+    if (hoveredBoxPrKey.itemIndex !== undefined) {
+      return activePrSummary.items.filter((item) => item.index === hoveredBoxPrKey?.itemIndex);
+    }
+    if (hoveredBoxPrKey.charId) {
+      return activePrSummary.items.filter((item) => item.characterId === hoveredBoxPrKey?.charId);
+    }
+    return [];
+  });
   function clearBoxPrHover() {
     hoveredBoxPrAnchor = null;
-    hoveredBoxPrCharId = null;
+    hoveredBoxPrKey = null;
   }
 
   let swapIndex = $state<number | null>(null);
@@ -120,6 +165,21 @@
     );
     const toast = formatCharacterReferenceToast(card.name, refRes);
     if (toast) gallery.showToast(locale.t(toast.key, toast.params), toast.type);
+  }
+
+  function findCardForSwap(box: (typeof characters)[number] | undefined): SavedCharacter | null {
+    if (!box) return null;
+    if (box.source_character_id) {
+      const bound = cardById.get(box.source_character_id);
+      if (bound) return bound;
+    }
+    if (!box.prompt.trim()) return null;
+    return (
+      matchCharacterCardsInText(savedCharacters.currentCharacters, [], {
+        base: "",
+        characters: [box.prompt],
+      })[0] ?? null
+    );
   }
 
   function isolateOutfits() {
@@ -168,6 +228,8 @@
 
     {#each characters as character, index (index)}
       {@const matchedPrCards = matchedPrCardsByBox[index] ?? []}
+      {@const stitchedSlot = stitchedSlotByBox[index] ?? null}
+      {@const boundCard = character.source_character_id ? cardById.get(character.source_character_id) ?? null : null}
       <div class="rounded-lg border border-neutral-800 bg-neutral-900/60 p-3 space-y-2">
         <div class="flex items-center justify-between gap-2">
           <div class="flex min-w-0 flex-wrap items-center gap-1.5">
@@ -183,23 +245,41 @@
               />
               {locale.t("generation.novelai.characters.label", { index: String(index + 1) })}
             </label>
-            {#each matchedPrCards as prCard (prCard.id)}
-              {@const prMeta = activePrMetaByCharId.get(prCard.id)}
-              {#if prMeta}
-                <!-- svelte-ignore a11y_no_static_element_interactions -->
-                <span
-                  class="inline-flex max-w-40 items-center gap-1 rounded-full border border-amber-500/50 bg-amber-500/15 px-1.5 py-px text-[10px] font-medium text-amber-200"
-                  onmouseenter={(e) => {
-                    hoveredBoxPrAnchor = e.currentTarget;
-                    hoveredBoxPrCharId = prCard.id;
-                  }}
-                  onmouseleave={clearBoxPrHover}
-                >
-                  <img src={novelAiBase64ToSrc(prMeta.image)} alt="" class="h-3.5 w-3.5 shrink-0 rounded-sm object-cover" />
-                  <span class="truncate">{locale.t("characters.references.pill_label")}: {prCard.name}</span>
-                </span>
+            {#if stitchedSlot}
+              <!-- svelte-ignore a11y_no_static_element_interactions -->
+              <span
+                class="inline-flex max-w-40 items-center gap-1 rounded-full border border-amber-500/50 bg-amber-500/15 px-1.5 py-px text-[10px] font-medium text-amber-200"
+                onmouseenter={(e) => {
+                  hoveredBoxPrAnchor = e.currentTarget;
+                  hoveredBoxPrKey = { itemIndex: stitchedSlot.item.index };
+                }}
+                onmouseleave={clearBoxPrHover}
+              >
+                <img src={novelAiBase64ToSrc(stitchedSlot.item.image)} alt="" class="h-3.5 w-3.5 shrink-0 rounded-sm object-cover" />
+                <span class="truncate">{locale.t("characters.references.pill_label")}: {stitchedSlot.label}</span>
+              </span>
+            {:else}
+              {#each matchedPrCards as prCard (prCard.id)}
+                {@const prMeta = activePrMetaByCharId.get(prCard.id)}
+                {#if prMeta}
+                  <!-- svelte-ignore a11y_no_static_element_interactions -->
+                  <span
+                    class="inline-flex max-w-40 items-center gap-1 rounded-full border border-amber-500/50 bg-amber-500/15 px-1.5 py-px text-[10px] font-medium text-amber-200"
+                    onmouseenter={(e) => {
+                      hoveredBoxPrAnchor = e.currentTarget;
+                      hoveredBoxPrKey = { charId: prCard.id };
+                    }}
+                    onmouseleave={clearBoxPrHover}
+                  >
+                    <img src={novelAiBase64ToSrc(prMeta.image)} alt="" class="h-3.5 w-3.5 shrink-0 rounded-sm object-cover" />
+                    <span class="truncate">{locale.t("characters.references.pill_label")}: {prCard.name}</span>
+                  </span>
+                {/if}
+              {/each}
+              {#if boundCard && !matchedPrCards.some((c) => c.id === boundCard.id)}
+                <span class="max-w-36 truncate text-[11px] text-neutral-400">· {boundCard.name}</span>
               {/if}
-            {/each}
+            {/if}
           </div>
           <div class="flex items-center gap-1">
             {#if savedCharacters.currentCharacters.length > 0}
@@ -292,13 +372,7 @@
 />
 
 {#if swapIndex !== null}
-  {@const targetBox = characters[swapIndex]}
-  {@const currentCard = targetBox?.prompt.trim()
-    ? matchCharacterCardsInText(savedCharacters.currentCharacters, [], {
-        base: "",
-        characters: [targetBox.prompt],
-      })[0] ?? null
-    : null}
+  {@const currentCard = findCardForSwap(characters[swapIndex])}
   <CharacterPickerModal
     characters={savedCharacters.currentCharacters}
     selectedId={currentCard?.id ?? null}
