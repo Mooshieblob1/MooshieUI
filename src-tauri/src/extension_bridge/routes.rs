@@ -62,6 +62,7 @@ const CHECKABLE_MODEL_CATEGORIES: &[&str] = &[
     "text_encoders",
     "upscale_models",
     "latent_upscale_models",
+    "audio_encoders",
     "unet",
     "clip",
     "model_patches",

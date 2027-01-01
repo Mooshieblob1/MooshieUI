@@ -1,6 +1,26 @@
 <script lang="ts">
   import { locale } from "../../stores/locale.svelte.js";
   import { animeScene } from "../../stores/animeScene.svelte.js";
+  import { sendSceneTakeToWanS2v } from "../../utils/galleryActions.js";
+  import Spinner from "../ui/Spinner.svelte";
+
+  interface Props {
+    onSwitchToGenerate?: () => void;
+  }
+
+  let { onSwitchToGenerate }: Props = $props();
+  let sendingTakeId = $state<string | null>(null);
+
+  function referenceImageForLine(lineId: string): string | null {
+    const shotIndex = animeScene.shots.findIndex((sh) => sh.lineId === lineId);
+    if (shotIndex >= 0) {
+      const shotRef = animeScene.references.find(
+        (r) => r.role.kind === "shot" && r.role.shot === shotIndex,
+      );
+      if (shotRef) return shotRef.filename;
+    }
+    return animeScene.characterReference?.filename ?? animeScene.references[0]?.filename ?? null;
+  }
 
   const languages = ["ja", "en", "zh", "ko", "de", "fr", "es", "it", "pt", "pl", "ru"];
 
@@ -137,6 +157,27 @@
             {#if take.credits !== null}
               <span class="text-[10px] text-neutral-500">{locale.t("scene.script.take_credits", { credits: take.credits })}</span>
             {/if}
+            <button
+              type="button"
+              disabled={sendingTakeId !== null}
+              class="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[10px] bg-indigo-600/20 border border-indigo-500/40 text-indigo-200 hover:bg-indigo-600/35 disabled:opacity-40 transition-colors"
+              onclick={() => {
+                if (sendingTakeId !== null) return;
+                sendingTakeId = take.takeId;
+                void sendSceneTakeToWanS2v(
+                  take.takeId,
+                  referenceImageForLine(line.id),
+                  onSwitchToGenerate,
+                ).finally(() => {
+                  sendingTakeId = null;
+                });
+              }}
+            >
+              {#if sendingTakeId === take.takeId}
+                <Spinner size="h-3 w-3" />
+              {/if}
+              {locale.t("scene.script.send_to_s2v")}
+            </button>
           </div>
         {/each}
         {#if line.takes.length > 0}

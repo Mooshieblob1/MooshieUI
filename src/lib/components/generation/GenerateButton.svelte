@@ -649,7 +649,12 @@
           }
         }
         duplicateWarning = false;
-        await submitGeneration(params);
+        const promptId = await submitGeneration(params);
+        if (params.mode === "video" && generation.videoExtendSourceFilename) {
+          const extendSource = generation.videoExtendSourceFilename;
+          generation.videoExtendSourceFilename = null;
+          generation.bindExtendPrompt(promptId, extendSource);
+        }
         lastNovelAiFingerprint = fingerprint;
       }
       generation.saveSettings();

@@ -624,6 +624,8 @@ fn is_structured_model_dir(path: &std::path::Path) -> bool {
         "DiffusionModels", // StabilityMatrix
         "text_encoders",
         "TextEncoders", // StabilityMatrix
+        "audio_encoders",
+        "AudioEncoders",
     ];
     KNOWN_SUBDIRS.iter().any(|sub| path.join(sub).is_dir())
 }
@@ -664,6 +666,8 @@ fn classify_flat_model_dir(path: &std::path::Path) -> &'static str {
         "model_patches"
     } else if name.contains("optical_flow") || name.contains("opticalflow") {
         "optical_flow"
+    } else if name.contains("audio_encoder") || name.contains("audioencoder") {
+        "audio_encoders"
     } else {
         // Unknown flat directory — default to loras (most common fringe case)
         "loras"
@@ -809,6 +813,12 @@ fn build_extra_model_paths_yaml(model_dirs_str: &str) -> Option<(String, usize)>
                     "    models/latent_upscale_models\n",
                     "    Models/latent_upscale_models\n",
                     "    dlbackend/comfyui/models/latent_upscale_models\n",
+                    "  audio_encoders: |\n",
+                    "    audio_encoders\n",
+                    "    AudioEncoders\n",
+                    "    models/audio_encoders\n",
+                    "    Models/audio_encoders\n",
+                    "    dlbackend/comfyui/models/audio_encoders\n",
                 ),
                 idx = i + 1,
                 dir = quoted_dir

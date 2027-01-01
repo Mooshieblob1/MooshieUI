@@ -186,6 +186,7 @@ pub fn over_size_limit(bytes: u64, target: &str) -> bool {
 
 use crate::error::AppError;
 use crate::state::AppState;
+use base64::Engine as _;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 #[cfg(feature = "desktop")]
@@ -898,6 +899,879 @@ pub async fn copy_file_to(src_path: String, dest_path: String) -> Result<(), App
     Ok(())
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FramePosition {
+    First,
+    Last,
+}
+
+impl FramePosition {
+    fn as_str(self) -> &'static str {
+        match self {
+            FramePosition::First => "first",
+            FramePosition::Last => "last",
+        }
+    }
+}
+
+pub(crate) fn normalize_frame_position(position: &str) -> Result<FramePosition, AppError> {
+    match position.trim().to_ascii_lowercase().as_str() {
+        "first" => Ok(FramePosition::First),
+        "last" => Ok(FramePosition::Last),
+        other => Err(AppError::Other(format!(
+            "Invalid frame position '{other}'. Expected 'first' or 'last'."
+        ))),
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ExtractedVideoFrame {
+    pub comfy_filename: String,
+    pub preview_base64: String,
+    pub width: u32,
+    pub height: u32,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ConcatVideosResult {
+    pub filename: String,
+}
+
+struct TempDirGuard(PathBuf);
+
+impl TempDirGuard {
+    fn create(prefix: &str) -> Result<Self, AppError> {
+        let dir = std::env::temp_dir().join(format!("{prefix}-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir)?;
+        Ok(Self(dir))
+    }
+
+    fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for TempDirGuard {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// Resolve a gallery `.mp4` within `gallery_dir` and enforce `output_owners`
+/// ownership when a tracking record exists.
+pub(crate) fn resolve_owned_gallery_video(
+    state: &AppState,
+    username: Option<&str>,
+    gallery_dir: &Path,
+    filename: &str,
+) -> Result<PathBuf, AppError> {
+    let path = crate::commands::video_interpolate::resolve_gallery_video(gallery_dir, filename)?;
+    if let Some(leaf) = path.file_name().and_then(|n| n.to_str()) {
+        if let Some(record) = state.output_owners.lookup("", leaf) {
+            let caller = username.map(str::to_string);
+            let allowed = crate::output_owners::caller_may_read(Some(&record), username, |pid| {
+                state.prompt_queue.is_owned_by(pid, &caller)
+                    || state
+                        .prompt_queue
+                        .is_owned_by(&state.prompt_queue.resolve_alias(pid), &caller)
+            });
+            if !allowed {
+                return Err(AppError::Other(
+                    "Video does not belong to the current user".into(),
+                ));
+            }
+        }
+    }
+    Ok(path)
+}
+
+const EXTRACT_FRAME_SCRIPT: &str = r#"
+import json, sys, av
+job = json.loads(sys.argv[1])
+with av.open(job["source"]) as container:
+    if not container.streams.video:
+        raise RuntimeError("Video has no video stream")
+    stream = container.streams.video[0]
+    target = None
+    if job["position"] == "first":
+        for frame in container.decode(stream):
+            target = frame
+            break
+    else:
+        if container.duration and container.duration > 2_000_000:
+            try:
+                container.seek(container.duration - 2_000_000, any_frame=False)
+            except Exception:
+                pass
+        for frame in container.decode(stream):
+            target = frame
+        if target is None:
+            container.seek(0)
+            for frame in container.decode(stream):
+                target = frame
+    if target is None:
+        raise RuntimeError("Video has no decodable frames")
+    img = target.to_image()
+    img.save(job["out"], format="PNG")
+    print(json.dumps({"width": img.width, "height": img.height}))
+"#;
+
+const CONCAT_VIDEOS_SCRIPT: &str = r#"
+import json, sys, av
+from fractions import Fraction
+
+job = json.loads(sys.argv[1])
+sources = job["sources"]
+out_path = job["out"]
+poster_path = job["poster"]
+comment = job.get("comment", "")
+
+probes = []
+for src in sources:
+    with av.open(src) as c:
+        if not c.streams.video:
+            raise RuntimeError(f"No video stream in {src}")
+        vs = c.streams.video[0]
+        rate = float(vs.average_rate or vs.guessed_rate or 24)
+        dur = float(c.duration / av.time_base) if c.duration else 0.0
+        probes.append({
+            "width": vs.width,
+            "height": vs.height,
+            "fps": rate if rate > 0 else 24.0,
+            "has_audio": len(c.streams.audio) > 0,
+            "duration": dur,
+        })
+
+out_w = max(2, probes[0]["width"] & ~1)
+out_h = max(2, probes[0]["height"] & ~1)
+out_fps = max(1.0, min(120.0, probes[0]["fps"]))
+fps_frac = Fraction(out_fps).limit_denominator(1000)
+any_audio = any(p["has_audio"] for p in probes)
+
+container_options = {"movflags": "+faststart+use_metadata_tags"}
+with av.open(out_path, mode="w", options=container_options) as out:
+    if comment:
+        out.metadata["comment"] = comment
+    v_out = out.add_stream("libx264", rate=fps_frac)
+    v_out.width = out_w
+    v_out.height = out_h
+    v_out.pix_fmt = "yuv420p"
+    v_out.options = {"crf": "16", "preset": "medium"}
+
+    a_out = None
+    if any_audio:
+        a_out = out.add_stream("aac", rate=44100)
+        a_out.layout = "stereo"
+        a_out.time_base = Fraction(1, 44100)
+
+    v_pts = 0
+    a_pts = 0
+    poster_saved = False
+    frame_duration_samples = int(round(44100 / out_fps))
+
+    for src, info in zip(sources, probes):
+        with av.open(src) as inp:
+            vs = inp.streams.video[0]
+            clip_frames = 0
+            for frame in inp.decode(vs):
+                if not poster_saved:
+                    frame.to_image().save(poster_path, format="PNG")
+                    poster_saved = True
+                # Fit into out_w x out_h matching ffmpeg scale/pad semantics.
+                img = frame.to_image().convert("RGB")
+                scale = min(out_w / img.width, out_h / img.height)
+                rw = max(2, int(round(img.width * scale)) & ~1)
+                rh = max(2, int(round(img.height * scale)) & ~1)
+                if (rw, rh) != img.size:
+                    from PIL import Image
+                    resized = img.resize((rw, rh), Image.Resampling.LANCZOS)
+                else:
+                    resized = img
+                if (rw, rh) != (out_w, out_h):
+                    from PIL import Image
+                    canvas = Image.new("RGB", (out_w, out_h), (0, 0, 0))
+                    canvas.paste(resized, ((out_w - rw) // 2, (out_h - rh) // 2))
+                else:
+                    canvas = resized
+                vf = av.VideoFrame.from_image(canvas).reformat(format="yuv420p")
+                vf.pts = v_pts
+                vf.time_base = Fraction(1, int(round(out_fps * 1000)))
+                v_pts += 1000
+                clip_frames += 1
+                for packet in v_out.encode(vf):
+                    out.mux(packet)
+
+            if any_audio:
+                if info["has_audio"]:
+                    inp.seek(0)
+                    resampler = av.AudioResampler(format="fltp", layout="stereo", rate=44100)
+                    for aframe in inp.decode(audio=0):
+                        for rf in resampler.resample(aframe):
+                            rf.pts = a_pts
+                            rf.time_base = Fraction(1, 44100)
+                            a_pts += rf.samples
+                            for packet in a_out.encode(rf):
+                                out.mux(packet)
+                    for rf in resampler.resample(None):
+                        rf.pts = a_pts
+                        rf.time_base = Fraction(1, 44100)
+                        a_pts += rf.samples
+                        for packet in a_out.encode(rf):
+                            out.mux(packet)
+                else:
+                    silence_samples = max(frame_duration_samples, clip_frames * frame_duration_samples)
+                    chunk = 1024
+                    import numpy as np
+                    while silence_samples > 0:
+                        n = min(chunk, silence_samples)
+                        sf = av.AudioFrame.from_ndarray(np.zeros((2, n), dtype=np.float32), format="fltp", layout="stereo")
+                        sf.sample_rate = 44100
+                        sf.pts = a_pts
+                        sf.time_base = Fraction(1, 44100)
+                        a_pts += n
+                        silence_samples -= n
+                        for packet in a_out.encode(sf):
+                            out.mux(packet)
+
+    for packet in v_out.encode():
+        out.mux(packet)
+    if a_out is not None:
+        for packet in a_out.encode():
+            out.mux(packet)
+
+total_frames = max(1, v_pts // 1000)
+print(json.dumps({
+    "width": out_w,
+    "height": out_h,
+    "fps": out_fps,
+    "frame_count": total_frames,
+    "duration_seconds": total_frames / out_fps,
+    "audio_present": any_audio,
+    "poster_saved": poster_saved,
+}))
+"#;
+
+async fn extract_frame_with_ffmpeg(
+    ffmpeg: &Path,
+    source: &Path,
+    pos: FramePosition,
+    out_png: &Path,
+) -> Result<(Vec<u8>, u32, u32), AppError> {
+    let src_str = source.to_string_lossy().into_owned();
+    let out_str = out_png.to_string_lossy().into_owned();
+    match pos {
+        FramePosition::First => {
+            let args = vec![
+                "-hide_banner".into(),
+                "-y".into(),
+                "-i".into(),
+                src_str,
+                "-frames:v".into(),
+                "1".into(),
+                "-f".into(),
+                "image2".into(),
+                out_str,
+            ];
+            crate::cloud::scene::audio::run_ffmpeg(ffmpeg, &args, false)
+                .await
+                .map_err(AppError::Other)?;
+        }
+        FramePosition::Last => {
+            let tail_args = vec![
+                "-hide_banner".into(),
+                "-y".into(),
+                "-sseof".into(),
+                "-3".into(),
+                "-i".into(),
+                src_str.clone(),
+                "-vsync".into(),
+                "0".into(),
+                "-f".into(),
+                "image2".into(),
+                "-update".into(),
+                "1".into(),
+                out_str.clone(),
+            ];
+            let tail_ok = crate::cloud::scene::audio::run_ffmpeg(ffmpeg, &tail_args, false)
+                .await
+                .is_ok()
+                && out_png.metadata().map(|m| m.len() > 0).unwrap_or(false);
+            if !tail_ok {
+                let full_args = vec![
+                    "-hide_banner".into(),
+                    "-y".into(),
+                    "-i".into(),
+                    src_str,
+                    "-vsync".into(),
+                    "0".into(),
+                    "-f".into(),
+                    "image2".into(),
+                    "-update".into(),
+                    "1".into(),
+                    out_str,
+                ];
+                crate::cloud::scene::audio::run_ffmpeg(ffmpeg, &full_args, false)
+                    .await
+                    .map_err(AppError::Other)?;
+            }
+        }
+    }
+
+    let png_bytes = tokio::fs::read(out_png).await?;
+    if png_bytes.is_empty() {
+        return Err(AppError::Other("Extracted PNG frame was empty".into()));
+    }
+    let out_copy = out_png.to_path_buf();
+    let (width, height) = tokio::task::spawn_blocking(move || image::image_dimensions(&out_copy))
+        .await
+        .map_err(|e| AppError::Other(format!("Task failed: {e}")))?
+        .map_err(|e| AppError::Other(format!("Invalid extracted PNG frame: {e}")))?;
+    Ok((png_bytes, width, height))
+}
+
+async fn run_python_json_script(
+    python: &Path,
+    script: &str,
+    job_json: &serde_json::Value,
+    tool_label: &str,
+) -> Result<serde_json::Value, AppError> {
+    let mut cmd = crate::comfyui::process::tokio_command_no_window(python);
+    cmd.arg("-")
+        .arg(job_json.to_string())
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| AppError::Other(format!("Could not start Python for {tool_label}: {e}")))?;
+    if let Some(mut stdin) = child.stdin.take() {
+        stdin.write_all(script.as_bytes()).await?;
+        stdin.shutdown().await?;
+    }
+    let output = child.wait_with_output().await?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let tail = stderr.lines().last().unwrap_or("unknown error").trim();
+        return Err(AppError::Other(format!("{tool_label} failed: {tail}")));
+    }
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let last_line = stdout
+        .lines()
+        .rev()
+        .find(|l| !l.trim().is_empty())
+        .ok_or_else(|| AppError::Other(format!("{tool_label} produced no output")))?;
+    serde_json::from_str(last_line)
+        .map_err(|e| AppError::Other(format!("Invalid {tool_label} output: {e}")))
+}
+
+async fn extract_frame_with_pyav(
+    python: &Path,
+    source: &Path,
+    pos: FramePosition,
+    out_png: &Path,
+) -> Result<(Vec<u8>, u32, u32), AppError> {
+    let job = serde_json::json!({
+        "source": source.to_string_lossy(),
+        "position": pos.as_str(),
+        "out": out_png.to_string_lossy(),
+    });
+    let parsed =
+        run_python_json_script(python, EXTRACT_FRAME_SCRIPT, &job, "PyAV frame extract").await?;
+    let png_bytes = tokio::fs::read(out_png).await?;
+    if png_bytes.is_empty() {
+        return Err(AppError::Other("Extracted PNG frame was empty".into()));
+    }
+    let width = parsed["width"].as_u64().unwrap_or(0) as u32;
+    let height = parsed["height"].as_u64().unwrap_or(0) as u32;
+    if width == 0 || height == 0 {
+        return Err(AppError::Other(
+            "Extracted frame had zero dimensions".into(),
+        ));
+    }
+    Ok((png_bytes, width, height))
+}
+
+pub(crate) async fn extract_video_frame_inner(
+    state: &AppState,
+    username: Option<&str>,
+    gallery_dir: &Path,
+    filename: &str,
+    position: &str,
+) -> Result<ExtractedVideoFrame, AppError> {
+    let pos = normalize_frame_position(position)?;
+    let source = resolve_owned_gallery_video(state, username, gallery_dir, filename)?;
+    let tmp = TempDirGuard::create("mooshie-extract")?;
+    let out_png = tmp.path().join("frame.png");
+
+    let ffmpeg = state.media_tools.path("ffmpeg");
+    let python = resolve_python(state).await.ok();
+
+    let (png_bytes, width, height) = if let Some(ffmpeg_bin) = ffmpeg.as_deref() {
+        match extract_frame_with_ffmpeg(ffmpeg_bin, &source, pos, &out_png).await {
+            Ok(result) => result,
+            Err(ffmpeg_err) => {
+                if let Some(py_bin) = python.as_deref() {
+                    extract_frame_with_pyav(py_bin, &source, pos, &out_png)
+                        .await
+                        .map_err(|py_err| {
+                            AppError::Other(format!(
+                                "Frame extraction failed (FFmpeg: {ffmpeg_err}; PyAV: {py_err})"
+                            ))
+                        })?
+                } else {
+                    return Err(ffmpeg_err);
+                }
+            }
+        }
+    } else if let Some(py_bin) = python.as_deref() {
+        extract_frame_with_pyav(py_bin, &source, pos, &out_png).await?
+    } else {
+        return Err(AppError::Other(
+            "Frame extraction requires FFmpeg or the ComfyUI Python environment.".into(),
+        ));
+    };
+
+    let preview_base64 = format!(
+        "data:image/png;base64,{}",
+        base64::engine::general_purpose::STANDARD.encode(&png_bytes)
+    );
+    let upload_name = format!(
+        "mooshie_ext_{}_{}.png",
+        pos.as_str(),
+        uuid::Uuid::new_v4().simple()
+    );
+    let comfy_filename = match state
+        .upload_image_from_bytes_for_worker(png_bytes.clone(), upload_name.clone(), None)
+        .await
+    {
+        Ok(uploaded) => uploaded.name,
+        Err(upload_err) => {
+            let comfyui_path = { state.config.read().await.comfyui_path.clone() };
+            let input_dir = Path::new(comfyui_path.trim()).join("input");
+            if !comfyui_path.trim().is_empty() && input_dir.is_dir() {
+                tokio::fs::write(input_dir.join(&upload_name), &png_bytes).await?;
+                upload_name
+            } else {
+                return Err(upload_err);
+            }
+        }
+    };
+
+    Ok(ExtractedVideoFrame {
+        comfy_filename,
+        preview_base64,
+        width,
+        height,
+    })
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct ConcatClipInfo {
+    pub path: PathBuf,
+    pub width: u32,
+    pub height: u32,
+    pub fps: f64,
+    pub duration: f64,
+    pub has_audio: bool,
+}
+
+pub(crate) fn merged_concat_comment_json(
+    paths: &[PathBuf],
+    filenames: &[String],
+    out_w: u32,
+    out_h: u32,
+    out_fps: f64,
+) -> String {
+    let mut merged: std::collections::HashMap<String, String> = paths
+        .iter()
+        .find_map(|p| crate::metadata::read_file_metadata(p))
+        .unwrap_or_default();
+    if out_w > 0 && out_h > 0 {
+        merged.insert("size".to_string(), format!("{out_w}x{out_h}"));
+    }
+    if out_fps.is_finite() && out_fps > 0.0 {
+        merged.insert("mooshie_video_fps".to_string(), format!("{out_fps:.2}"));
+    }
+    merged.insert(
+        "mooshie_video_merged_clips".to_string(),
+        filenames.join(", "),
+    );
+    crate::metadata::format_swarmui_json(&merged)
+}
+
+pub(crate) fn build_ffmpeg_concat_args(
+    clips: &[ConcatClipInfo],
+    out_w: u32,
+    out_h: u32,
+    out_fps: f64,
+    out_path: &Path,
+    comment: &str,
+) -> Vec<String> {
+    let even_w = out_w.max(2) & !1;
+    let even_h = out_h.max(2) & !1;
+    let fps = if out_fps.is_finite() && out_fps > 0.0 {
+        out_fps.clamp(1.0, 120.0)
+    } else {
+        24.0
+    };
+    let any_audio = clips.iter().any(|c| c.has_audio);
+
+    let mut args: Vec<String> = vec!["-hide_banner".into(), "-y".into()];
+    let mut filter = String::new();
+    let mut concat_inputs = String::new();
+    let mut next_input: usize = 0;
+
+    for (idx, clip) in clips.iter().enumerate() {
+        let vid_in = next_input;
+        next_input += 1;
+        args.push("-i".into());
+        args.push(clip.path.to_string_lossy().into_owned());
+
+        filter.push_str(&format!(
+            "[{vid_in}:v]fps={fps:.3},scale={even_w}:{even_h}:force_original_aspect_ratio=decrease,pad={even_w}:{even_h}:(ow-iw)/2:(oh-ih)/2,setsar=1,format=yuv420p[v{idx}];"
+        ));
+        concat_inputs.push_str(&format!("[v{idx}]"));
+
+        if any_audio {
+            if clip.has_audio {
+                filter.push_str(&format!(
+                    "[{vid_in}:a]aresample=44100,aformat=sample_fmts=fltp:channel_layouts=stereo[a{idx}];"
+                ));
+            } else {
+                let silent_in = next_input;
+                next_input += 1;
+                let dur = clip.duration.max(0.05);
+                args.extend([
+                    "-f".into(),
+                    "lavfi".into(),
+                    "-t".into(),
+                    format!("{dur:.6}"),
+                    "-i".into(),
+                    "anullsrc=r=44100:cl=stereo".into(),
+                ]);
+                filter.push_str(&format!(
+                    "[{silent_in}:a]aformat=sample_fmts=fltp:channel_layouts=stereo[a{idx}];"
+                ));
+            }
+            concat_inputs.push_str(&format!("[a{idx}]"));
+        }
+    }
+
+    if any_audio {
+        filter.push_str(&format!(
+            "{concat_inputs}concat=n={}:v=1:a=1[outv][outa]",
+            clips.len()
+        ));
+    } else {
+        filter.push_str(&format!(
+            "{concat_inputs}concat=n={}:v=1:a=0[outv]",
+            clips.len()
+        ));
+    }
+
+    args.extend([
+        "-filter_complex".into(),
+        filter,
+        "-map".into(),
+        "[outv]".into(),
+    ]);
+    if any_audio {
+        args.extend(["-map".into(), "[outa]".into()]);
+    }
+    args.extend([
+        "-c:v".into(),
+        "libx264".into(),
+        "-pix_fmt".into(),
+        "yuv420p".into(),
+        "-crf".into(),
+        "16".into(),
+        "-preset".into(),
+        "medium".into(),
+        "-r".into(),
+        format!("{fps:.3}"),
+    ]);
+    if any_audio {
+        args.extend(["-c:a".into(), "aac".into(), "-b:a".into(), "192k".into()]);
+    }
+    if !comment.is_empty() {
+        args.extend(["-metadata".into(), format!("comment={comment}")]);
+    }
+    args.extend([
+        "-movflags".into(),
+        "+faststart+use_metadata_tags".into(),
+        out_path.to_string_lossy().into_owned(),
+    ]);
+    args
+}
+
+async fn save_poster_webp(poster_png: &Path, poster_webp: &Path) -> bool {
+    if !poster_png.is_file() {
+        return false;
+    }
+    let src = poster_png.to_path_buf();
+    let dst = poster_webp.to_path_buf();
+    tokio::task::spawn_blocking(move || -> Result<(), String> {
+        let img = image::open(&src).map_err(|e| e.to_string())?;
+        img.save_with_format(&dst, image::ImageFormat::WebP)
+            .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())
+    .and_then(|r| r)
+    .is_ok()
+}
+
+pub(crate) fn validate_concat_filenames(filenames: &[String]) -> Result<(), AppError> {
+    if filenames.len() < 2 {
+        return Err(AppError::Other("Select at least 2 videos to merge.".into()));
+    }
+    if filenames.len() > 10 {
+        return Err(AppError::Other(
+            "Cannot merge more than 10 videos at once.".into(),
+        ));
+    }
+    Ok(())
+}
+
+pub(crate) async fn concat_gallery_videos_inner(
+    #[cfg(feature = "desktop")] app: Option<&tauri::AppHandle>,
+    state: &AppState,
+    username: Option<&str>,
+    gallery_dir: &Path,
+    filenames: Vec<String>,
+) -> Result<ConcatVideosResult, AppError> {
+    validate_concat_filenames(&filenames)?;
+    let mut paths = Vec::with_capacity(filenames.len());
+    for name in &filenames {
+        paths.push(resolve_owned_gallery_video(
+            state,
+            username,
+            gallery_dir,
+            name,
+        )?);
+    }
+
+    let tmp = TempDirGuard::create("mooshie-concat")?;
+    let out_mp4 = tmp.path().join("concat.mp4");
+    let poster_png = tmp.path().join("poster.png");
+    let poster_webp = tmp.path().join("poster.webp");
+
+    let ffmpeg = state.media_tools.path("ffmpeg");
+    let (out_w, out_h, out_fps, frame_count, duration_seconds, audio_present, poster_ok) =
+        if let Some(ffmpeg_bin) = ffmpeg.as_deref() {
+            let mut clips = Vec::with_capacity(paths.len());
+            for path in &paths {
+                let banner = crate::cloud::scene::audio::run_ffmpeg(
+                    ffmpeg_bin,
+                    &[
+                        "-hide_banner".into(),
+                        "-i".into(),
+                        path.to_string_lossy().into_owned(),
+                    ],
+                    true,
+                )
+                .await
+                .map_err(AppError::Other)?;
+                let info =
+                    crate::cloud::scene::audio::parse_video_info(&banner).ok_or_else(|| {
+                        AppError::Other(format!(
+                            "Could not read video stream from {}",
+                            path.display()
+                        ))
+                    })?;
+                let has_audio = banner
+                    .lines()
+                    .any(|line| line.contains("Stream #") && line.contains("Audio:"));
+                clips.push(ConcatClipInfo {
+                    path: path.clone(),
+                    width: info.width,
+                    height: info.height,
+                    fps: info.fps,
+                    duration: info.duration,
+                    has_audio,
+                });
+            }
+
+            let target_w = clips[0].width.max(2) & !1;
+            let target_h = clips[0].height.max(2) & !1;
+            let target_fps = if clips[0].fps.is_finite() && clips[0].fps > 0.0 {
+                clips[0].fps.clamp(1.0, 120.0)
+            } else {
+                24.0
+            };
+            let any_audio = clips.iter().any(|c| c.has_audio);
+
+            let meta_paths = paths.clone();
+            let meta_names = filenames.clone();
+            let comment = tokio::task::spawn_blocking(move || {
+                merged_concat_comment_json(&meta_paths, &meta_names, target_w, target_h, target_fps)
+            })
+            .await
+            .unwrap_or_default();
+
+            let concat_args = build_ffmpeg_concat_args(
+                &clips, target_w, target_h, target_fps, &out_mp4, &comment,
+            );
+            crate::cloud::scene::audio::run_ffmpeg(ffmpeg_bin, &concat_args, false)
+                .await
+                .map_err(AppError::Other)?;
+
+            let out_banner = crate::cloud::scene::audio::run_ffmpeg(
+                ffmpeg_bin,
+                &[
+                    "-hide_banner".into(),
+                    "-i".into(),
+                    out_mp4.to_string_lossy().into_owned(),
+                ],
+                true,
+            )
+            .await
+            .map_err(AppError::Other)?;
+            let out_info = crate::cloud::scene::audio::parse_video_info(&out_banner);
+            let dur = out_info
+                .map(|i| i.duration)
+                .filter(|d| *d > 0.0)
+                .unwrap_or_else(|| clips.iter().map(|c| c.duration.max(0.0)).sum());
+            let final_fps = out_info
+                .map(|i| i.fps)
+                .filter(|f| *f > 0.0)
+                .unwrap_or(target_fps);
+            let fc = (dur * final_fps).round().max(1.0) as u64;
+
+            let poster_args = vec![
+                "-hide_banner".into(),
+                "-y".into(),
+                "-i".into(),
+                out_mp4.to_string_lossy().into_owned(),
+                "-frames:v".into(),
+                "1".into(),
+                poster_png.to_string_lossy().into_owned(),
+            ];
+            let p_ok = if crate::cloud::scene::audio::run_ffmpeg(ffmpeg_bin, &poster_args, false)
+                .await
+                .is_ok()
+            {
+                save_poster_webp(&poster_png, &poster_webp).await
+            } else {
+                false
+            };
+
+            (target_w, target_h, final_fps, fc, dur, any_audio, p_ok)
+        } else {
+            let python = resolve_python(state).await.map_err(|_| {
+                AppError::Other(
+                    "Video merging requires FFmpeg or the ComfyUI Python environment.".into(),
+                )
+            })?;
+            let meta_paths = paths.clone();
+            let meta_names = filenames.clone();
+            let comment = tokio::task::spawn_blocking(move || {
+                merged_concat_comment_json(&meta_paths, &meta_names, 0, 0, 0.0)
+            })
+            .await
+            .unwrap_or_default();
+            let job = serde_json::json!({
+                "sources": paths.iter().map(|p| p.to_string_lossy().into_owned()).collect::<Vec<_>>(),
+                "out": out_mp4.to_string_lossy(),
+                "poster": poster_png.to_string_lossy(),
+                "comment": comment,
+            });
+            let parsed =
+                run_python_json_script(&python, CONCAT_VIDEOS_SCRIPT, &job, "PyAV concat").await?;
+            let w = parsed["width"].as_u64().unwrap_or(0) as u32;
+            let h = parsed["height"].as_u64().unwrap_or(0) as u32;
+            let fps = parsed["fps"].as_f64().unwrap_or(24.0);
+            let fc = parsed["frame_count"].as_u64().unwrap_or(1).max(1);
+            let dur = parsed["duration_seconds"]
+                .as_f64()
+                .unwrap_or_else(|| fc as f64 / fps.max(1.0));
+            let audio_ok = parsed["audio_present"].as_bool().unwrap_or(false);
+            let p_ok = save_poster_webp(&poster_png, &poster_webp).await;
+            (w, h, fps, fc, dur, audio_ok, p_ok)
+        };
+
+    let concat_id = format!("concat_{}", uuid::Uuid::new_v4().simple());
+    let save_video_path = out_mp4.clone();
+    let save_poster_path = poster_ok.then(|| poster_webp.clone());
+    let save_gallery_dir = gallery_dir.to_path_buf();
+    let save_id = concat_id.clone();
+
+    let saved = tokio::task::spawn_blocking(move || {
+        crate::commands::api::save_video_to_gallery(
+            &save_video_path,
+            save_poster_path.as_deref(),
+            &save_gallery_dir,
+            &save_id,
+            out_fps,
+            frame_count,
+            out_w,
+            out_h,
+        )
+    })
+    .await
+    .map_err(|e| AppError::Other(format!("Task failed: {e}")))??;
+
+    state.output_owners.record(
+        "",
+        &saved.video_filename,
+        &concat_id,
+        username.map(str::to_string),
+    );
+
+    let payload = serde_json::json!({
+        "type": "video",
+        "persisted": true,
+        "video_filename": saved.video_filename,
+        "poster_filename": saved.poster_filename,
+        "duration_seconds": duration_seconds,
+        "fps": out_fps,
+        "frame_count": frame_count,
+        "width": out_w,
+        "height": out_h,
+        "audio_present": audio_present,
+    });
+
+    #[cfg(feature = "desktop")]
+    if let Some(app_handle) = app {
+        let _ = app_handle.emit("comfyui:output_video", payload.clone());
+    }
+    let mut sse_payload = payload;
+    if let Some(user) = username {
+        if let Some(obj) = sse_payload.as_object_mut() {
+            obj.insert("_target_user".to_string(), serde_json::json!(user));
+        }
+    }
+    state.broadcast("comfyui:output_video", sse_payload);
+
+    Ok(ConcatVideosResult {
+        filename: saved.video_filename,
+    })
+}
+
+#[cfg(feature = "desktop")]
+#[tauri::command]
+pub async fn extract_video_frame(
+    state: State<'_, Arc<AppState>>,
+    filename: String,
+    position: String,
+) -> Result<ExtractedVideoFrame, AppError> {
+    let dir = crate::config::gallery_dir()
+        .ok_or_else(|| AppError::Other("Cannot find gallery directory".into()))?;
+    extract_video_frame_inner(&state, None, &dir, &filename, &position).await
+}
+
+#[cfg(feature = "desktop")]
+#[tauri::command]
+pub async fn concat_gallery_videos(
+    app: tauri::AppHandle,
+    state: State<'_, Arc<AppState>>,
+    filenames: Vec<String>,
+) -> Result<ConcatVideosResult, AppError> {
+    let dir = crate::config::gallery_dir()
+        .ok_or_else(|| AppError::Other("Cannot find gallery directory".into()))?;
+    concat_gallery_videos_inner(Some(&app), &state, None, &dir, filenames).await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1272,5 +2146,139 @@ mod private_dir_tests {
         std::os::unix::fs::chown(&root, Some(54_321), None).unwrap();
         assert!(ensure_private_export_dir(&root, &root).is_err());
         std::fs::remove_dir_all(&parent).ok();
+    }
+}
+
+#[cfg(test)]
+mod extend_concat_tests {
+    use super::*;
+
+    fn scratch_gallery() -> PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("mooshie-concat-test-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn frame_position_normalization() {
+        assert_eq!(
+            normalize_frame_position("first").unwrap(),
+            FramePosition::First
+        );
+        assert_eq!(
+            normalize_frame_position(" LAST ").unwrap(),
+            FramePosition::Last
+        );
+        assert!(normalize_frame_position("middle").is_err());
+    }
+
+    #[test]
+    fn concat_count_validation() {
+        assert!(validate_concat_filenames(&[]).is_err());
+        assert!(validate_concat_filenames(&["only_one.mp4".into()]).is_err());
+        assert!(validate_concat_filenames(&["a.mp4".into(), "b.mp4".into()]).is_ok());
+        let eleven: Vec<String> = (0..11).map(|i| format!("clip_{i}.mp4")).collect();
+        assert!(validate_concat_filenames(&eleven).is_err());
+    }
+
+    #[test]
+    fn gallery_video_ownership_checks() {
+        let dir = scratch_gallery();
+        let clip_a = dir.join("alice_clip.mp4");
+        let clip_b = dir.join("bob_clip.mp4");
+        let img = dir.join("not_a_video.png");
+        std::fs::write(&clip_a, b"fake mp4").unwrap();
+        std::fs::write(&clip_b, b"fake mp4").unwrap();
+        std::fs::write(&img, b"fake png").unwrap();
+
+        let state = AppState::new(crate::config::AppConfig::default());
+        state
+            .output_owners
+            .record("", "alice_clip.mp4", "p1", Some("alice".into()));
+        state
+            .output_owners
+            .record("", "bob_clip.mp4", "p2", Some("bob".into()));
+
+        assert!(resolve_owned_gallery_video(&state, Some("alice"), &dir, "alice_clip.mp4").is_ok());
+        assert!(resolve_owned_gallery_video(&state, Some("alice"), &dir, "bob_clip.mp4").is_err());
+        assert!(resolve_owned_gallery_video(&state, None, &dir, "bob_clip.mp4").is_ok());
+        assert!(resolve_owned_gallery_video(&state, None, &dir, "../bob_clip.mp4").is_err());
+        assert!(resolve_owned_gallery_video(&state, None, &dir, "not_a_video.png").is_err());
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn ffmpeg_concat_args_handle_silent_mixed_and_audio_clips() {
+        let silent = ConcatClipInfo {
+            path: PathBuf::from("a.mp4"),
+            width: 832,
+            height: 480,
+            fps: 16.0,
+            duration: 5.0,
+            has_audio: false,
+        };
+        let audio = ConcatClipInfo {
+            path: PathBuf::from("b.mp4"),
+            width: 832,
+            height: 480,
+            fps: 16.0,
+            duration: 4.0,
+            has_audio: true,
+        };
+
+        let video_only = build_ffmpeg_concat_args(
+            &[silent.clone(), silent.clone()],
+            832,
+            480,
+            16.0,
+            Path::new("out.mp4"),
+            "",
+        );
+        let filter_vo = video_only
+            .windows(2)
+            .find(|w| w[0] == "-filter_complex")
+            .unwrap()[1]
+            .clone();
+        assert!(filter_vo.contains("concat=n=2:v=1:a=0[outv]"));
+        assert!(!video_only.iter().any(|a| a == "anullsrc=r=44100:cl=stereo"));
+
+        let mixed = build_ffmpeg_concat_args(
+            &[silent, audio],
+            832,
+            480,
+            16.0,
+            Path::new("out_mixed.mp4"),
+            r#"{"sui_image_params":{"prompt":"test"}}"#,
+        );
+        let filter_mx = mixed
+            .windows(2)
+            .find(|w| w[0] == "-filter_complex")
+            .unwrap()[1]
+            .clone();
+        assert!(mixed.iter().any(|a| a == "anullsrc=r=44100:cl=stereo"));
+        assert!(filter_mx.contains("concat=n=2:v=1:a=1[outv][outa]"));
+        assert!(mixed
+            .iter()
+            .any(|a| a.starts_with("comment={\"sui_image_params\"")));
+    }
+
+    #[test]
+    fn merged_concat_comment_records_clip_names() {
+        let json_text = merged_concat_comment_json(
+            &[PathBuf::from("missing_a.mp4")],
+            &["clip1.mp4".into(), "clip2.mp4".into()],
+            832,
+            480,
+            16.0,
+        );
+        let val: serde_json::Value = serde_json::from_str(&json_text).unwrap();
+        assert_eq!(val["sui_image_params"]["width"], 832);
+        assert_eq!(val["sui_image_params"]["height"], 480);
+        assert_eq!(
+            val["mooshie_extra"]["video_merged_clips"],
+            "clip1.mp4, clip2.mp4"
+        );
     }
 }
