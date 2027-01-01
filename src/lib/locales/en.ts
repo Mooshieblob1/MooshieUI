@@ -3627,8 +3627,12 @@ const en: Record<string, string> = {
   "artist_gallery.generate_preview_btn": "⚡ Generate",
   "artist_gallery.generate_preview_running": "Generating…",
   "artist_gallery.generate_preview_title": "Generate this preview locally with the same parameters the CDN previews used",
-  "artist_gallery.generate_preview_missing": "Missing models: {models}",
+  "artist_gallery.generate_preview_missing": "Missing local models: {models}. Install them or add a NovelAI API key in Settings.",
+  "artist_gallery.generate_preview_missing_key": "Add a NovelAI API key in Settings, or install local models: {models}",
+  "artist_gallery.generate_preview_title_novelai_free": "Generate this preview with {model} (Free with Opus)",
+  "artist_gallery.generate_preview_title_novelai_cost": "Generate this preview with {model} (~{anlas} Anlas)",
   "artist_gallery.preview_queued": "Preview queued for {tag}",
+  "artist_gallery.preview_queued_novelai": "Preview queued for {tag} ({model})",
   "artist_gallery.preview_failed": "Preview generation failed: {error}",
 
   // Gen params modal
@@ -3652,6 +3656,10 @@ const en: Record<string, string> = {
   "artist_gallery.gen_params.quality": "Quality",
   "artist_gallery.gen_params.positive_1": "Positive Prompt (Image 1)",
   "artist_gallery.gen_params.positive_2": "Positive Prompt (Image 2)",
+  "artist_gallery.gen_params.novelai_section": "NovelAI Preview",
+  "artist_gallery.gen_params.novelai_note": "Used when a NovelAI model is selected, or when the local Anima files above are missing and a NovelAI API key is set.",
+  "artist_gallery.gen_params.novelai_presets": "Presets",
+  "artist_gallery.gen_params.novelai_presets_value": "Standard quality · Heavy UC",
 
   // Lightbox
   "artist_gallery.lightbox.aria": "Artist preview: {tag}",
