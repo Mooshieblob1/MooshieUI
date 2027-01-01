@@ -1933,28 +1933,7 @@
 
   function selectCheckpoint(name: string) {
     downloadError = "";
-    // Clear split model state when selecting a normal checkpoint. Detection may
-    // flip this back (and re-set modelSourceCategory) if the file turns out to be
-    // a split-file model that just happens to live in checkpoints/.
-    generation.useSplitModel = false;
-    generation.diffusionModel = null;
-    generation.modelSourceCategory = null;
-    generation.clipModel = null;
-    generation.clipType = null;
-    // generation.vae = "";  // Reset selected vae for checkpoint
-    generation.checkpoint = name;
-    generation.applyModelMetadata({
-      modelspecPredictionType: null,
-      modelspecPredictKey: null,
-      modelspecHeaderVPred: false,
-      modelFamily: "unknown",
-      modelIsSdxlLike: false,
-      modelTurboVariant: "none",
-      modelRecommendedVae: null,
-      modelRecommendedClipModel: null,
-      modelRecommendedClipType: null,
-    });
-    generation.applyModelSpecificPreset();
+    generation.selectLocalCheckpoint(name);
     closeModelPicker();
   }
 
@@ -1962,12 +1941,7 @@
   async function selectCustomDiffusion(filename: string) {
     downloadError = "";
     closeModelPicker();
-    generation.useSplitModel = true;
-    generation.diffusionModel = filename;
-    generation.checkpoint = filename;
-    generation.modelSourceCategory = null;
-    await generation.fetchAndApplyModelMetadata("diffusion_models", filename);
-    generation.applyModelSpecificPreset();
+    await generation.selectLocalDiffusionModel(filename);
   }
 
   async function selectRecommended(rec: RecommendedModel) {
@@ -2075,6 +2049,7 @@
     // Use resolved filenames (handles renamed files detected by hash). Curated
     // entries always download into the canonical folder, so no source-category
     // override applies.
+    generation.saveCurrentModelMemory();
     generation.modelSourceCategory = null;
     if (rec.splitModel) {
       const sm = rec.splitModel;
@@ -2106,8 +2081,12 @@
       generation.vae = rec.vaeModel ? resolvedFilename(rec.vaeModel) : "";
     }
 
-    // Apply auto-settings
-    if (rec.autoSettings) {
+    // Apply saved memory when available, else curated auto-settings / family preset
+    const restored = generation.restoreModelMemoryForCurrent({ notify: true });
+    if (restored) {
+      autocomplete.notifyModelChanged(generation.isAnima);
+      generation.saveSettings();
+    } else if (rec.autoSettings) {
       if (rec.autoSettings.steps !== undefined) generation.steps = rec.autoSettings.steps;
       if (rec.autoSettings.cfg !== undefined) generation.cfg = rec.autoSettings.cfg;
       if (rec.autoSettings.samplerName !== undefined) generation.samplerName = rec.autoSettings.samplerName;
@@ -2117,8 +2096,10 @@
       if (rec.autoSettings.facefixSteps !== undefined) generation.facefixSteps = rec.autoSettings.facefixSteps;
       // Still notify autocomplete about model change (applyModelSpecificPreset won't run)
       autocomplete.notifyModelChanged(generation.isAnima);
+      generation.saveSettings();
     } else {
       generation.applyModelSpecificPreset();
+      generation.saveSettings();
     }
   }
 

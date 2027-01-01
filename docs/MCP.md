@@ -55,7 +55,7 @@ Tools that take an image accept a gallery filename or the picture itself as base
 
 ## Download links
 
-Results that name an image carry a `url` that downloads the full-size file from the MooshieUI machine: `generate_image`, `edit_image`, `upscale_image`, `remove_background`, `get_job`, `search_gallery`, `get_image`, and Eagle items in `search_eagle` and `get_eagle_image`. A chat bot can post the link or fetch the file. JPEG XL files are sent as PNG; other formats as they are, metadata included.
+Results that name an image carry a `url` that downloads the full-size file from the MooshieUI machine: `generate_image`, `edit_image`, `upscale_image`, `remove_background`, `get_job`, `search_gallery`, `semantic_search_gallery`, `get_image`, and Eagle items in `search_eagle` and `get_eagle_image`. A chat bot can post the link or fetch the file. JPEG XL files are sent as PNG; other formats as they are, metadata included.
 
 - Over the tunnel or your own address the link uses that public address; for apps on this machine it is `http://127.0.0.1:<port>`.
 - A link is signed for that one file and expires after `link_hours` (default 24, at most 168). The signature is derived from the MCP token without revealing it, and **New token** in Settings voids every link handed out before.
@@ -100,6 +100,8 @@ A page takes several minutes, so with `wait: false`, or after the tunnel's 75 se
 | `get_job` | Status and results of an image, comic or music job (gallery filenames and previews, or song file paths), optionally waiting for it. |
 | `cancel_generation` | Cancels one MCP job, or all of them. Never touches generations started in the window. |
 | `search_gallery` | Full-text search over prompt, negative prompt and model, or the newest images, filtered by `board`, `favourites_only`, `min_rating`. Older images are indexed on demand, a few hundred per search. |
+| `semantic_search_gallery` | Local CLIP semantic search over the indexed gallery by natural-language `query` or reference `image` (gallery filename or base64/data URL), filtered by `board`, `favourites_only`, and `min_rating` (`limit` 1 to 50, default 10). |
+| `interrogate_image` | Extract Danbooru/e621 tags (`mode: "tags"`, optional `general_threshold`, `character_threshold`) or a natural-language description (`mode: "describe"`, optional `length`) from a gallery or base64 `image`. |
 | `get_image` | A preview of a gallery image (up to 2048 px), its generation settings, board, rating and download link. |
 | `edit_image` | Image Edit from an Image Edit setup: `images` (first is edited, the rest are references) and an instruction `prompt`. |
 | `upscale_image` | Upscale a gallery or base64 `image` by `scale` with a local model, `method: "seedvr2"`, or pure pixel (`denoise: 0`). |

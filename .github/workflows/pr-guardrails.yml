@@ -277,6 +277,21 @@ jobs:
           npx esbuild scripts/tests/promptQualityStrip.test.ts --bundle --platform=node --format=esm --outfile="$RUNNER_TEMP/promptQualityStrip.test.mjs" --log-level=warning
           node --test "$RUNNER_TEMP/promptQualityStrip.test.mjs"
 
+      - name: Model parameter memory tests
+        run: |
+          npx esbuild scripts/tests/modelParamMemory.test.ts --bundle --platform=node --format=esm --outfile="$RUNNER_TEMP/modelParamMemory.test.mjs" --log-level=warning
+          node --test "$RUNNER_TEMP/modelParamMemory.test.mjs"
+
+      - name: Command palette search tests
+        run: |
+          npx esbuild scripts/tests/commandPalette.test.ts --bundle --platform=node --format=esm --outfile="$RUNNER_TEMP/commandPalette.test.mjs" --log-level=warning
+          node --test "$RUNNER_TEMP/commandPalette.test.mjs"
+
+      - name: Prompt diff helper tests
+        run: |
+          npx esbuild scripts/tests/promptDiff.test.ts --bundle --platform=node --format=esm --outfile="$RUNNER_TEMP/promptDiff.test.mjs" --log-level=warning
+          node --test "$RUNNER_TEMP/promptDiff.test.mjs"
+
       - name: Changelog release notes tests
         run: |
           npx esbuild scripts/tests/changelog.test.ts --bundle --platform=node --format=esm --outfile="$RUNNER_TEMP/changelog.test.mjs" --log-level=warning

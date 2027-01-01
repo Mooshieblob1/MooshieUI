@@ -51,6 +51,13 @@ export const DEFAULT_SHORTCUTS: readonly ShortcutDef[] = [
     labelKey: "shortcuts.action.terminal_log",
     defaultCombo: "Ctrl+Shift+L",
   },
+  {
+    id: "global.command_palette",
+    scope: "global",
+    labelKey: "shortcuts.action.command_palette",
+    defaultCombo: "Ctrl+K",
+    captureInput: true,
+  },
 
   // Generate
   {

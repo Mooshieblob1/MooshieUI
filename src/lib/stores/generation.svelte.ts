@@ -55,6 +55,17 @@ import {
 } from "../utils/moodyMoss.js";
 import { artistTagPromptBody } from "../utils/artistTag.js";
 import {
+  deleteModelParamSnapshot,
+  getModelParamSnapshot,
+  modelMemoryKey,
+  pruneMissingLoras,
+  readModelParamMemoryFromStorage,
+  upsertModelParamSnapshot,
+  writeModelParamMemoryToStorage,
+  type ModelParamMemoryMap,
+  type ModelParamSnapshot,
+} from "../utils/modelParamMemory.js";
+import {
   KREA2_EDIT_LORAS,
   KREA2_EDIT_MAX_REFERENCES,
   installedKrea2EditLora,
@@ -1116,6 +1127,13 @@ class GenerationStore {
   advancedMode = $state(false);
   /** When true, checkpoint/model swaps never overwrite width/height, regardless of advancedMode. */
   resolutionLocked = $state(false);
+  /** When true, saves and restores generation parameters + LoRAs per model. */
+  rememberModelParams = $state(true);
+  private _modelParamMemory: ModelParamMemoryMap = {};
+  private _restoredMemoryModelKey: string | null = null;
+  private _memoryRestoredListeners = new Set<
+    (info: { key: string; modelName: string; prunedLoras: string[] }) => void
+  >();
   regionalPrompts = $state<RegionalPromptSelection[]>([]);
   /** SDXL/Illustrious: conditioning areas vs sequential inpaint. Anima always uses inpaint chain. */
   regionalPromptStrategy = $state<RegionalPromptStrategy>("conditioning");
@@ -2503,6 +2521,7 @@ class GenerationStore {
 
   constructor() {
     this.loadPromptHistory();
+    this._modelParamMemory = readModelParamMemoryFromStorage();
   }
 
   get stylePresetOptions(): StylePreset[] {
@@ -2583,6 +2602,7 @@ class GenerationStore {
     ].slice(0, MAX_PROMPT_HISTORY);
 
     this.savePromptHistory();
+    this.saveCurrentModelMemory();
   }
 
   togglePromptFavorite(id: string) {
@@ -2714,6 +2734,197 @@ class GenerationStore {
     }
   }
 
+  currentParamMemoryKey(): string | null {
+    return modelMemoryKey({
+      checkpoint: this.checkpoint,
+      useSplitModel: this.useSplitModel,
+      diffusionModel: this.diffusionModel,
+    });
+  }
+
+  snapshotCurrentModelParams(): Omit<ModelParamSnapshot, "updatedAt"> {
+    return {
+      steps: this.steps,
+      cfg: this.cfg,
+      sampler: this.isNovelAi ? this.novelaiSettings.sampler : this.samplerName,
+      scheduler: this.scheduler,
+      width: this.width,
+      height: this.height,
+      fluxGuidance: this.fluxGuidance,
+      vpredRescaleCfg: this.vpredRescaleCfg,
+      vpredRescaleCfgMultiplier: this.vpredRescaleCfgMultiplier,
+      smartGuidance: this.smartGuidance,
+      nagEnabled: this.nagEnabled,
+      apgEnabled: this.apgEnabled,
+      easycacheEnabled: this.easycacheEnabled,
+      loras: this.loras.map((l) => ({
+        name: l.name,
+        strength_model: l.strength_model,
+        strength_clip: l.strength_clip,
+        enabled: l.enabled,
+      })),
+    };
+  }
+
+  saveCurrentModelMemory(): void {
+    if (!this.rememberModelParams || !this._storeReady) return;
+    const key = this.currentParamMemoryKey();
+    if (!key) return;
+    this._modelParamMemory = upsertModelParamSnapshot(
+      this._modelParamMemory,
+      key,
+      this.snapshotCurrentModelParams(),
+    );
+    writeModelParamMemoryToStorage(this._modelParamMemory);
+  }
+
+  onModelMemoryRestored(
+    listener: (info: { key: string; modelName: string; prunedLoras: string[] }) => void,
+  ): () => void {
+    this._memoryRestoredListeners.add(listener);
+    return () => {
+      this._memoryRestoredListeners.delete(listener);
+    };
+  }
+
+  restoreModelMemoryForCurrent(options: { notify?: boolean } = {}): boolean {
+    this._restoredMemoryModelKey = null;
+    if (!this.rememberModelParams) return false;
+    const key = this.currentParamMemoryKey();
+    const snap = getModelParamSnapshot(this._modelParamMemory, key);
+    if (!key || !snap) return false;
+
+    this.steps = snap.steps;
+    this.cfg = snap.cfg;
+    if (this.isNovelAi) {
+      this.novelaiSettings = {
+        ...this.novelaiSettings,
+        sampler: toNovelAiSampler(snap.sampler),
+      };
+      this.scheduler = snap.scheduler;
+      this.width = snapNovelAiDimension(snap.width);
+      this.height = snapNovelAiDimension(snap.height);
+    } else {
+      this.samplerName =
+        models.samplers.length > 0
+          ? this.resolveAvailableOption(models.samplers, snap.sampler, "euler")
+          : snap.sampler;
+      this.scheduler =
+        models.schedulers.length > 0
+          ? this.resolveAvailableOption(models.schedulers, snap.scheduler, "normal")
+          : snap.scheduler;
+      this.width = snap.width;
+      this.height = snap.height;
+    }
+
+    this.fluxGuidance = snap.fluxGuidance;
+    this.vpredRescaleCfg = snap.vpredRescaleCfg;
+    this.vpredRescaleCfgMultiplier = snap.vpredRescaleCfgMultiplier;
+    this.smartGuidance = snap.smartGuidance;
+    this.nagEnabled = snap.nagEnabled;
+    this.apgEnabled = snap.apgEnabled;
+    this.easycacheEnabled = snap.easycacheEnabled;
+
+    let prunedLoras: string[] = [];
+    if (this.isNovelAi || this.isComfyPartner) {
+      this.loras = [];
+    } else {
+      const result = pruneMissingLoras(snap.loras, models.loras);
+      prunedLoras = result.pruned;
+      this.loras = result.loras.map((l) => ({
+        name: l.name,
+        strength_model: l.strength_model,
+        strength_clip: l.strength_clip,
+        enabled: l.enabled,
+      }));
+    }
+
+    this._restoredMemoryModelKey = key;
+    if (options.notify !== false) {
+      const modelName =
+        this.useSplitModel && this.diffusionModel ? this.diffusionModel : this.checkpoint;
+      for (const listener of this._memoryRestoredListeners) {
+        listener({ key, modelName, prunedLoras });
+      }
+    }
+    return true;
+  }
+
+  applyPresetOrRestoreModelMemory(
+    keepSize = false,
+    options: { notify?: boolean } = {},
+  ): boolean {
+    if (this.restoreModelMemoryForCurrent(options)) {
+      this.saveSettings();
+      return true;
+    }
+    this.applyModelSpecificPreset(keepSize);
+    this.saveSettings();
+    return false;
+  }
+
+  resetCurrentModelMemory(): void {
+    const key = this.currentParamMemoryKey();
+    if (key) {
+      this._modelParamMemory = deleteModelParamSnapshot(this._modelParamMemory, key);
+      writeModelParamMemoryToStorage(this._modelParamMemory);
+    }
+    this._restoredMemoryModelKey = null;
+    this.modelPresetAppliedKey = "";
+    this.smartGuidance = false;
+    this.nagEnabled = false;
+    this.apgEnabled = false;
+    this.easycacheEnabled = false;
+    this.vpredRescaleCfg = true;
+    this.vpredRescaleCfgMultiplier = 0.7;
+    this.fluxGuidance = 3.5;
+    this.loras = [];
+    if (this.isNovelAi && this.checkpoint) {
+      this.selectNovelAiModel(this.checkpoint, { skipSavePrevious: true, restoreMemory: false });
+      return;
+    }
+    if (this.isComfyPartner && this.checkpoint) {
+      this.selectComfyPartnerModel(this.checkpoint, { skipSavePrevious: true, restoreMemory: false });
+      return;
+    }
+    this.applyModelSpecificPreset();
+    this.saveSettings();
+  }
+
+  selectLocalCheckpoint(
+    name: string,
+    options: { notify?: boolean } = {},
+  ): void {
+    this.saveCurrentModelMemory();
+    this.useSplitModel = false;
+    this.diffusionModel = null;
+    this.modelSourceCategory = null;
+    this.clipModel = null;
+    this.clipType = null;
+    this.checkpoint = name;
+    this.applyModelMetadata(UNKNOWN_MODEL_METADATA);
+    this.applyPresetOrRestoreModelMemory(false, { notify: options.notify });
+  }
+
+  async selectLocalDiffusionModel(
+    filename: string,
+    options: { notify?: boolean } = {},
+  ): Promise<void> {
+    this.saveCurrentModelMemory();
+    this.useSplitModel = true;
+    this.diffusionModel = filename;
+    this.checkpoint = filename;
+    this.modelSourceCategory = null;
+    const restored = this.restoreModelMemoryForCurrent({ notify: options.notify });
+    await this.fetchAndApplyModelMetadata("diffusion_models", filename, {
+      applyPreset: !restored,
+    });
+    if (!restored) {
+      this.applyModelSpecificPreset();
+    }
+    this.saveSettings();
+  }
+
   /**
    * Switch to a NovelAI model.
    *
@@ -2722,7 +2933,13 @@ class GenerationStore {
    * would otherwise linger and applies NovelAI's own recommended sampling
    * settings, which differ sharply from any local model's.
    */
-  selectNovelAiModel(id: string) {
+  selectNovelAiModel(
+    id: string,
+    options: { skipSavePrevious?: boolean; restoreMemory?: boolean; notify?: boolean } = {},
+  ) {
+    if (!options.skipSavePrevious) {
+      this.saveCurrentModelMemory();
+    }
     this.useSplitModel = false;
     this.diffusionModel = null;
     this.modelSourceCategory = null;
@@ -2748,10 +2965,19 @@ class GenerationStore {
     this.height = snapNovelAiDimension(this.height);
     // Keyed as applied so a later switch back to a local model still re-presets.
     this.modelPresetAppliedKey = `cp:${id}|novelai|none`;
+    if (options.restoreMemory !== false) {
+      this.restoreModelMemoryForCurrent({ notify: options.notify });
+    }
     this.saveSettings();
   }
 
-  selectComfyPartnerModel(id: string) {
+  selectComfyPartnerModel(
+    id: string,
+    options: { skipSavePrevious?: boolean; restoreMemory?: boolean; notify?: boolean } = {},
+  ) {
+    if (!options.skipSavePrevious) {
+      this.saveCurrentModelMemory();
+    }
     this.useSplitModel = false;
     this.diffusionModel = null;
     this.modelSourceCategory = null;
@@ -2763,6 +2989,9 @@ class GenerationStore {
     this.applyModelMetadata(UNKNOWN_MODEL_METADATA);
     this.coerceComfyPartnerSettings();
     this.modelPresetAppliedKey = `cp:${id}|comfy-partner|none`;
+    if (options.restoreMemory !== false) {
+      this.restoreModelMemoryForCurrent({ notify: options.notify });
+    }
     this.saveSettings();
   }
 
@@ -3148,6 +3377,15 @@ class GenerationStore {
       .filter((part) => part !== null)
       .join("|");
     if (presetKey === this.modelPresetAppliedKey) return;
+    if (
+      !keepSize &&
+      this.rememberModelParams &&
+      this._restoredMemoryModelKey &&
+      this.currentParamMemoryKey() === this._restoredMemoryModelKey
+    ) {
+      this.modelPresetAppliedKey = presetKey;
+      return;
+    }
     const isFirstPresetApplication = !this.modelPresetAppliedKey;
     // Advanced Mode: after the first-ever application, preserve the user's generation
     // params on checkpoint swaps. Family/metadata detection runs separately in
@@ -3935,6 +4173,9 @@ class GenerationStore {
     if (saved.manualSaveMode !== undefined) this.manualSaveMode = saved.manualSaveMode;
     if (saved.advancedMode !== undefined) this.advancedMode = saved.advancedMode;
     if (saved.resolutionLocked !== undefined) this.resolutionLocked = saved.resolutionLocked;
+    if (typeof saved.rememberModelParams === "boolean") {
+      this.rememberModelParams = saved.rememberModelParams;
+    }
     if (Array.isArray(saved.autoSaveDirs)) this.autoSaveDirs = saved.autoSaveDirs;
     if (saved.regionalPromptStrategy === "conditioning" || saved.regionalPromptStrategy === "inpaint_chain") {
       this.regionalPromptStrategy = saved.regionalPromptStrategy;
@@ -4137,6 +4378,7 @@ class GenerationStore {
         manualSaveMode: this.manualSaveMode,
         advancedMode: this.advancedMode,
         resolutionLocked: this.resolutionLocked,
+        rememberModelParams: this.rememberModelParams,
         autoSaveDirs: this.autoSaveDirs,
         regionalPrompts: this.regionalPrompts,
         regionalPromptStrategy: this.regionalPromptStrategy,
@@ -4371,6 +4613,7 @@ class GenerationStore {
       manualSaveMode: this.manualSaveMode,
       advancedMode: this.advancedMode,
       resolutionLocked: this.resolutionLocked,
+      rememberModelParams: this.rememberModelParams,
       autoSaveDirs: this.autoSaveDirs,
       regionalPrompts: this.regionalPrompts,
       regionalPromptStrategy: this.regionalPromptStrategy,

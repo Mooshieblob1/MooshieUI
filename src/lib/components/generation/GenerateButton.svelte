@@ -1247,6 +1247,21 @@
         : String(generation.targetWorker),
   );
 
+  $effect(() => {
+    const onGenerate = () => {
+      void handleGenerate(true);
+    };
+    const onCancel = () => {
+      void handleCancelCurrent();
+    };
+    window.addEventListener("mooshie:palette-generate", onGenerate);
+    window.addEventListener("mooshie:palette-cancel", onCancel);
+    return () => {
+      window.removeEventListener("mooshie:palette-generate", onGenerate);
+      window.removeEventListener("mooshie:palette-cancel", onCancel);
+    };
+  });
+
   /**
    * Ctrl+Enter generates -- but only when nothing is sitting on top of the
    * panel.

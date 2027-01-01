@@ -509,6 +509,41 @@ pub fn definitions() -> Value {
                 }
             }
         }),
+        json!({
+            "name": "semantic_search_gallery",
+            "title": "Semantic gallery search",
+            "description": "Search the owner's gallery semantically by natural-language meaning (query) or visual similarity (image: gallery filename or base64/data URL) using the local CLIP index. Filters by board, favourites_only, and min_rating, returning ranked hits with similarity scores, metadata, and download links.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "query": { "type": "string", "description": "Natural-language text search query (mutually exclusive with image)." },
+                    "image": { "type": "string", "description": "Reference gallery filename, or base64 / data URL to find visually similar gallery images (mutually exclusive with query)." },
+                    "limit": { "type": "integer", "minimum": 1, "maximum": 50, "description": "Maximum results (1 to 50). Default 10." },
+                    "board": { "type": "string", "description": "Gallery board name (or Unsorted for unboarded images)." },
+                    "favourites_only": { "type": "boolean", "description": "Only include favourited images." },
+                    "min_rating": { "type": "integer", "minimum": 0, "maximum": 5, "description": "Minimum star rating (0 to 5)." },
+                    "link_hours": { "type": "integer", "minimum": 1, "maximum": 168 }
+                }
+            },
+            "annotations": { "readOnlyHint": true }
+        }),
+        json!({
+            "name": "interrogate_image",
+            "title": "Interrogate image",
+            "description": "Inspect an image and extract Danbooru/e621 tags (mode \"tags\", default) or a natural-language prompt description (mode \"describe\") using MooshieUI's local tagger or vision assistant.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["image"],
+                "properties": {
+                    "image": { "type": "string", "description": "Gallery filename, or base64 / data URL." },
+                    "mode": { "type": "string", "enum": ["tags", "describe"], "description": "Default \"tags\". \"tags\" runs the tagger (and artist detector when enabled); \"describe\" generates a natural-language description." },
+                    "general_threshold": { "type": "number", "minimum": 0.05, "maximum": 0.99, "description": "Confidence threshold for general/meta tags when mode is \"tags\"." },
+                    "character_threshold": { "type": "number", "minimum": 0.05, "maximum": 0.99, "description": "Confidence threshold for character tags when mode is \"tags\"." },
+                    "length": { "type": "string", "enum": ["short", "detailed"], "description": "Description length when mode is \"describe\". Default \"detailed\"." }
+                }
+            },
+            "annotations": { "readOnlyHint": true }
+        }),
     ])
 }
 
@@ -562,6 +597,8 @@ pub async fn call(
         "get_job" => get_job(args, ctx).await,
         "cancel_generation" => cancel_generation(state, args).await,
         "search_gallery" => search_gallery(args, ctx).await,
+        "semantic_search_gallery" => semantic_search_gallery(state, args, ctx).await,
+        "interrogate_image" => interrogate_image(state, args).await,
         "get_image" => get_image(args, ctx).await,
         "list_boards" => list_boards().await,
         "list_library" => list_library(args).await,
@@ -1912,6 +1949,245 @@ async fn list_boards() -> Result<Value, String> {
     }))]))
 }
 
+fn annotate_gallery_entry(
+    mut v: Value,
+    filename: &str,
+    marks: &GalleryMarks,
+    ctx: &CallContext,
+    hours: u64,
+) -> Value {
+    v["url"] = json!(link(ctx, links::Kind::Gallery, filename, hours));
+    if let Some(b) = marks.board_of(filename) {
+        v["board"] = json!(b);
+    }
+    if marks.favourites.contains(filename) {
+        v["favourite"] = json!(true);
+    }
+    if let Some(r) = marks.ratings.get(filename) {
+        v["rating"] = json!(r);
+    }
+    v
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum SemanticSearchInput {
+    Text(String),
+    Image(String),
+}
+
+fn parse_semantic_search_input(args: &Value) -> Result<(SemanticSearchInput, usize), String> {
+    let query = arg_str(args, "query");
+    let image = arg_str(args, "image");
+    let input = match (query, image) {
+        (Some(q), None) => SemanticSearchInput::Text(q.to_string()),
+        (None, Some(img)) => SemanticSearchInput::Image(img.to_string()),
+        (Some(_), Some(_)) => {
+            return Err("Provide either 'query' or 'image', not both.".into());
+        }
+        (None, None) => {
+            return Err(
+                "Provide either 'query' (text) or 'image' (gallery filename or base64 / data URL)."
+                    .into(),
+            );
+        }
+    };
+    let limit = args["limit"].as_u64().unwrap_or(10).clamp(1, 50) as usize;
+    Ok((input, limit))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum InterrogateToolMode {
+    Tags,
+    Describe,
+}
+
+fn parse_interrogate_mode(raw: Option<&str>) -> Result<InterrogateToolMode, String> {
+    match raw {
+        None | Some("tags") => Ok(InterrogateToolMode::Tags),
+        Some("describe") => Ok(InterrogateToolMode::Describe),
+        Some(other) => Err(format!("mode must be 'tags' or 'describe', not '{other}'")),
+    }
+}
+
+fn parse_optional_threshold(args: &Value, key: &str) -> Result<Option<f32>, String> {
+    let Some(val) = args.get(key) else {
+        return Ok(None);
+    };
+    if val.is_null() {
+        return Ok(None);
+    }
+    let Some(num) = val.as_f64() else {
+        return Err(format!("{key} must be a number between 0.05 and 0.99"));
+    };
+    if !num.is_finite() || !(0.05..=0.99).contains(&num) {
+        return Err(format!("{key} must be between 0.05 and 0.99"));
+    }
+    Ok(Some(num as f32))
+}
+
+const MAX_SEMANTIC_INLINE_BYTES: usize = 25 * 1024 * 1024;
+
+fn is_inline_image_spec(spec: &str) -> bool {
+    spec.starts_with("data:") || (spec.len() > 256 && !spec.contains('.'))
+}
+
+async fn semantic_search_gallery(
+    state: &Arc<AppState>,
+    args: &Value,
+    ctx: &CallContext,
+) -> Result<Value, String> {
+    let (input, limit) = parse_semantic_search_input(args)?;
+    let marks = GalleryMarks::load().await;
+    let filter = MarkFilter {
+        board: arg_str(args, "board")
+            .map(|b| marks.resolve_board(b))
+            .transpose()?,
+        favourites_only: args["favourites_only"].as_bool().unwrap_or(false),
+        min_rating: args["min_rating"].as_u64().unwrap_or(0).min(5),
+    };
+    let dir = gallery_dir()?;
+    let hours = link_hours(args);
+    let status = state.semantic.status_for_dir(&dir);
+    if !status.model_installed || !status.ort_ready {
+        return Err("Semantic search is not ready: CLIP model or ONNX Runtime is not downloaded. Open Gallery > Semantic Search in MooshieUI to set it up.".into());
+    }
+    if status.indexed_count == 0 {
+        return Err("Semantic search index is empty (0 indexed images). Index your gallery in MooshieUI Gallery > Semantic Search first.".into());
+    }
+
+    let search_limit = if filter.active() {
+        ((limit * 20).max(200)).min(2000) as u32
+    } else {
+        limit as u32
+    };
+
+    let matches = match input {
+        SemanticSearchInput::Text(q) => state
+            .semantic
+            .search_text(&dir, &q, Some(search_limit))
+            .await
+            .map_err(|e| e.to_string())?,
+        SemanticSearchInput::Image(spec) => {
+            if is_inline_image_spec(&spec) {
+                let bytes = crate::semantic_search::decode_base64_image(&spec)
+                    .map_err(|e| e.to_string())?;
+                if bytes.len() > MAX_SEMANTIC_INLINE_BYTES {
+                    return Err("The image exceeds 25 MB".into());
+                }
+                state
+                    .semantic
+                    .search_image(&dir, None, Some(bytes), Some(search_limit))
+                    .await
+                    .map_err(|e| e.to_string())?
+            } else {
+                let path = gallery_image_path(&dir, &spec)?;
+                state
+                    .semantic
+                    .search_image(&dir, Some(path), None, Some(search_limit))
+                    .await
+                    .map_err(|e| e.to_string())?
+            }
+        }
+    };
+
+    let filtered: Vec<_> = matches
+        .into_iter()
+        .filter(|m| marks.keeps(&m.path, &filter))
+        .take(limit)
+        .collect();
+    let paths: Vec<PathBuf> = filtered.iter().map(|m| dir.join(&m.path)).collect();
+    let ctx_clone = ctx.clone();
+    let hits = tokio::task::spawn_blocking(move || {
+        let rows = crate::gallery_index::rows_for(&paths);
+        filtered
+            .into_iter()
+            .zip(paths.iter())
+            .map(|(m, path)| {
+                let key = path.to_string_lossy();
+                let mut v = match rows.get(key.as_ref()) {
+                    Some(row) => json!(row),
+                    None => json!({ "filename": m.path }),
+                };
+                v["score"] = json!(m.score);
+                annotate_gallery_entry(v, &m.path, &marks, &ctx_clone, hours)
+            })
+            .collect::<Vec<_>>()
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+
+    Ok(ok(vec![text(json!({
+        "indexed_count": status.indexed_count,
+        "total_count": status.total_count,
+        "indexing": status.indexing,
+        "images": hits,
+    }))]))
+}
+
+async fn interrogate_image(state: &Arc<AppState>, args: &Value) -> Result<Value, String> {
+    let spec = arg_str(args, "image")
+        .ok_or("image is required")?
+        .to_string();
+    let mode = parse_interrogate_mode(arg_str(args, "mode"))?;
+    let general_threshold = parse_optional_threshold(args, "general_threshold")?;
+    let character_threshold = parse_optional_threshold(args, "character_threshold")?;
+    let length = arg_str(args, "length").map(str::to_string);
+
+    let src = inputs::load(&spec).await?;
+    let (width, height) = (src.width(), src.height());
+    let png_bytes = tokio::task::spawn_blocking(move || {
+        let mut buf = Vec::new();
+        let mut cursor = std::io::Cursor::new(&mut buf);
+        src.image
+            .write_to(&mut cursor, image::ImageFormat::Png)
+            .map_err(|e| format!("Failed to encode image as PNG: {e}"))?;
+        Ok::<Vec<u8>, String>(buf)
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+
+    match mode {
+        InterrogateToolMode::Describe => {
+            let description = crate::interrogator_ops::interrogate_describe_headless(
+                state,
+                &png_bytes,
+                length.as_deref(),
+            )
+            .await
+            .map_err(|e| e.to_string())?;
+            Ok(ok(vec![text(json!({
+                "mode": "describe",
+                "width": width,
+                "height": height,
+                "description": description,
+            }))]))
+        }
+        InterrogateToolMode::Tags => {
+            let result = crate::interrogator_ops::interrogate_tags_headless(
+                state,
+                &png_bytes,
+                general_threshold,
+                character_threshold,
+            )
+            .await
+            .map_err(|e| e.to_string())?;
+            let tags_text = crate::interrogator_ops::format_interrogation_tags_text(&result);
+            Ok(ok(vec![text(json!({
+                "mode": "tags",
+                "width": width,
+                "height": height,
+                "tags_text": tags_text,
+                "general": result.general_tags,
+                "character": result.character_tags,
+                "copyright": result.copyright_tags,
+                "artist": result.artist_tags,
+                "meta": result.meta_tags,
+                "rating": result.rating_tags,
+            }))]))
+        }
+    }
+}
+
 async fn search_gallery(args: &Value, ctx: &CallContext) -> Result<Value, String> {
     let query = arg_str(args, "query").unwrap_or("").to_string();
     let limit = args["limit"].as_u64().unwrap_or(20).clamp(1, 100) as usize;
@@ -1934,19 +2210,8 @@ async fn search_gallery(args: &Value, ctx: &CallContext) -> Result<Value, String
         };
         let files = gallery_images(&dir);
         let total = files.len();
-        let annotate = |mut v: Value, filename: &str| {
-            v["url"] = json!(link(&ctx, links::Kind::Gallery, filename, hours));
-            if let Some(b) = marks.board_of(filename) {
-                v["board"] = json!(b);
-            }
-            if marks.favourites.contains(filename) {
-                v["favourite"] = json!(true);
-            }
-            if let Some(r) = marks.ratings.get(filename) {
-                v["rating"] = json!(r);
-            }
-            v
-        };
+        let annotate =
+            |v: Value, filename: &str| annotate_gallery_entry(v, filename, &marks, &ctx, hours);
         if query.is_empty() {
             let newest: Vec<PathBuf> = files
                 .into_iter()
@@ -2214,5 +2479,84 @@ mod tests {
         assert!(rmbg["inputSchema"]["properties"]
             .get("link_hours")
             .is_some());
+
+        let sem = tools
+            .iter()
+            .find(|t| t["name"] == "semantic_search_gallery")
+            .expect("semantic_search_gallery schema");
+        assert_eq!(sem["annotations"]["readOnlyHint"], json!(true));
+        for prop in [
+            "query",
+            "image",
+            "limit",
+            "board",
+            "favourites_only",
+            "min_rating",
+            "link_hours",
+        ] {
+            assert!(
+                sem["inputSchema"]["properties"].get(prop).is_some(),
+                "missing semantic_search_gallery prop {prop}"
+            );
+        }
+
+        let interr = tools
+            .iter()
+            .find(|t| t["name"] == "interrogate_image")
+            .expect("interrogate_image schema");
+        assert_eq!(interr["inputSchema"]["required"], json!(["image"]));
+        assert_eq!(
+            interr["inputSchema"]["properties"]["mode"]["enum"],
+            json!(["tags", "describe"])
+        );
+        assert_eq!(interr["annotations"]["readOnlyHint"], json!(true));
+    }
+
+    #[test]
+    fn parse_semantic_search_input_enforces_xor_and_bounds() {
+        assert!(parse_semantic_search_input(&json!({})).is_err());
+        assert!(parse_semantic_search_input(&json!({ "query": "cat", "image": "a.png" })).is_err());
+        assert_eq!(
+            parse_semantic_search_input(&json!({ "query": "  moonlight girl  ", "limit": 999 }))
+                .unwrap(),
+            (SemanticSearchInput::Text("moonlight girl".into()), 50)
+        );
+        assert_eq!(
+            parse_semantic_search_input(&json!({ "image": "out_01.png", "limit": 0 })).unwrap(),
+            (SemanticSearchInput::Image("out_01.png".into()), 1)
+        );
+    }
+
+    #[test]
+    fn parse_interrogate_args_validates_mode_and_thresholds() {
+        assert_eq!(
+            parse_interrogate_mode(None).unwrap(),
+            InterrogateToolMode::Tags
+        );
+        assert_eq!(
+            parse_interrogate_mode(Some("describe")).unwrap(),
+            InterrogateToolMode::Describe
+        );
+        assert!(parse_interrogate_mode(Some("invalid")).is_err());
+
+        assert_eq!(
+            parse_optional_threshold(&json!({}), "general_threshold").unwrap(),
+            None
+        );
+        assert_eq!(
+            parse_optional_threshold(&json!({ "general_threshold": 0.42 }), "general_threshold")
+                .unwrap(),
+            Some(0.42)
+        );
+        assert!(parse_optional_threshold(
+            &json!({ "general_threshold": 0.01 }),
+            "general_threshold"
+        )
+        .is_err());
+        assert!(parse_optional_threshold(
+            &json!({ "character_threshold": 1.2 }),
+            "character_threshold"
+        )
+        .is_err());
     }
 }
