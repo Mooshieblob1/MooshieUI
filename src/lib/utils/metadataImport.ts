@@ -16,6 +16,13 @@ import {
   novelAiMaxCharacters,
   isNovelAiModel,
 } from "./novelaiModels.js";
+import {
+  NOVELAI_ENHANCE_UPSCALE_METHOD,
+  clampEnhanceNoise,
+  clampEnhanceStrength,
+  clampMagnitude,
+  isEnhanceScaleChoice,
+} from "./novelaiEnhance.js";
 import { novelaiImport } from "../stores/novelaiImport.svelte.js";
 import {
   cleanNovelAiNegativePrompt,
@@ -535,6 +542,31 @@ function applyModel(meta: Record<string, string>): boolean {
 }
 
 function applyUpscale(meta: Record<string, string>): boolean {
+  if (meta.upscale_model === "NovelAI Enhance") {
+    generation.upscaleEnabled = true;
+    generation.upscaleMethod = NOVELAI_ENHANCE_UPSCALE_METHOD;
+    const patch: Partial<NovelAiSettings["enhance"]> = {};
+    if (isEnhanceScaleChoice(meta.upscale_scale)) {
+      patch.scale = meta.upscale_scale;
+    }
+    const useAdvanced = meta.mooshie_novelai_enhance_advanced === "true";
+    patch.use_advanced = useAdvanced;
+    if (meta.mooshie_novelai_enhance_magnitude !== undefined) {
+      const mag = parseFloat(meta.mooshie_novelai_enhance_magnitude);
+      if (Number.isFinite(mag)) patch.magnitude = clampMagnitude(mag);
+    }
+    if (meta.upscale_denoise !== undefined) {
+      const str = parseFloat(meta.upscale_denoise);
+      if (Number.isFinite(str)) patch.strength = clampEnhanceStrength(str);
+    }
+    if (meta.mooshie_novelai_enhance_noise !== undefined) {
+      const noise = parseFloat(meta.mooshie_novelai_enhance_noise);
+      if (Number.isFinite(noise)) patch.noise = clampEnhanceNoise(noise);
+    }
+    generation.updateNovelAiEnhance(patch);
+    return true;
+  }
+
   let applied = false;
   
   if (meta.upscale_model) { 

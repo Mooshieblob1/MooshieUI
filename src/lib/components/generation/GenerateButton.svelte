@@ -214,7 +214,7 @@
    *  unless running checkpoint-free (`seedvr2` or `denoise === 0`). */
   function upscalerModelInUse(): string | null {
     if (generation.mode === "video" || !generation.upscaleEnabled || generation.isComfyPartner) return null;
-    if (generation.upscaleMethod !== "model" || !generation.upscaleModel) return null;
+    if (generation.effectiveUpscaleMethod !== "model" || !generation.upscaleModel) return null;
     const localFacesArmed =
       generation.novelaiSettings.face_detail.enabled &&
       generation.novelaiSettings.face_detail.detailer_engine === "local";

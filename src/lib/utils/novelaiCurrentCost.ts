@@ -18,6 +18,7 @@ import { novelai } from "../stores/novelai.svelte.js";
 import { savedCharacters } from "../stores/savedCharacters.svelte.js";
 import { summarizeMultiCharPrPlan } from "./characterPreciseRefLogic.js";
 import { OPUS_FREE_STEPS, estimateNovelAiCost } from "./novelaiCost.js";
+import { resolveEnhanceDenoise, resolveEnhanceScaleOptions } from "./novelaiEnhance.js";
 import {
   NOVELAI_MEDIUM_EFFORT,
   fitNovelAiInfillDimensions,
@@ -28,10 +29,41 @@ import {
   novelAiUsesMediumEffort,
 } from "./novelaiModels.js";
 
+function estimateQueuedEnhanceCost(
+  baseWidth: number,
+  baseHeight: number,
+  nSamples: number,
+  opusExhausted: boolean,
+): number {
+  const nai = generation.novelaiSettings;
+  const model = generation.novelAiModel;
+  const activeRefs = novelAiActiveDirectorReferenceCount(model, nai.director_references, false);
+  const forcedHigh = novelAiEffortForcedByPreciseReference(model, nai.director_references, false);
+  const mediumEffort = novelAiUsesMediumEffort(model, nai.effort, forcedHigh);
+  const steps = mediumEffort ? NOVELAI_MEDIUM_EFFORT.steps : generation.steps;
+  const { targetSize } = resolveEnhanceScaleOptions(baseWidth, baseHeight, nai.enhance.scale);
+  if (!(targetSize.width > 0 && targetSize.height > 0)) return 0;
+  const denoise = resolveEnhanceDenoise(nai.enhance);
+  const perImage = estimateNovelAiCost({
+    width: targetSize.width,
+    height: targetSize.height,
+    steps,
+    mediumEffort,
+    nSamples: 1,
+    strength: denoise.strength,
+    isOpus: novelai.isOpus,
+    opusExhausted,
+    vibeEncodes: 0,
+    preciseReferences: activeRefs,
+  });
+  return perImage * Math.max(1, Math.floor(nSamples));
+}
+
 export function estimateCurrentNovelAiCost(
   nSamples: number = generation.batchSize,
   forceTxt2ImgStrength = false,
   overrideDims?: { width: number; height: number },
+  includeQueuedEnhance = true,
 ): number | null {
   if (!generation.isNovelAi) return null;
   const nai = generation.novelaiSettings;
@@ -106,6 +138,14 @@ export function estimateCurrentNovelAiCost(
           });
         }
       }
+      if (!forceTxt2ImgStrength && includeQueuedEnhance && generation.isNovelAiEnhanceRefiner) {
+        total += estimateQueuedEnhanceCost(
+          generation.width,
+          generation.height,
+          usesPasses ? 1 : nSamples,
+          opusExhausted,
+        );
+      }
       return total;
     }
   }
@@ -149,7 +189,7 @@ export function estimateCurrentNovelAiCost(
     : isInfill
       ? nai.inpaint_strength
       : nai.strength;
-  return estimateNovelAiCost({
+  const baseCost = estimateNovelAiCost({
     width: estWidth,
     height: estHeight,
     steps,
@@ -162,4 +202,8 @@ export function estimateCurrentNovelAiCost(
     vibeEncodes: pendingVibeEncodes,
     preciseReferences: activeRefs,
   });
+  if (!forceTxt2ImgStrength && includeQueuedEnhance && generation.isNovelAiEnhanceRefiner) {
+    return baseCost + estimateQueuedEnhanceCost(estWidth, estHeight, nSamples, opusExhausted);
+  }
+  return baseCost;
 }

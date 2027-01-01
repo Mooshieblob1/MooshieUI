@@ -25,6 +25,11 @@ use serde_json::Value;
 
 use crate::comfyui::types::GenerationParams;
 
+fn local_upscale_enabled(params: &GenerationParams) -> bool {
+    params.upscale_enabled
+        && params.upscale_method != crate::novelai::enhance::ENHANCE_UPSCALE_METHOD
+}
+
 /// True when the local post-process needs a local checkpoint/diffusion model to
 /// sample with. SeedVR2 and pure pixel upscale (`denoise <= 0.001`) without the
 /// local face detailer load no base checkpoint at all.
@@ -32,7 +37,7 @@ pub fn needs_local_checkpoint(params: &GenerationParams) -> bool {
     let Some(nai) = params.novelai.as_ref() else {
         return true;
     };
-    !(params.upscale_enabled
+    !(local_upscale_enabled(params)
         && !nai.face_detail.uses_local_engine()
         && (params.upscale_method == "seedvr2" || super::upscale::is_pure_pixel_upscale(params)))
 }
@@ -68,7 +73,7 @@ pub fn is_requested(params: &GenerationParams) -> bool {
     // faces here, and only when its engine is the local one.
     nai.local_post_process
         && can_run(params)
-        && (params.upscale_enabled || nai.face_detail.uses_local_engine())
+        && (local_upscale_enabled(params) || nai.face_detail.uses_local_engine())
 }
 
 /// Derive the refine-only parameters for the local pass.
@@ -86,6 +91,9 @@ pub fn build_params(params: &GenerationParams, input_filename: &str) -> Option<G
     let nai = params.novelai.as_ref()?;
 
     let mut out = params.clone();
+    if out.upscale_method == crate::novelai::enhance::ENHANCE_UPSCALE_METHOD {
+        out.upscale_enabled = false;
+    }
 
     out.mode = "img2img".to_string();
     // Refine-only: load the NovelAI image and hand it straight to the upscale
@@ -1056,5 +1064,29 @@ mod tests {
         let c_out = build_params(&p, "nai.png").expect("custom derived");
         assert_eq!(c_out.positive_prompt, "sharp focus");
         assert_eq!(c_out.negative_prompt, "blur");
+    }
+
+    #[test]
+    fn novelai_enhance_alone_does_not_trigger_local_post_process() {
+        let mut p = with_nai(local_nai());
+        p.upscale_enabled = true;
+        p.upscale_method = crate::novelai::enhance::ENHANCE_UPSCALE_METHOD.into();
+        p.novelai.as_mut().unwrap().face_detail.enabled = false;
+        assert!(!is_requested(&p));
+    }
+
+    #[test]
+    fn novelai_enhance_with_local_face_detailer_runs_only_facefix() {
+        let mut nai = local_nai();
+        nai.face_detail.enabled = true;
+        nai.face_detail.detailer_engine = "local".into();
+        let mut p = with_nai(nai);
+        p.upscale_enabled = true;
+        p.upscale_method = crate::novelai::enhance::ENHANCE_UPSCALE_METHOD.into();
+
+        assert!(is_requested(&p));
+        let out = build_params(&p, "enhanced.png").expect("derived facefix only");
+        assert!(!out.upscale_enabled);
+        assert!(out.facefix_enabled);
     }
 }

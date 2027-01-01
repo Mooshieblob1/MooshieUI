@@ -31,6 +31,7 @@
   import { generation } from "../../stores/generation.svelte.js";
   import { locale } from "../../stores/locale.svelte.js";
   import {
+    effectiveLocalRefineMethod,
     naiImageEnhance,
     naiLocalRefineNeedsCheckpoint,
   } from "../../stores/naiImageEnhance.svelte.js";
@@ -230,6 +231,7 @@
   );
 
   const face = $derived(generation.novelaiSettings.face_detail);
+  const localRefineMethod = $derived(effectiveLocalRefineMethod());
   const localRefineNeedsCkpt = $derived(naiLocalRefineNeedsCheckpoint());
   const localRefineSize = $derived.by(() => {
     if (!naiImageEnhance.hasSourceSize) return { width: 0, height: 0 };
@@ -396,6 +398,7 @@
     params.batch_size = 1;
     params.save_pre_upscale_image = false;
     params.upscale_enabled = true;
+    params.upscale_method = localRefineMethod;
     if (params.novelai) {
       params.novelai.action = LOCAL_REFINE_ACTION;
       params.novelai.local_post_process = true;
@@ -623,7 +626,7 @@
               </div>
               <div class="grid grid-cols-2 gap-2">
                 <select
-                  value={generation.upscaleMethod}
+                  value={localRefineMethod}
                   disabled={naiImageEnhance.busy}
                   onchange={(e) => {
                     generation.upscaleMethod = (e.target as HTMLSelectElement).value as "model" | "algorithmic" | "seedvr2";
@@ -650,7 +653,7 @@
                   <option value="4">4x</option>
                 </select>
               </div>
-              {#if generation.upscaleMethod !== "seedvr2"}
+              {#if localRefineMethod !== "seedvr2"}
                 <div>
                   <div class="flex items-center justify-between text-xs text-neutral-400">
                     <span>{locale.t("generation.upscale.denoise")}</span>

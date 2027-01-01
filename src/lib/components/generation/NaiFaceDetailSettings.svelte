@@ -18,6 +18,7 @@
   import { tagger } from "../../stores/tagger.svelte.js";
   import { findNovelAiModel, naiV5Variant } from "../../utils/novelaiModels.js";
   import { OPUS_FREE_PIXELS } from "../../utils/novelaiCost.js";
+  import { resolveEnhanceScaleOptions, snapDimension } from "../../utils/novelaiEnhance.js";
   import InfoTip from "../ui/InfoTip.svelte";
   import EditableValue from "../ui/EditableValue.svelte";
   import FaceDetectorPicker from "./FaceDetectorPicker.svelte";
@@ -70,10 +71,20 @@
    * fraction of the frame, so this is a "can happen" warning rather than a
    * prediction: only the detector knows how big the faces actually are.
    */
-  const cropsMayExceedFree = $derived(
-    generation.upscaleEnabled ||
-      generation.width * generation.height > OPUS_FREE_PIXELS,
-  );
+  const cropsMayExceedFree = $derived.by(() => {
+    if (generation.isNovelAiEnhanceRefiner) {
+      const { targetSize } = resolveEnhanceScaleOptions(
+        snapDimension(generation.width),
+        snapDimension(generation.height),
+        generation.novelaiSettings.enhance.scale,
+      );
+      return targetSize.width * targetSize.height > OPUS_FREE_PIXELS;
+    }
+    return (
+      generation.upscaleEnabled ||
+      generation.width * generation.height > OPUS_FREE_PIXELS
+    );
+  });
 
   const localCheckpoint = $derived(generation.novelaiSettings.local_checkpoint);
 

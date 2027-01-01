@@ -84,15 +84,18 @@
   const naiFacesArmed = $derived(
     nai.face_detail.enabled && nai.face_detail.detailer_engine !== "local",
   );
-  const postProcessArmed = $derived(generation.upscaleEnabled || localFacesArmed);
+  const localUpscaleArmed = $derived(
+    generation.upscaleEnabled && generation.upscaleMethod !== "novelai_enhance",
+  );
+  const postProcessArmed = $derived(localUpscaleArmed || localFacesArmed);
   const localRefineNeedsCheckpoint = $derived(
     !(
-      generation.upscaleEnabled &&
+      localUpscaleArmed &&
       !localFacesArmed &&
       (generation.upscaleMethod === "seedvr2" || generation.upscaleDenoise <= 0.001)
     ),
   );
-  const bothPassesArmed = $derived(generation.upscaleEnabled && naiFacesArmed);
+  const bothPassesArmed = $derived(localUpscaleArmed && naiFacesArmed);
 
   function addLocalLora(name: string) {
     if (!name) return;

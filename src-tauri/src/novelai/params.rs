@@ -545,6 +545,41 @@ pub struct NovelAiParams {
     /// Experimental multi-character Precise Reference isolation settings.
     #[serde(default)]
     pub multi_char_pr: NovelAiMultiCharPr,
+    /// Queued NovelAI Enhance settings for the Refiner panel (`upscale_method == "novelai_enhance"`).
+    #[serde(default)]
+    pub enhance: NovelAiEnhance,
+}
+
+/// Settings for the queued NovelAI Enhance pass in the Refiner panel.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NovelAiEnhance {
+    /// `"1x"`, `"1.5x"`, or `"max"`.
+    #[serde(default = "default_enhance_scale")]
+    pub scale: String,
+    /// Magnitude `1.0..=5.0`, mapped to `(strength, noise)` when `use_advanced` is false.
+    #[serde(default = "default_enhance_magnitude")]
+    pub magnitude: f64,
+    /// When true, use explicit `strength` and `noise` instead of deriving from `magnitude`.
+    #[serde(default)]
+    pub use_advanced: bool,
+    /// Explicit img2img strength (`0.01..=0.99`), used when `use_advanced` is true.
+    #[serde(default = "default_enhance_strength")]
+    pub strength: f64,
+    /// Explicit img2img noise (`0.0..=0.99`), used when `use_advanced` is true.
+    #[serde(default)]
+    pub noise: f64,
+}
+
+impl Default for NovelAiEnhance {
+    fn default() -> Self {
+        Self {
+            scale: default_enhance_scale(),
+            magnitude: default_enhance_magnitude(),
+            use_advanced: false,
+            strength: default_enhance_strength(),
+            noise: 0.0,
+        }
+    }
 }
 
 impl NovelAiParams {
@@ -705,6 +740,18 @@ fn default_multi_char_strength() -> f64 {
 
 fn default_multi_char_feather() -> u32 {
     24
+}
+
+fn default_enhance_scale() -> String {
+    "1x".to_string()
+}
+
+fn default_enhance_magnitude() -> f64 {
+    3.0
+}
+
+fn default_enhance_strength() -> f64 {
+    0.5
 }
 
 #[cfg(test)]
