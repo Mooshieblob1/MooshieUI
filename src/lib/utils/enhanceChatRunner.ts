@@ -56,6 +56,7 @@ import {
   type GenericiseCurrentPrompt,
   type GenericiseExchangeLike,
 } from "./enhanceGenericise.js";
+import { resolveEnhanceBoxCharacters } from "./enhanceStitchPrLogic.js";
 import { buildH3Context } from "./h3Prompt.js";
 import { classifyOpenRouterError, mapLlmError } from "./llmError.js";
 import { familyUsesTagPrompts } from "./modelFamily.js";
@@ -739,6 +740,9 @@ async function runNai(request: ChatRequest, signal: AbortSignal, tabId: string |
     recipeMatchTexts,
     new Set(enhanceRecipes.activeIds),
   );
+  const stitchRequested = Boolean(
+    enhanceChat.stitchPr && generation.supportsNovelAiPreciseReference,
+  );
   const result = await promptAssistant.enhanceForNai(
     text,
     {
@@ -751,6 +755,7 @@ async function runNai(request: ChatRequest, signal: AbortSignal, tabId: string |
       language,
       references: refs.map((r) => r.label),
       keptArtists: kept,
+      stitchPr: stitchRequested,
       recipes: renderUserRecipesDirective(activeRecipes, "nai") || undefined,
       // NovelAI mode, so these are the characters saved under NovelAI.
       savedCharacters: naiSavedCharacterDirective(
@@ -766,14 +771,29 @@ async function runNai(request: ChatRequest, signal: AbortSignal, tabId: string |
   const parsed = result.parsed;
   let prompt = "";
   let matchedCharacterIds: string[] = [];
+  let boxCharacterIds: (string | null)[] = [];
   if (parsed.base.trim()) {
     const cleanBase = stripLeakedRecipeSlugs(parsed.base, activeRecipes);
     const cleanUc = stripNeverUcTags(stripLeakedRecipeSlugs(parsed.uc, activeRecipes), activeRecipes);
     const cleanChars = parsed.characters.map((c) => stripLeakedRecipeSlugs(c, activeRecipes));
-    matchedCharacterIds = matchCharacterCardsInText(roster, [text], {
-      base: cleanBase,
-      characters: cleanChars,
-    }).map((c) => c.id);
+    const resolvedSlots = resolveEnhanceBoxCharacters(
+      cleanChars,
+      parsed.characterSavedNames ?? [],
+      roster,
+      [text],
+      (n) => locale.t("prompt_assistant.nai_field_character", { index: String(n) }),
+    );
+    boxCharacterIds = resolvedSlots.map((s) => s.characterId);
+    const matchedIds = new Set(
+      matchCharacterCardsInText(roster, [text], {
+        base: cleanBase,
+        characters: cleanChars,
+      }).map((c) => c.id),
+    );
+    for (const id of boxCharacterIds) {
+      if (id) matchedIds.add(id);
+    }
+    matchedCharacterIds = [...matchedIds];
     // Each box's own UC: the answer's CHAR n UC line, or the box's current one
     // when it wrote none. Then the other characters' distinctive garments go
     // in automatically, so clothes cannot jump between similar characters even
@@ -805,6 +825,8 @@ async function runNai(request: ChatRequest, signal: AbortSignal, tabId: string |
         ? activeRecipes.map((r) => ({ id: r.id, name: r.name, slug: r.slug }))
         : undefined,
     ...(matchedCharacterIds.length > 0 ? { matchedCharacterIds } : {}),
+    ...(boxCharacterIds.length > 0 ? { boxCharacterIds } : {}),
+    ...(stitchRequested && parsed.characters.length >= 2 ? { stitchPr: true } : {}),
     ...learnedMeta(learned, sentIds, !!prompt && result.problems.length === 0),
   }, signal, tabId);
 }

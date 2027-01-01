@@ -20,7 +20,9 @@
   import { gallery } from "../../stores/gallery.svelte.js";
   import { generation } from "../../stores/generation.svelte.js";
   import { locale } from "../../stores/locale.svelte.js";
+  import { novelai } from "../../stores/novelai.svelte.js";
   import { promptAssistant } from "../../stores/promptAssistant.svelte.js";
+  import InfoTip from "../ui/InfoTip.svelte";
   import Spinner from "../ui/Spinner.svelte";
   import { architectureLabel, savedCharacters, type SavedCharacter } from "../../stores/savedCharacters.svelte.js";
   import { parseCharacterChatResponse } from "../../utils/characterChat.js";
@@ -30,6 +32,7 @@
     formatActivePreciseRefTargets,
   } from "../../utils/characterPreciseRefLogic.js";
   import { canGenericise, canSend, genericisePrompt, redoLast, sendMessage } from "../../utils/enhanceChatRunner.js";
+  import { estimateStitchPrAnlas } from "../../utils/enhanceStitchPrLogic.js";
   import { parseNaiResponse } from "../../utils/naiParse.js";
   import { NAI_LANGUAGES } from "../../utils/naiLanguage.js";
   import type { NaiLanguageChoice } from "../../utils/naiLanguage.js";
@@ -510,45 +513,115 @@
         {/if}
 
         {#if !isCharacter && (isNai || isGeneral) && generation.isNovelAi && generation.supportsNovelAiPreciseReference}
-          {@const matchedCards = enhanceChat.matchedPreciseRefCards(ex.at)}
-          {#if matchedCards.length > 0}
-            {@const disabledSet = new Set(m?.disabledCharacterRefIds ?? [])}
-            <div class="mt-2 flex flex-wrap items-center gap-1.5 rounded-lg border border-indigo-500/30 bg-indigo-500/10 px-2 py-1">
-              <span class="text-[10px] font-medium text-indigo-200">
-                {locale.t("characters.references.enhance_attach_label")}
-              </span>
-              {#each matchedCards as card (card.id)}
-                {@const refCount = effectiveCharacterPreciseReferences(card).length}
-                {@const checked = !disabledSet.has(card.id)}
-                <label
-                  class="inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[10px] cursor-pointer transition-colors {checked
-                    ? 'border-indigo-500/60 bg-indigo-500/20 text-indigo-100'
-                    : 'border-neutral-700 bg-neutral-900/60 text-neutral-400'}"
-                >
+          {@const stitchSlots = isNai ? enhanceChat.answerStitchSlots(ex.at) : []}
+          {@const stitchActive = Boolean(m?.stitchPr && stitchSlots.length >= 2)}
+          {#if stitchSlots.length >= 2}
+            {@const stitchAnlas = stitchActive
+              ? estimateStitchPrAnlas({
+                  guideRefCounts: stitchSlots.map((s) => (s.guideEnabled ? s.guideRefCount : 0)),
+                  steps: generation.steps,
+                  isOpus: novelai.isOpus,
+                  opusExhausted: Boolean(variant) && novelai.opusAllowanceEmpty,
+                })
+              : 0}
+            <div
+              class="mt-2 flex flex-wrap items-center gap-1.5 rounded-lg border px-2 py-1 {stitchActive
+                ? 'border-indigo-500/40 bg-indigo-500/10'
+                : 'border-neutral-800 bg-neutral-900/50'}"
+            >
+              <span class="inline-flex items-center gap-1">
+                <label class="inline-flex cursor-pointer items-center gap-1.5 text-[10px] font-medium {stitchActive ? 'text-indigo-200' : 'text-neutral-300'}">
                   <input
                     type="checkbox"
                     class="accent-indigo-500"
-                    {checked}
-                    onchange={() => enhanceChat.toggleAnswerCharacterRef(ex.at, card.id)}
+                    checked={stitchActive}
+                    onchange={() => enhanceChat.toggleAnswerStitchPr(ex.at)}
                   />
-                  {#if card.thumbnail}
-                    <img src={card.thumbnail} alt="" class="w-3.5 h-3.5 rounded-sm object-cover" />
-                  {/if}
-                  <span class="truncate max-w-[8rem]">{card.name}</span>
-                  <span class="tabular-nums opacity-80">
-                    ({refCount}, +{refCount * PRECISE_REFERENCE_COST})
-                  </span>
+                  {locale.t("prompt_assistant.nai_stitch_pr")}
                 </label>
-              {/each}
-              {#if generation.novelaiSettings.vibes.length > 0}
-                <span
-                  class="ml-auto rounded border border-amber-500/40 bg-amber-500/15 px-1.5 py-px text-[10px] text-amber-200"
-                  title={locale.t("characters.references.toast_vibes_active")}
-                >
-                  {locale.t("generation.novelai.vibe.title")}
+                <InfoTip text={locale.t("prompt_assistant.nai_stitch_pr_tip")} />
+              </span>
+              {#if stitchActive}
+                <div class="flex flex-wrap items-center gap-1 text-[10px]">
+                  {#each stitchSlots as slot, idx (`${slot.boxIndex}:${slot.characterId ?? idx}`)}
+                    {#if idx > 0}
+                      <span class="text-neutral-500" aria-hidden="true">→</span>
+                    {/if}
+                    {#if slot.hasCardPr && slot.card}
+                      {@const guideCard = slot.card}
+                      <label
+                        class="inline-flex cursor-pointer items-center gap-1 rounded border px-1.5 py-0.5 transition-colors {slot.guideEnabled
+                          ? 'border-indigo-500/60 bg-indigo-500/20 text-indigo-100'
+                          : 'border-neutral-700 bg-neutral-900/60 text-neutral-400'}"
+                      >
+                        <input
+                          type="checkbox"
+                          class="accent-indigo-500"
+                          checked={slot.guideEnabled}
+                          onchange={() => enhanceChat.toggleAnswerStitchGuide(ex.at, guideCard.id)}
+                        />
+                        <span class="tabular-nums opacity-75">{idx + 1}.</span>
+                        {#if guideCard.thumbnail}
+                          <img src={guideCard.thumbnail} alt="" class="h-3.5 w-3.5 rounded-sm object-cover" />
+                        {/if}
+                        <span class="max-w-[7rem] truncate">{slot.label}</span>
+                      </label>
+                    {:else}
+                      <span class="inline-flex items-center gap-1 px-1 py-0.5 text-neutral-300">
+                        <span class="tabular-nums text-neutral-500">{idx + 1}.</span>
+                        <span class="max-w-[7rem] truncate">{slot.label}</span>
+                        <span class="text-[9px] text-neutral-500">({locale.t("prompt_assistant.nai_stitch_pr_prompt_only")})</span>
+                      </span>
+                    {/if}
+                  {/each}
+                </div>
+                <span class="ml-auto text-[10px] tabular-nums text-neutral-400">
+                  {locale.t("prompt_assistant.nai_stitch_pr_est", { anlas: String(stitchAnlas) })}
                 </span>
               {/if}
             </div>
+          {/if}
+          {#if !stitchActive}
+            {@const matchedCards = enhanceChat.matchedPreciseRefCards(ex.at)}
+            {#if matchedCards.length > 0}
+              {@const disabledSet = new Set(m?.disabledCharacterRefIds ?? [])}
+              <div class="mt-2 flex flex-wrap items-center gap-1.5 rounded-lg border border-indigo-500/30 bg-indigo-500/10 px-2 py-1">
+                <span class="text-[10px] font-medium text-indigo-200">
+                  {locale.t("characters.references.enhance_attach_label")}
+                </span>
+                {#each matchedCards as card (card.id)}
+                  {@const refCount = effectiveCharacterPreciseReferences(card).length}
+                  {@const checked = !disabledSet.has(card.id)}
+                  <label
+                    class="inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[10px] cursor-pointer transition-colors {checked
+                      ? 'border-indigo-500/60 bg-indigo-500/20 text-indigo-100'
+                      : 'border-neutral-700 bg-neutral-900/60 text-neutral-400'}"
+                  >
+                    <input
+                      type="checkbox"
+                      class="accent-indigo-500"
+                      {checked}
+                      onchange={() => enhanceChat.toggleAnswerCharacterRef(ex.at, card.id)}
+                    />
+                    {#if card.thumbnail}
+                      <img src={card.thumbnail} alt="" class="w-3.5 h-3.5 rounded-sm object-cover" />
+                    {/if}
+                    <span class="truncate max-w-[8rem]">{card.name}</span>
+                    <span class="tabular-nums opacity-80">
+                      ({refCount}, +{refCount * PRECISE_REFERENCE_COST})
+                    </span>
+                  </label>
+                {/each}
+                {#if generation.novelaiSettings.vibes.length > 0}
+                  <span
+                    class="ml-auto rounded border border-amber-500/40 bg-amber-500/15 px-1.5 py-px text-[10px] text-amber-200"
+                    title={locale.t("characters.references.toast_vibes_active")}
+                  >
+                    {locale.t("generation.novelai.vibe.title")}
+                  </span>
+                {/if}
+              </div>
+            {/if}
           {/if}
         {/if}
 
@@ -1131,6 +1204,26 @@
                 />
                 {locale.t("prompt_assistant.nai_include_existing")}
               </label>
+              {#if isNai && generation.supportsNovelAiPreciseReference}
+                <span class="ml-1 inline-flex items-center gap-1">
+                  <label
+                    class="flex cursor-pointer items-center gap-1.5 text-[10px] {enhanceChat.stitchPr
+                      ? 'text-indigo-200'
+                      : 'text-neutral-300'}"
+                  >
+                    <input
+                      type="checkbox"
+                      class="accent-indigo-500"
+                      checked={enhanceChat.stitchPr}
+                      onchange={(e) => {
+                        enhanceChat.stitchPr = (e.currentTarget as HTMLInputElement).checked;
+                      }}
+                    />
+                    {locale.t("prompt_assistant.nai_stitch_pr")}
+                  </label>
+                  <InfoTip text={locale.t("prompt_assistant.nai_stitch_pr_tip")} />
+                </span>
+              {/if}
             {/if}
             <div class="ml-auto flex items-center gap-1">
               {#if isNai || isGeneral}

@@ -4100,6 +4100,48 @@ async fn dispatch_command(
                 .map_err(|e| e.to_string())?;
             serde_json::to_value(res).map_err(|e| e.to_string())
         }
+        "novelai_stitch_character_prs" => {
+            let request: crate::novelai::stitch_pr::StitchCharacterPrRequest =
+                serde_json::from_value(args["request"].clone())
+                    .map_err(|e| format!("Invalid stitch request: {}", e))?;
+            let model =
+                crate::novelai::stitch_pr::validate_request(&request).map_err(|e| e.to_string())?;
+            let credential = crate::novelai::resolve_credential(&state, username)
+                .await
+                .map_err(|e| e.to_string())?;
+            let stitch_id = request.stitch_id.trim().to_string();
+
+            let bg_state = Arc::clone(&state);
+            tokio::spawn(async move {
+                let sink = crate::novelai::EventSink::new(
+                    Arc::clone(&bg_state),
+                    #[cfg(feature = "desktop")]
+                    None,
+                );
+                crate::novelai::stitch_pr::run_stitch(bg_state, sink, request, model, credential)
+                    .await;
+            });
+
+            serde_json::to_value(crate::novelai::stitch_pr::StitchPrStartResponse { stitch_id })
+                .map_err(|e| e.to_string())
+        }
+        "novelai_cancel_stitch_pr" => {
+            let stitch_id = args["stitchId"]
+                .as_str()
+                .or_else(|| args["stitch_id"].as_str())
+                .unwrap_or("");
+            crate::novelai::stitch_pr::cancel(stitch_id);
+            Ok(serde_json::json!(null))
+        }
+        "novelai_take_stitch_pr_result" => {
+            let stitch_id = args["stitchId"]
+                .as_str()
+                .or_else(|| args["stitch_id"].as_str())
+                .unwrap_or("");
+            let res = crate::novelai::stitch_pr::take_result(stitch_id.trim())
+                .ok_or_else(|| "Stitched Precise Reference result was not found.".to_string())?;
+            serde_json::to_value(res).map_err(|e| e.to_string())
+        }
         // Cloud voice and video keys follow the NovelAI rule: a named
         // account manages only its own, so these are open to every account.
         "set_cloud_api_key" => {
@@ -4586,6 +4628,27 @@ async fn dispatch_command(
                 )
                 .await
                 .map_err(|e| e.to_string())?;
+            serde_json::to_value(result).map_err(|e| e.to_string())
+        }
+        "upload_audio_bytes" => {
+            let audio_bytes: Vec<u8> = serde_json::from_value(args["audioBytes"].clone())
+                .map_err(|e| format!("Invalid audioBytes: {}", e))?;
+            let filename = args["filename"]
+                .as_str()
+                .ok_or("Missing filename")?
+                .to_string();
+            let worker_id = args
+                .get("workerId")
+                .and_then(|v| v.as_u64())
+                .map(|n| n as u32);
+            let result = crate::commands::api::upload_audio_bytes_for_worker(
+                &state,
+                audio_bytes,
+                filename,
+                worker_id,
+            )
+            .await
+            .map_err(|e| e.to_string())?;
             serde_json::to_value(result).map_err(|e| e.to_string())
         }
 
@@ -7934,6 +7997,33 @@ async fn dispatch_command(
             .map_err(|e| e.to_string())?;
             Ok(serde_json::json!({ "prompt_id": prompt_id }))
         }
+        "extract_video_frame" => {
+            let filename = args["filename"].as_str().ok_or("Missing filename")?;
+            let position = args["position"].as_str().ok_or("Missing position")?;
+            let dir = user_gallery_dir(username).ok_or("Gallery unavailable")?;
+            let result = crate::commands::video_export::extract_video_frame_inner(
+                &state, username, &dir, filename, position,
+            )
+            .await
+            .map_err(|e| e.to_string())?;
+            serde_json::to_value(result).map_err(|e| e.to_string())
+        }
+        "concat_gallery_videos" => {
+            let filenames: Vec<String> = serde_json::from_value(args["filenames"].clone())
+                .map_err(|e| format!("Invalid filenames: {}", e))?;
+            let dir = user_gallery_dir(username).ok_or("Gallery unavailable")?;
+            let result = crate::commands::video_export::concat_gallery_videos_inner(
+                #[cfg(feature = "desktop")]
+                None,
+                &state,
+                username,
+                &dir,
+                filenames,
+            )
+            .await
+            .map_err(|e| e.to_string())?;
+            serde_json::to_value(result).map_err(|e| e.to_string())
+        }
         "deflicker_video" => {
             let filename = args["filename"].as_str().ok_or("Missing filename")?;
             let dir = user_gallery_dir(username).ok_or("Gallery unavailable")?;
@@ -11152,6 +11242,9 @@ mod nai_key_tests {
             "novelai_augment",
             "novelai_subscription",
             "novelai_cutout_reference",
+            "novelai_stitch_character_prs",
+            "novelai_cancel_stitch_pr",
+            "novelai_take_stitch_pr_result",
         ] {
             assert_eq!(min_role_for_command(command), UserRole::User);
         }

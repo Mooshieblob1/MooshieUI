@@ -10,6 +10,8 @@
 
 <script lang="ts">
   import { locale } from "../../stores/locale.svelte.js";
+  import { extendVideoClip } from "../../utils/galleryActions.js";
+  import Spinner from "../ui/Spinner.svelte";
   import VideoExportPopover from "./VideoExportPopover.svelte";
   import VideoInterpolatePopover from "./VideoInterpolatePopover.svelte";
   import VideoDeflickerPopover from "./VideoDeflickerPopover.svelte";
@@ -25,6 +27,7 @@
     /** Gallery filename; presence enables the export button (Task 10). */
     filename?: string;
     onContextMenu?: (e: MouseEvent) => void;
+    onExtend?: () => void;
   }
 
   let {
@@ -33,6 +36,7 @@
     density = "full",
     filename = undefined,
     onContextMenu = undefined,
+    onExtend = undefined,
   }: Props = $props();
 
   // Component-local state. No store: nothing outside this component reads any of it.
@@ -63,6 +67,7 @@
   let exportOpen = $state(false);
   let interpolateOpen = $state(false);
   let deflickerOpen = $state(false);
+  let extending = $state(false);
   let videoWidth = $state(0);
   let videoHeight = $state(0);
 
@@ -537,6 +542,23 @@
             {#if filename}
               <div class="ml-auto flex items-center gap-1">
                 {#key filename}<VideoDraftAction {filename} />{/key}
+                <button
+                  type="button"
+                  disabled={extending}
+                  class="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-xs text-indigo-300 hover:bg-neutral-700/70 disabled:opacity-50"
+                  onclick={() => {
+                    if (!filename || extending) return;
+                    extending = true;
+                    void extendVideoClip(filename, onExtend).finally(() => {
+                      extending = false;
+                    });
+                  }}
+                >
+                  {#if extending}
+                    <Spinner size="h-3.5 w-3.5" />
+                  {/if}
+                  {locale.t("video.extend")}
+                </button>
                 <div class="relative">
                   <button
                     class="px-2 py-1 rounded-lg text-xs text-neutral-100"

@@ -1211,6 +1211,34 @@ class GenerationStore {
   videoTwoStageUpscale = $state(true);
   videoWanDualExpert = $state(true);
   videoWanMode = $state<VideoWanMode>("t2v");
+  videoContextWindows = $state(false);
+  videoContextLength = $state<number | null>(null);
+  videoContextOverlap = $state<number | null>(null);
+  videoAudioInput = $state<string | null>(null);
+  videoAudioEncoder = $state<string | null>(null);
+  /** Non-persisted preview URLs populated from Extend Video / Scene handoff. */
+  videoFirstFramePreviewUrl = $state<string | null>(null);
+  videoAudioPreviewUrl = $state<string | null>(null);
+  /** Gallery video clip waiting to offer a 1-click merge once the next extended video lands. */
+  videoExtendSourceFilename = $state<string | null>(null);
+  videoExtendPendingPromptIds = $state<Record<string, string>>({});
+
+  bindExtendPrompt(promptId: string, sourceFilename: string): void {
+    this.videoExtendPendingPromptIds = {
+      ...this.videoExtendPendingPromptIds,
+      [promptId]: sourceFilename,
+    };
+  }
+
+  consumeExtendSource(promptId: string): string | null {
+    const source = this.videoExtendPendingPromptIds[promptId] ?? null;
+    if (source !== null) {
+      const next = { ...this.videoExtendPendingPromptIds };
+      delete next[promptId];
+      this.videoExtendPendingPromptIds = next;
+    }
+    return source;
+  }
   /** Whether MiniMax H3 video runs via Comfy Cloud (Comfy Credits partner nodes). */
   videoUseComfyCloud = $state(false);
   videoComfyModel = $state<ComfyH3Model>(DEFAULT_COMFY_VIDEO_MODEL);
@@ -1352,6 +1380,9 @@ class GenerationStore {
         this.videoVaeModel,
       ].every((v) => !!v && !!v.trim());
       if (!baseReady) return false;
+      if (this.videoWanMode === "s2v") {
+        return !!(this.videoAudioEncoder && this.videoAudioEncoder.trim());
+      }
       if (this.videoWanDualExpert && this.videoWanMode !== "ti2v_5b") {
         return !!(this.videoLowNoiseModel && this.videoLowNoiseModel.trim());
       }
@@ -1395,6 +1426,9 @@ class GenerationStore {
     if (this.videoEngine === "wan22") {
       if (!this.videoModelsReady) return false;
       if (this.videoWanMode === "i2v" && !(this.videoFirstFrame && this.videoFirstFrame.trim())) {
+        return false;
+      }
+      if (this.videoWanMode === "s2v" && !(this.videoAudioInput && this.videoAudioInput.trim())) {
         return false;
       }
       return true;
@@ -3753,9 +3787,24 @@ class GenerationStore {
       this.videoTwoStageUpscale = Boolean(saved.videoTwoStageUpscale);
     if (saved.videoWanDualExpert !== undefined)
       this.videoWanDualExpert = Boolean(saved.videoWanDualExpert);
-    if (saved.videoWanMode === "t2v" || saved.videoWanMode === "i2v" || saved.videoWanMode === "ti2v_5b") {
+    if (
+      saved.videoWanMode === "t2v" ||
+      saved.videoWanMode === "i2v" ||
+      saved.videoWanMode === "ti2v_5b" ||
+      saved.videoWanMode === "s2v"
+    ) {
       this.videoWanMode = saved.videoWanMode;
     }
+    if (saved.videoContextWindows !== undefined)
+      this.videoContextWindows = Boolean(saved.videoContextWindows);
+    if (saved.videoContextLength !== undefined)
+      this.videoContextLength = saved.videoContextLength;
+    if (saved.videoContextOverlap !== undefined)
+      this.videoContextOverlap = saved.videoContextOverlap;
+    if (saved.videoAudioEncoder !== undefined)
+      this.videoAudioEncoder = saved.videoAudioEncoder;
+    if (saved.videoAudioInput !== undefined)
+      this.videoAudioInput = saved.videoAudioInput;
     if (saved.videoUseComfyCloud !== undefined)
       this.videoUseComfyCloud = Boolean(saved.videoUseComfyCloud);
     const savedComfyModel = COMFY_VIDEO_MODELS.find((m) => m.id === saved.videoComfyModel);
@@ -4182,6 +4231,11 @@ class GenerationStore {
         videoTwoStageUpscale: this.videoTwoStageUpscale,
         videoWanDualExpert: this.videoWanDualExpert,
         videoWanMode: this.videoWanMode,
+        videoContextWindows: this.videoContextWindows,
+        videoContextLength: this.videoContextLength,
+        videoContextOverlap: this.videoContextOverlap,
+        videoAudioEncoder: this.videoAudioEncoder,
+        videoAudioInput: this.videoAudioInput,
         videoUseComfyCloud: this.videoUseComfyCloud,
         videoComfyModel: this.videoComfyModel,
         videoComfyResolution: this.videoComfyResolution,
@@ -4524,10 +4578,11 @@ class GenerationStore {
         steps: this.novelAiFaceDetailSteps,
       },
       multi_char_pr: { ...this.novelaiSettings.multi_char_pr },
-      characters: characters.map((c) => ({
-        ...c,
-        prompt: translatePromptWeightSyntax(c.prompt, "novelai"),
-        negative_prompt: translatePromptWeightSyntax(c.negative_prompt, "novelai"),
+      characters: characters.map(({ prompt, negative_prompt, center, enabled }) => ({
+        prompt: translatePromptWeightSyntax(prompt, "novelai"),
+        negative_prompt: translatePromptWeightSyntax(negative_prompt, "novelai"),
+        center,
+        enabled,
       })),
       model: this.checkpoint,
       action,
@@ -5560,6 +5615,17 @@ class GenerationStore {
       video_two_stage_upscale: this.videoTwoStageUpscale,
       video_wan_dual_expert: this.videoWanDualExpert,
       video_wan_mode: this.videoWanMode,
+      video_context_windows: this.videoContextWindows,
+      video_context_length: this.videoContextWindows ? this.videoContextLength : null,
+      video_context_overlap: this.videoContextWindows ? this.videoContextOverlap : null,
+      video_audio_input:
+        this.videoEngine === "wan22" && this.videoWanMode === "s2v"
+          ? this.videoAudioInput
+          : null,
+      video_audio_encoder:
+        this.videoEngine === "wan22" && this.videoWanMode === "s2v"
+          ? this.videoAudioEncoder
+          : null,
       video_timeline_data: timeline?.data ?? null,
       // Node widgets rather than `timeline_data` keys, so they travel beside it.
       video_timeline_custom_motion: timeline?.useCustomMotion ?? false,

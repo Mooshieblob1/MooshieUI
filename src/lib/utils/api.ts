@@ -33,6 +33,8 @@ import type {
   SemanticIndexProgress,
   SemanticMatch,
   SemanticStatus,
+  StitchCharacterPrRequest,
+  StitchPrResult,
 } from "../types/index.js";
 
 export function getMusicAudioStyleCapabilities(): Promise<AudioStyleCapabilities> {
@@ -342,6 +344,22 @@ export async function novelaiCutoutReference(
   return ipcInvoke("novelai_cutout_reference", { image, detectorModel });
 }
 
+export async function novelaiStitchCharacterPrs(
+  request: StitchCharacterPrRequest,
+): Promise<{ stitch_id: string }> {
+  return ipcInvoke("novelai_stitch_character_prs", { request });
+}
+
+export async function novelaiCancelStitchPr(stitchId: string): Promise<void> {
+  return ipcInvoke("novelai_cancel_stitch_pr", { stitchId });
+}
+
+export async function novelaiTakeStitchPrResult(
+  stitchId: string,
+): Promise<StitchPrResult> {
+  return ipcInvoke("novelai_take_stitch_pr_result", { stitchId });
+}
+
 /**
  * Store the NovelAI API key, or clear it with an empty string. Returns whether
  * a key is now configured.
@@ -600,6 +618,19 @@ export async function uploadImageBytes(
     imageBytes,
     filename,
     allowLocalFallback,
+    ...(wid != null ? { workerId: wid } : {}),
+  });
+}
+
+export async function uploadAudioBytes(
+  audioBytes: number[],
+  filename: string,
+  workerId?: number | null,
+): Promise<{ name: string; subfolder: string; type: string }> {
+  const wid = resolveWorkerArg(workerId);
+  return ipcInvoke("upload_audio_bytes", {
+    audioBytes,
+    filename,
     ...(wid != null ? { workerId: wid } : {}),
   });
 }
@@ -1870,6 +1901,30 @@ export async function exportVideoAnimation(args: {
 
 export async function probeVideoExport(): Promise<ExportCapability> {
   return ipcInvoke("probe_video_export", {});
+}
+
+export interface ExtractedVideoFrame {
+  comfy_filename: string;
+  preview_base64: string;
+  width: number;
+  height: number;
+}
+
+export interface ConcatVideosResult {
+  filename: string;
+}
+
+export async function extractVideoFrame(
+  filename: string,
+  position: "first" | "last",
+): Promise<ExtractedVideoFrame> {
+  return ipcInvoke("extract_video_frame", { filename, position });
+}
+
+export async function concatGalleryVideos(
+  filenames: string[],
+): Promise<ConcatVideosResult> {
+  return ipcInvoke("concat_gallery_videos", { filenames });
 }
 
 /**

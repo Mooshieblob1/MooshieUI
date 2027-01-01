@@ -8,6 +8,7 @@
    * section be silently dropped: whichever list lost out is dimmed, with the
    * reason spelled out above both.
    */
+  import { enhanceChat } from "../../stores/enhanceChat.svelte.js";
   import { generation } from "../../stores/generation.svelte.js";
   import { gallery } from "../../stores/gallery.svelte.js";
   import { locale } from "../../stores/locale.svelte.js";
@@ -15,6 +16,7 @@
   import { novelai } from "../../stores/novelai.svelte.js";
   import { savedCharacters, type SavedCharacter } from "../../stores/savedCharacters.svelte.js";
   import { exportCharacterImage } from "../../utils/characterImageExport.js";
+  import { restitchLastPr } from "../../utils/enhanceStitchPr.js";
   import { sortCharacters } from "../../utils/characterSort.js";
   import {
     downloadModel,
@@ -630,6 +632,9 @@
           {@const sourceChar = reference.source_character_id
             ? savedCharacters.characters.find((c) => c.id === reference.source_character_id) ?? null
             : null}
+          {@const stitchedTitle = reference.stitched_temporary
+            ? (reference.stitched_character_labels ?? []).join(" + ")
+            : null}
           {@const refGalleryFilename = resolveDirectorRefGalleryFilename(reference, sourceChar)}
           {@const strengthInputId = `${uid}-ref-strength-${index}`}
           {@const fidelityInputId = `${uid}-ref-fidelity-${index}`}
@@ -647,7 +652,7 @@
                 zoomedItem = {
                   src: novelAiBase64ToSrc(reference.image),
                   bareBase64: reference.image,
-                  name: sourceChar?.name,
+                  name: stitchedTitle || sourceChar?.name,
                   index: references.length > 1 ? index + 1 : undefined,
                   galleryFilename: refGalleryFilename,
                 };
@@ -698,7 +703,7 @@
                   aria-label={locale.t("characters.image.export_ref_tip")}
                   onclick={() =>
                     void exportCharacterImage({
-                      name: sourceChar?.name,
+                      name: stitchedTitle || sourceChar?.name,
                       fallbackPrefix: "precise",
                       kind: "reference",
                       index: references.length > 1 ? index + 1 : undefined,
@@ -717,7 +722,32 @@
                   {locale.t("generation.novelai.reference.remove")}
                 </button>
               </div>
-              {#if (baseDescription !== NAI_REF_STYLE && (savedCharacters.currentCharacters.length > 0 || sourceChar)) || (showMultiCharIsolation && multiCharCfg.enabled && baseDescription !== NAI_REF_STYLE)}
+              {#if reference.stitched_temporary}
+                <div class="flex flex-wrap items-center justify-between gap-1.5 text-[10px]">
+                  <span class="min-w-0 truncate text-neutral-300">
+                    {stitchedTitle || locale.t("generation.novelai.reference.desc_character")}
+                    <span class="text-neutral-500"> · {locale.t("generation.novelai.reference.stitch_temporary")}</span>
+                  </span>
+                  {#if novelai.lastStitchPrReplay}
+                    <button
+                      type="button"
+                      class="shrink-0 rounded border border-neutral-700 px-1.5 py-0.5 text-[10px] text-neutral-300 hover:bg-neutral-800 hover:text-white disabled:opacity-40"
+                      disabled={novelai.stitchPrJob !== null}
+                      title={locale.t("generation.novelai.reference.stitch_restitch_tip")}
+                      onclick={() => {
+                        const tabId = enhanceChat.activeTabId;
+                        void restitchLastPr({
+                          tabId,
+                          isTabStillActive: () =>
+                            !tabId || !enhanceChat.activeTabId || enhanceChat.activeTabId === tabId,
+                        });
+                      }}
+                    >
+                      {locale.t("generation.novelai.reference.stitch_restitch")}
+                    </button>
+                  {/if}
+                </div>
+              {:else if (baseDescription !== NAI_REF_STYLE && (savedCharacters.currentCharacters.length > 0 || sourceChar)) || (showMultiCharIsolation && multiCharCfg.enabled && baseDescription !== NAI_REF_STYLE)}
                 <div class="flex flex-wrap items-center gap-1.5">
                   {#if baseDescription !== NAI_REF_STYLE && (savedCharacters.currentCharacters.length > 0 || sourceChar)}
                     <select

@@ -1131,7 +1131,12 @@ class SavedCharactersStore {
     generation.positivePrompt = applied.prompt;
     generation.negativePrompt = applied.negative;
     if (applied.boxWrite) {
-      this.writeBox(applied.boxWrite.index, applied.boxWrite.prompt, applied.boxWrite.negative);
+      this.writeBox(
+        applied.boxWrite.index,
+        applied.boxWrite.prompt,
+        applied.boxWrite.negative,
+        character.id,
+      );
     }
     generation.saveSettings();
     return applied.boxWrite ? "novelai_character" : "prompt";
@@ -1189,8 +1194,17 @@ class SavedCharactersStore {
   }
 
   /** Fill box `index`, or add a new one when it is -1. */
-  private writeBox(index: number, prompt: string, negative: string): void {
-    const box = { prompt, negative_prompt: negative };
+  private writeBox(
+    index: number,
+    prompt: string,
+    negative: string,
+    sourceCharacterId?: string,
+  ): void {
+    const box = {
+      prompt,
+      negative_prompt: negative,
+      ...(sourceCharacterId !== undefined ? { source_character_id: sourceCharacterId } : {}),
+    };
     if (index !== -1) {
       generation.updateNovelAiCharacter(index, { ...box, enabled: true });
     } else {

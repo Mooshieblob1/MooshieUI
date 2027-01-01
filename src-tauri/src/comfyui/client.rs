@@ -20,6 +20,7 @@ fn is_optional_model_category(category: &str) -> bool {
             | "model_patches"
             | "optical_flow"
             | "latent_upscale_models"
+            | "audio_encoders"
     )
 }
 
