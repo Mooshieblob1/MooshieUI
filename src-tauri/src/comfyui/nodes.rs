@@ -300,6 +300,8 @@ const REQUIRED_MOOSHIE_NODE_CLASSES: &[&str] = &[
     "MooshieYuE2Plan",
     "MooshieYuE2Music",
     "MooshieMusicLoadAudio",
+    "MooshieAudioLatentMask",
+    "MooshieAudioLatentExtend",
     "MooshieSaveImage",
     "MooshieSaveVideo",
     "MooshieH3SaveDraft",

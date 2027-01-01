@@ -110,6 +110,18 @@ export async function loadMusicAudio(job: MusicJob): Promise<string> {
   return ipcInvoke("load_music_audio", { promptId: job.prompt_id, workerId: job.worker_id });
 }
 
+export async function uploadMusicAudio(
+  audioBase64: string,
+  filename: string,
+  workerId?: number | null,
+): Promise<{ filename: string; worker_id: number }> {
+  return ipcInvoke("upload_music_audio", {
+    audioBase64,
+    filename,
+    ...(workerId != null ? { workerId } : {}),
+  });
+}
+
 /** Desktop only: the path comes from the native Save dialog. */
 export async function saveMusicAudio(audioBase64: string, path: string): Promise<void> {
   return ipcInvoke("save_music_audio", { audioBase64, path });

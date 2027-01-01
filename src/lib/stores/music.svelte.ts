@@ -1,4 +1,4 @@
-import { downloadModel, generateMusic, getMusicCapabilities, getMusicStatus, interruptGeneration, loadMusicAudio } from "../utils/api.js";
+import { downloadModel, generateMusic, getModels, getMusicCapabilities, getMusicStatus, interruptGeneration, loadMusicAudio, uploadMusicAudio } from "../utils/api.js";
 import { getAuthUser } from "../utils/ipc.js";
 import { locale } from "./locale.svelte.js";
 import { comfyCredits } from "./comfyCredits.svelte.js";
@@ -19,12 +19,13 @@ import {
   engineMaxDuration,
   isAceStepAioCheckpoint,
   isLocalEngineReady,
+  normalizeAceEditMode,
   normalizeMusicEngine,
   pickPreferredAceEncoders,
   pickPreferredMinimaxEncoder,
   type MusicModelDownloadFile,
 } from "../utils/musicModels.js";
-import type { MusicBatch, MusicPlan, MusicCapabilities, MusicEngine, MusicExecutionEvent, MusicJob, MusicParams, MusicStage, MusicResult, MusicPlaylist } from "../types/music.js";
+import type { AceEditMode, MusicBatch, MusicPlan, MusicCapabilities, MusicEngine, MusicExecutionEvent, MusicJob, MusicLoraParam, MusicParams, MusicStage, MusicResult, MusicPlaylist } from "../types/music.js";
 import type { LyricAlignment } from "../utils/lyricTiming.js";
 import { readSavedMusicStyle, type SavedMusicStyle } from "../utils/musicStyleProfiles.js";
 import { readComparisonNotes, type MusicComparisonNotes } from "../utils/musicComparison.js";
@@ -32,7 +33,10 @@ import { readComparisonNotes, type MusicComparisonNotes } from "../utils/musicCo
 // Native workflow node IDs from templates/music.rs. PreviewAny (9) can execute
 // after saving, so it must not send the visible stage back to score writing.
 const nodeStages: Record<string, MusicStage> = {
-  "1": "prepare", "13": "prepare", "14": "prepare", "2": "score", "3": "compose", "5": "render", "6": "decode", "8": "save",
+  "1": "prepare", "13": "prepare", "14": "prepare", "15": "prepare", "16": "prepare",
+  "17": "prepare", "18": "prepare", "19": "prepare", "20": "prepare", "21": "prepare",
+  "22": "prepare", "23": "prepare", "24": "prepare",
+  "2": "score", "3": "compose", "5": "render", "6": "decode", "8": "save",
 };
 const stageOrder: MusicStage[] = ["prepare", "score", "compose", "render", "decode", "save", "retrieve"];
 
@@ -43,6 +47,10 @@ const defaults = (): MusicParams => ({
   text_encoder: undefined, text_encoder_2: undefined, vae: undefined,
   bpm: 120, timesignature: "4", language: "en", keyscale: "C major",
   generate_audio_codes: true, dit_cfg: undefined,
+  render_with_yue2: false, yue2_checkpoint: undefined, audio_encoder: undefined,
+  edit_mode: "generate", source_audio: undefined, reference_timbre_audio: undefined,
+  denoise: undefined, repaint_start_sec: 0, repaint_end_sec: 10, extend_seconds: 30,
+  loras: [],
 });
 
 const libraryAccount = () => {
@@ -95,12 +103,121 @@ class MusicStore {
   private libraryLoaded = false;
   params = $state<MusicParams>(defaults());
   reviewedCoverAbc = $state("");
-  get coverReady() { return !this.params.cover || (!coverScoreError(this.params.abc, this.params.planning === "full") && this.reviewedCoverAbc === this.params.abc); }
+  availableLoras = $state<string[]>([]);
+  uploadingSource = $state(false);
+  uploadingTimbre = $state(false);
+  sourceAudioName = $state("");
+  timbreAudioName = $state("");
+  audioUploadError = $state("");
+  get coverReady() {
+    if (!this.params.cover) return true;
+    if (this.activeEngine === "ace_music_flash" && !!this.params.source_audio?.trim()) return true;
+    return !coverScoreError(this.params.abc, this.params.planning === "full") && this.reviewedCoverAbc === this.params.abc;
+  }
   setCover(cover: boolean) {
     this.params.cover = cover;
     this.reviewedCoverAbc = "";
-    if (cover) this.params.planning = "melody";
+    if (cover && (this.activeEngine === "yue2" || this.params.planning === "off")) this.params.planning = "melody";
+    if (!cover && this.activeEngine === "ace_music_flash") {
+      this.params.source_audio = undefined;
+      this.sourceAudioName = "";
+    }
     this.saveSettings();
+  }
+  setEditMode(mode: AceEditMode) {
+    if (this.busy) return;
+    this.params.edit_mode = mode;
+    if (mode === "cover" && (this.params.denoise == null || !Number.isFinite(this.params.denoise))) {
+      this.params.denoise = 0.35;
+    } else if (mode === "repaint" && (this.params.denoise == null || !Number.isFinite(this.params.denoise))) {
+      this.params.denoise = 1.0;
+    }
+    this.saveSettings();
+  }
+  addLora(name = "") {
+    if (this.busy) return;
+    const picked = name.trim() || this.availableLoras[0] || "";
+    if (!picked) return;
+    const current = this.params.loras ?? [];
+    if (current.length >= 10) return;
+    this.params.loras = [...current, { name: picked, strength_model: 1.0, strength_clip: 1.0 }];
+    this.saveSettings();
+  }
+  removeLora(index: number) {
+    if (this.busy) return;
+    this.params.loras = (this.params.loras ?? []).filter((_, i) => i !== index);
+    this.saveSettings();
+  }
+  clearSourceAudio() {
+    this.params.source_audio = undefined;
+    this.sourceAudioName = "";
+    this.audioUploadError = "";
+    this.saveSettings();
+  }
+  clearTimbreAudio() {
+    this.params.reference_timbre_audio = undefined;
+    this.timbreAudioName = "";
+    this.audioUploadError = "";
+    this.saveSettings();
+  }
+  async uploadAudioFile(target: "source" | "timbre", file?: File) {
+    if (!file || this.busy) return;
+    const ext = file.name.split(".").pop()?.toLowerCase() ?? "";
+    if (!["wav", "mp3", "flac", "ogg", "m4a", "aif", "aiff"].includes(ext)) {
+      this.audioUploadError = locale.t("music.edit_audio_unsupported");
+      return;
+    }
+    if (file.size <= 0 || file.size > 128 * 1024 * 1024) {
+      this.audioUploadError = locale.t("music.edit_audio_size_limit");
+      return;
+    }
+    this.audioUploadError = "";
+    if (target === "source") this.uploadingSource = true;
+    else this.uploadingTimbre = true;
+    try {
+      const base64 = await blobBase64(file);
+      const uploaded = await uploadMusicAudio(base64, file.name);
+      if (target === "source") {
+        this.params.source_audio = uploaded.filename;
+        this.sourceAudioName = file.name;
+      } else {
+        this.params.reference_timbre_audio = uploaded.filename;
+        this.timbreAudioName = file.name;
+      }
+      this.saveSettings();
+    } catch (error) {
+      this.audioUploadError = String(error);
+    } finally {
+      if (target === "source") this.uploadingSource = false;
+      else this.uploadingTimbre = false;
+    }
+  }
+  async uploadResultAsAudio(target: "source" | "timbre", result: MusicResult | null = this.selectedResult) {
+    if (!result || this.busy) return;
+    this.audioUploadError = "";
+    if (target === "source") this.uploadingSource = true;
+    else this.uploadingTimbre = true;
+    try {
+      const blob = result.prompt_id === this.selectedResult?.prompt_id && this.audioBlob
+        ? this.audioBlob
+        : await this.archive(result);
+      const base64 = await blobBase64(blob);
+      const title = this.resultTitle(result);
+      const uploaded = await uploadMusicAudio(base64, `${result.prompt_id}.flac`);
+      if (target === "source") {
+        this.params.source_audio = uploaded.filename;
+        this.sourceAudioName = title;
+      } else {
+        this.params.reference_timbre_audio = uploaded.filename;
+        this.timbreAudioName = title;
+      }
+      this.saveSettings();
+    } catch (error) {
+      this.audioUploadError = String(error);
+    } finally {
+      if (target === "source") this.uploadingSource = false;
+      else this.uploadingTimbre = false;
+    }
   }
   capabilities = $state<MusicCapabilities | null>(null);
   refreshing = $state(false);
@@ -144,9 +261,11 @@ class MusicStore {
   resultTitle(result: MusicResult) { return result.title?.trim() || songTitle(result.params.lyrics) || locale.t("music.untitled"); }
   get stages() {
     if (this.submittedParams?.task === "plan") return ["prepare", "score", "retrieve"] as MusicStage[];
-    const isYue2 = normalizeMusicEngine(this.submittedParams?.engine) === "yue2"
-      && !isComfyPartnerMusicModel(this.submittedParams?.checkpoint);
-    const writesScore = isYue2 && this.submittedParams?.planning !== "off" && !this.submittedParams?.abc.trim();
+    const engine = normalizeMusicEngine(this.submittedParams?.engine);
+    const partner = isComfyPartnerMusicModel(this.submittedParams?.checkpoint);
+    const writesScore =
+      (engine === "yue2" && !partner && this.submittedParams?.planning !== "off" && !this.submittedParams?.abc.trim())
+      || (engine === "ace_music_flash" && !!this.submittedParams?.cover && !!this.submittedParams?.source_audio?.trim());
     return stageOrder.filter(stage => stage !== "score" || writesScore);
   }
   get stagePercent() {
@@ -238,7 +357,7 @@ class MusicStore {
         if (typeof parsed[key] === "string") next[key] = parsed[key];
       }
       if (["full", "melody", "off"].includes(parsed.planning)) next.planning = parsed.planning;
-      next.cover = next.engine === "yue2" && parsed.cover === true;
+      next.cover = (next.engine === "yue2" || next.engine === "ace_music_flash") && parsed.cover === true;
       if (next.cover && next.planning === "off") next.planning = "melody";
       if (Number.isFinite(parsed.max_duration)) next.max_duration = parsed.max_duration;
       if (Number.isInteger(parsed.steps)) next.steps = parsed.steps;
@@ -252,15 +371,37 @@ class MusicStore {
       if (ACE_KEYSCALES.includes(parsed.keyscale)) next.keyscale = parsed.keyscale;
       if (typeof parsed.generate_audio_codes === "boolean") next.generate_audio_codes = parsed.generate_audio_codes;
       if (typeof parsed.dit_cfg === "number" && Number.isFinite(parsed.dit_cfg) && parsed.dit_cfg >= 0 && parsed.dit_cfg <= 30) next.dit_cfg = parsed.dit_cfg;
+      next.render_with_yue2 = next.engine === "ace_music_flash" && parsed.render_with_yue2 === true;
+      if (typeof parsed.yue2_checkpoint === "string" && parsed.yue2_checkpoint.trim()) next.yue2_checkpoint = parsed.yue2_checkpoint;
+      if (typeof parsed.audio_encoder === "string" && parsed.audio_encoder.trim()) next.audio_encoder = parsed.audio_encoder;
+      next.edit_mode = normalizeAceEditMode(parsed.edit_mode);
+      if (typeof parsed.denoise === "number" && Number.isFinite(parsed.denoise) && parsed.denoise >= 0 && parsed.denoise <= 1) next.denoise = parsed.denoise;
+      if (typeof parsed.repaint_start_sec === "number" && Number.isFinite(parsed.repaint_start_sec) && parsed.repaint_start_sec >= 0) next.repaint_start_sec = parsed.repaint_start_sec;
+      if (typeof parsed.repaint_end_sec === "number" && Number.isFinite(parsed.repaint_end_sec) && parsed.repaint_end_sec > 0) next.repaint_end_sec = parsed.repaint_end_sec;
+      if (typeof parsed.extend_seconds === "number" && Number.isFinite(parsed.extend_seconds) && parsed.extend_seconds >= 1 && parsed.extend_seconds <= 1000) next.extend_seconds = parsed.extend_seconds;
+      if (Array.isArray(parsed.loras)) {
+        next.loras = parsed.loras
+          .filter((item: unknown): item is MusicLoraParam =>
+            !!item && typeof item === "object" && typeof (item as MusicLoraParam).name === "string" && (item as MusicLoraParam).name.trim().length > 0)
+          .slice(0, 10)
+          .map((item: MusicLoraParam) => ({
+            name: item.name.trim(),
+            strength_model: typeof item.strength_model === "number" && Number.isFinite(item.strength_model) ? item.strength_model : 1.0,
+            strength_clip: typeof item.strength_clip === "number" && Number.isFinite(item.strength_clip) ? item.strength_clip : 1.0,
+          }));
+      }
       if (parsed.lineage && typeof parsed.lineage.project_id === "string") next.lineage = parsed.lineage;
       this.params = next;
       this.reviewedCoverAbc = "";
+      this.sourceAudioName = "";
+      this.timbreAudioName = "";
     } catch (error) { console.warn("Failed to load music settings", error); }
   }
 
   saveSettings() {
     try {
-      localStorage.setItem(`mooshieui.music.${getAuthUser() ?? "host"}`, JSON.stringify(this.params));
+      const persisted = { ...this.params, source_audio: undefined, reference_timbre_audio: undefined };
+      localStorage.setItem(`mooshieui.music.${getAuthUser() ?? "host"}`, JSON.stringify(persisted));
     } catch (error) { console.warn("Failed to save music settings", error); }
   }
 
@@ -270,6 +411,20 @@ class MusicStore {
     if (engine === "yue2") {
       if (!caps.checkpoints.includes(this.params.checkpoint)) {
         this.params.checkpoint = caps.checkpoints[0] ?? "";
+      }
+      return;
+    }
+    if (engine === "ace_music_flash") {
+      const flashCkpts = caps.ace_music_flash_checkpoints ?? [];
+      if (!flashCkpts.includes(this.params.checkpoint)) {
+        this.params.checkpoint = flashCkpts[0] ?? "";
+      }
+      if (this.params.render_with_yue2 && (!this.params.yue2_checkpoint || !caps.checkpoints.includes(this.params.yue2_checkpoint))) {
+        this.params.yue2_checkpoint = caps.checkpoints[0] ?? undefined;
+      }
+      const encoders = caps.audio_encoders ?? [];
+      if (encoders.length && (!this.params.audio_encoder || !encoders.includes(this.params.audio_encoder))) {
+        this.params.audio_encoder = encoders[0];
       }
       return;
     }
@@ -320,9 +475,21 @@ class MusicStore {
     const prevEngine = this.activeEngine;
     const wasCloud = this.isComfyPartner;
     this.params.engine = engine;
-    if (engine !== "yue2") {
+    if (engine !== "yue2" && engine !== "ace_music_flash") {
       this.params.cover = false;
       this.reviewedCoverAbc = "";
+    }
+    if (engine !== "ace_music_flash") {
+      this.params.render_with_yue2 = false;
+    }
+    if (prevEngine !== engine || wasCloud) {
+      this.params.source_audio = undefined;
+      this.sourceAudioName = "";
+      if (engine !== "ace_step_15") {
+        this.params.edit_mode = "generate";
+        this.params.reference_timbre_audio = undefined;
+        this.timbreAudioName = "";
+      }
     }
     const maxAllowed = engineMaxDuration(engine);
     if (!Number.isFinite(this.params.max_duration) || this.params.max_duration < 1 || this.params.max_duration > maxAllowed) {
@@ -365,6 +532,13 @@ class MusicStore {
     this.error = "";
     try {
       this.capabilities = await getMusicCapabilities();
+      if (typeof getModels === "function") {
+        try {
+          this.availableLoras = await getModels("loras");
+        } catch {
+          this.availableLoras = [];
+        }
+      }
       if (!this.isComfyPartner) {
         this.syncEngineAssets(this.activeEngine);
       }
@@ -401,6 +575,7 @@ class MusicStore {
     this.error = "";
     this.cancelRequested = false;
     const isYue2Local = this.activeEngine === "yue2" && !this.isComfyPartner;
+    const isFlashLocal = this.activeEngine === "ace_music_flash" && !this.isComfyPartner;
     if (isYue2Local) {
       if (this.params.abc.trim()) {
         const inspection = inspectMusicScore(this.params.abc);
@@ -414,6 +589,32 @@ class MusicStore {
         }
         if (this.params.planning === "off") this.params.planning = "melody";
       }
+    } else if (isFlashLocal && this.params.cover) {
+      if (!this.params.source_audio?.trim()) {
+        const scoreError = coverScoreError(this.params.abc, this.params.planning === "full");
+        if (scoreError || !this.coverReady) {
+          this.error = locale.t(`music.${scoreError ?? "cover_review_required"}`);
+          return;
+        }
+      }
+      if (this.params.planning === "off") this.params.planning = "melody";
+    }
+    if (this.activeEngine === "ace_step_15" && !this.isComfyPartner) {
+      const mode = normalizeAceEditMode(this.params.edit_mode);
+      if (mode === "repaint") {
+        const start = this.params.repaint_start_sec ?? 0;
+        const end = this.params.repaint_end_sec ?? 10;
+        if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0 || end <= start) {
+          this.error = locale.t("music.edit_repaint_range_invalid");
+          return;
+        }
+      } else if (mode === "extend") {
+        const ext = this.params.extend_seconds ?? 30;
+        if (!Number.isFinite(ext) || ext < 1 || ext > 1000) {
+          this.error = locale.t("music.edit_extend_invalid");
+          return;
+        }
+      }
     }
     if (!/^-?\d+$/.test(this.params.seed.trim()) || BigInt(this.params.seed) < -1n || BigInt(this.params.seed) > 9223372036854775807n) {
       this.error = locale.t("music.invalid_seed");
@@ -421,14 +622,37 @@ class MusicStore {
     }
     const snapshot = cloneMusicParams(this.params);
     snapshot.engine = this.activeEngine;
-    if (!isYue2Local) {
+    if (!isYue2Local && !isFlashLocal) {
       snapshot.abc = "";
       snapshot.cover = false;
       snapshot.planning = "off";
+      snapshot.render_with_yue2 = false;
+      snapshot.yue2_checkpoint = undefined;
       if (isAceStepAioCheckpoint(this.capabilities, snapshot.checkpoint) && snapshot.engine === "ace_step_15") {
         snapshot.text_encoder = undefined;
         snapshot.text_encoder_2 = undefined;
         snapshot.vae = undefined;
+      }
+    }
+    if (!isFlashLocal) {
+      snapshot.render_with_yue2 = false;
+      snapshot.yue2_checkpoint = undefined;
+    }
+    if (snapshot.engine === "ace_step_15") {
+      const mode = normalizeAceEditMode(snapshot.edit_mode);
+      snapshot.edit_mode = mode;
+      if (mode === "generate") snapshot.source_audio = undefined;
+      snapshot.loras = (snapshot.loras ?? []).filter((l) => l.name.trim().length > 0);
+    } else {
+      snapshot.edit_mode = "generate";
+      snapshot.reference_timbre_audio = undefined;
+      snapshot.denoise = undefined;
+      snapshot.repaint_start_sec = undefined;
+      snapshot.repaint_end_sec = undefined;
+      snapshot.extend_seconds = undefined;
+      snapshot.loras = [];
+      if (!(snapshot.engine === "ace_music_flash" && snapshot.cover)) {
+        snapshot.source_audio = undefined;
       }
     }
     snapshot.seed = BigInt(snapshot.seed).toString();
@@ -457,7 +681,7 @@ class MusicStore {
   get isPlanJob() { return this.submittedParams?.task === "plan"; }
 
   async generatePlan() {
-    if (this.busy || !this.ready || this.isComfyPartner || this.activeEngine !== "yue2" || this.params.cover || this.params.planning === "off") return;
+    if (this.busy || !this.ready || this.isComfyPartner || (this.activeEngine !== "yue2" && this.activeEngine !== "ace_music_flash") || this.params.cover || this.params.planning === "off") return;
     this.cancelRequested = false;
     if (!this.params.style.trim()) { this.error = locale.t("music.plan_needs_text"); return; }
     const params = cloneMusicParams(this.params);
@@ -1007,8 +1231,13 @@ class MusicStore {
     if (this.busy) return;
     this.params = { ...defaults(), ...cloneMusicParams(result.params), task: "audio", seed: result.seed, abc: result.abc,
       engine: normalizeMusicEngine(result.params.engine),
+      edit_mode: "generate",
+      source_audio: undefined,
+      reference_timbre_audio: undefined,
       sampling: readMusicSampling(result.params.sampling),
       lineage: { project_id: result.params.lineage?.project_id ?? result.prompt_id, parent_id: result.prompt_id } };
+    this.sourceAudioName = "";
+    this.timbreAudioName = "";
     this.reviewedCoverAbc = "";
     this.view = "generate";
     this.saveSettings();

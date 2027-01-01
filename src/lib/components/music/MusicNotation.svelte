@@ -6,7 +6,7 @@
   import { playScore, scoreSvg } from "../../utils/musicPreview.js";
   import { downloadMusicFile } from "../../utils/musicProject.js";
   import { audioTime } from "../../utils/musicAudio.js";
-  let { abc, ceiling, onpreview }: { abc: string; ceiling?: number; onpreview?: () => void } = $props();
+  let { abc, ceiling, onpreview, allowRaw = false }: { abc: string; ceiling?: number; onpreview?: () => void; allowRaw?: boolean } = $props();
   let voices = $state<ScoreVoiceSelection>("both"), chords = $state(false), playing = $state(false), pending = $state(false), seconds = $state(0), error = $state("");
   let stop: (() => void) | null = null, sequence = 0;
   let page = $state(0);
@@ -63,6 +63,9 @@
         </div>
       </details>
       <div class="flex flex-wrap gap-1">{#each (["abc", "mid", "svg"] as const) as kind}<button type="button" class={button} onclick={() => download(kind)}>{locale.t(`music.export_${kind}`)}</button>{/each}</div>
+    {:else if allowRaw}
+      <pre class="max-h-48 overflow-auto whitespace-pre-wrap break-words rounded-md bg-neutral-900 p-3 font-mono text-xs leading-relaxed text-neutral-300">{abc}</pre>
+      <button type="button" class={button} onclick={async () => { try { await downloadMusicFile(new Blob([abc], { type: "text/plain" }), "score.abc"); } catch (cause) { error = String(cause); } }}>{locale.t("music.export_abc")}</button>
     {:else}<p class="whitespace-pre-wrap text-xs text-amber-300" role="status">{locale.t("music.score_invalid")} {inspection.error}</p>{/if}
     {#if error}<p class="text-xs text-red-300" role="alert">{error}</p>{/if}
   </div>

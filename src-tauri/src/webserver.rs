@@ -7793,6 +7793,22 @@ async fn dispatch_command(
                 .await
                 .map_err(|e| e.to_string())
         }
+        "upload_music_audio" => {
+            let audio_base64 = args["audioBase64"]
+                .as_str()
+                .or_else(|| args["audio_base64"].as_str())
+                .ok_or_else(|| "Missing audioBase64".to_string())?;
+            let filename = args["filename"]
+                .as_str()
+                .ok_or_else(|| "Missing filename".to_string())?;
+            let worker_id = args["workerId"]
+                .as_u64()
+                .or_else(|| args["worker_id"].as_u64())
+                .and_then(|v| u32::try_from(v).ok());
+            commands::music::upload_audio(&state, audio_base64, filename, worker_id)
+                .await
+                .map_err(|e| e.to_string())
+        }
         "generate_music" => {
             let params = serde_json::from_value(args["params"].clone())
                 .map_err(|e| format!("Invalid music params: {e}"))?;

@@ -1013,6 +1013,7 @@ pub fn run() {
             commands::music::transcribe_music_native,
             commands::music::get_music_status,
             commands::music::load_music_audio,
+            commands::music::upload_music_audio,
             commands::music::save_music_audio,
             commands::wildcards::list_wildcards,
             commands::wildcards::save_wildcard,
