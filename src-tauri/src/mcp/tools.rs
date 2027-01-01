@@ -2056,7 +2056,7 @@ async fn semantic_search_gallery(
     }
 
     let search_limit = if filter.active() {
-        ((limit * 20).max(200)).min(2000) as u32
+        (limit * 20).clamp(200, 2000) as u32
     } else {
         limit as u32
     };

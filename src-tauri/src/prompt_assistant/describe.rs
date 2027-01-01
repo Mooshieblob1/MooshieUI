@@ -174,7 +174,7 @@ async fn run_local_describe_chat(
             &[],
             instruction(length),
             length.max_tokens(),
-            &scoped_images,
+            scoped_images,
         )
         .await
 }
