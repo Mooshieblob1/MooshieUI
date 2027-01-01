@@ -18,6 +18,11 @@ export const CHARACTER_THUMBNAIL_SIZE = 192;
  * likeness from, while keeping each card to tens of KB in local storage.
  */
 export const CHARACTER_REFERENCE_SIZE = 640;
+/**
+ * Longest side of the stitch-only character reference copy, in pixels. Keeps
+ * full-body neutral panels sharp when combined onto a Stitch PR canvas.
+ */
+export const CHARACTER_STITCH_REFERENCE_SIZE = 896;
 
 /** A card's picture: the thumbnail shown, and the larger copy for references. */
 export interface CharacterImages {
@@ -47,6 +52,52 @@ export async function blobToCharacterThumbnail(blob: Blob): Promise<CharacterIma
     const reference = scaled(bitmap, CHARACTER_REFERENCE_SIZE, 0.85);
     bitmap.close();
     return thumbnail && reference ? { thumbnail, reference } : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Downscale any decodable image to a stitch-only reference pair, or null on failure. */
+export async function blobToCharacterStitchReference(blob: Blob): Promise<CharacterImages | null> {
+  if (blob.type && !blob.type.startsWith("image/")) return null;
+  try {
+    const bitmap = await createImageBitmap(blob);
+    const thumbnail = scaled(bitmap, CHARACTER_THUMBNAIL_SIZE, 0.82);
+    const reference = scaled(bitmap, CHARACTER_STITCH_REFERENCE_SIZE, 0.86);
+    bitmap.close();
+    return thumbnail && reference ? { thumbnail, reference } : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Decode a bare base64 PNG (or image data URL) into a stitch-only
+ * thumbnail + WebP reference pair without issuing a `fetch()` against `data:`.
+ */
+export async function base64PngToCharacterStitchReference(
+  base64OrDataUrl: string,
+): Promise<CharacterImages | null> {
+  const trimmed = base64OrDataUrl.trim();
+  if (!trimmed) return null;
+  try {
+    let mime = "image/png";
+    let rawB64 = trimmed;
+    if (trimmed.startsWith("data:")) {
+      const comma = trimmed.indexOf(",");
+      if (comma === -1) return null;
+      const header = trimmed.slice(5, comma);
+      const semi = header.indexOf(";");
+      const parsedMime = semi === -1 ? header : header.slice(0, semi);
+      if (parsedMime) mime = parsedMime;
+      rawB64 = trimmed.slice(comma + 1);
+    }
+    const binary = atob(rawB64);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i++) {
+      bytes[i] = binary.charCodeAt(i);
+    }
+    return await blobToCharacterStitchReference(new Blob([bytes], { type: mime }));
   } catch {
     return null;
   }

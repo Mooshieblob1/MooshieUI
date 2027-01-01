@@ -36,6 +36,8 @@ export interface NaiParsedResponse {
   characterUcs: (string | null)[];
   /** Optional saved MooshieUI character name bound per character box (`CHAR n SAVED:`). */
   characterSavedNames?: (string | null)[];
+  /** Optional direct canon character flags per box (`CHAR n CANON: true` / JSON `canon_character`). */
+  characterCanonFlags?: (boolean | null)[];
   /** A trailing `NOTE:` line, shown in the modal banner. Empty when absent. */
   note: string;
   /**
@@ -86,7 +88,7 @@ const LONG_DASHES = /[–—]/;
 
 const FENCE_LINE = /^\s*```/;
 
-type Field = "base" | "uc" | "char" | "charUc" | "charSaved" | "note" | "canon" | "memory" | null;
+type Field = "base" | "uc" | "char" | "charUc" | "charSaved" | "charCanon" | "note" | "canon" | "memory" | null;
 
 function compileFieldMatchers(
   field: Exclude<Field, null>,
@@ -119,6 +121,10 @@ const FIELD_MATCHERS = [
   compileFieldMatchers(
     "charSaved",
     String.raw`char(?:acter)?\s*(\d*)\s*(?:saved|card|character[_\s]*name)`,
+  ),
+  compileFieldMatchers(
+    "charCanon",
+    String.raw`char(?:acter)?\s*(\d*)\s*canon`,
   ),
   compileFieldMatchers("char", String.raw`char(?:acter)?\s*\d*`),
   compileFieldMatchers("note", String.raw`note`),
@@ -241,6 +247,7 @@ function tryParseNaiJson(body: string): NaiParsedEnvelope | null {
   const characters: string[] = [];
   const characterUcs: (string | null)[] = [];
   const characterSavedNames: (string | null)[] = [];
+  const characterCanonFlags: (boolean | null)[] = [];
   for (const entry of rawChars) {
     if (typeof entry === "string") {
       const cleaned = stripEmptyPlaceholder(entry);
@@ -248,6 +255,7 @@ function tryParseNaiJson(body: string): NaiParsedEnvelope | null {
         characters.push(cleaned);
         characterUcs.push(null);
         characterSavedNames.push(null);
+        characterCanonFlags.push(null);
       }
       continue;
     }
@@ -270,9 +278,12 @@ function tryParseNaiJson(body: string): NaiParsedEnvelope | null {
               ? rec.character_name
               : null;
       const savedCleaned = savedRaw !== null ? stripEmptyPlaceholder(savedRaw) || null : null;
+      const rawCanon = rec.canon_character ?? rec.canonCharacter;
+      const canonFlag = typeof rawCanon === "boolean" ? rawCanon : null;
       characters.push(prompt);
       characterUcs.push(boxUcRaw !== null ? stripEmptyPlaceholder(boxUcRaw) : null);
       characterSavedNames.push(savedCleaned);
+      characterCanonFlags.push(canonFlag);
     }
   }
 
@@ -284,6 +295,7 @@ function tryParseNaiJson(body: string): NaiParsedEnvelope | null {
       characters,
       characterUcs,
       characterSavedNames,
+      characterCanonFlags,
       note: typeof r.note === "string" ? stripEmptyPlaceholder(r.note) : "",
       canon: asStringList(r.canon),
       memory: asStringList(r.memory),
@@ -330,8 +342,10 @@ export function parseNaiResponse(raw: string): NaiParsedResponse {
   // or numbered out of order still lands on its own character.
   const charUcs = new Map<number, string[]>();
   const charSaved = new Map<number, string[]>();
+  const charCanon = new Map<number, string[]>();
   let ucTarget = -1;
   let savedTarget = -1;
+  let canonTarget = -1;
   const note: string[] = [];
   const canon: string[] = [];
   const memory: string[] = [];
@@ -368,6 +382,13 @@ export function parseNaiResponse(raw: string): NaiParsedResponse {
           savedTarget = Number.isFinite(n) && n > 0 ? n - 1 : chars.length - 1;
           if (!charSaved.has(savedTarget)) charSaved.set(savedTarget, []);
           if (label.rest.trim()) charSaved.get(savedTarget)!.push(label.rest);
+          break;
+        }
+        case "charCanon": {
+          const n = Number.parseInt(label.charNum, 10);
+          canonTarget = Number.isFinite(n) && n > 0 ? n - 1 : chars.length - 1;
+          if (!charCanon.has(canonTarget)) charCanon.set(canonTarget, []);
+          if (label.rest.trim()) charCanon.get(canonTarget)!.push(label.rest);
           break;
         }
         case "char":
@@ -407,6 +428,9 @@ export function parseNaiResponse(raw: string): NaiParsedResponse {
       case "charSaved":
         charSaved.get(savedTarget)?.push(line);
         break;
+      case "charCanon":
+        charCanon.get(canonTarget)?.push(line);
+        break;
       case "note":
         note.push(line);
         break;
@@ -429,6 +453,7 @@ export function parseNaiResponse(raw: string): NaiParsedResponse {
       characters: [],
       characterUcs: [],
       characterSavedNames: [],
+      characterCanonFlags: [],
       note: "",
       canon: [],
       memory: [],
@@ -436,6 +461,13 @@ export function parseNaiResponse(raw: string): NaiParsedResponse {
   }
 
   const joinedBase = joinField(base);
+  const parseCanonBool = (lines: string[] | undefined): boolean | null => {
+    const val = lines ? joinField(lines).trim().toLowerCase() : "";
+    if (!val) return null;
+    if (/^(?:true|yes|1)\b/.test(val)) return true;
+    if (/^(?:false|no|0)\b/.test(val)) return false;
+    return null;
+  };
   const boxes = chars
     .map((c, i) => {
       const uc = charUcs.get(i);
@@ -444,6 +476,7 @@ export function parseNaiResponse(raw: string): NaiParsedResponse {
         prompt: joinField(c),
         uc: uc ? stripEmptyPlaceholder(joinField(uc)) : null,
         saved: saved ? stripEmptyPlaceholder(joinField(saved)) || null : null,
+        canon: parseCanonBool(charCanon.get(i)),
       };
     })
     .filter((c) => !isEmptyPlaceholder(c.prompt));
@@ -457,6 +490,7 @@ export function parseNaiResponse(raw: string): NaiParsedResponse {
     characters: boxes.map((c) => c.prompt),
     characterUcs: boxes.map((c) => c.uc),
     characterSavedNames: boxes.map((c) => c.saved),
+    characterCanonFlags: boxes.map((c) => c.canon),
     note: stripEmptyPlaceholder(joinField(note)),
     canon: canonLines(canon),
     memory: canonLines(memory),

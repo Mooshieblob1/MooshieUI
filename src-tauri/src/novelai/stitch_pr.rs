@@ -43,15 +43,18 @@ const RAW_PANEL_GAP: u32 = 16;
 const RESULT_CACHE_CAP: usize = 16;
 /// Maximum lifetime of an unclaimed stitch result in memory.
 const RESULT_TTL: Duration = Duration::from_secs(600);
+/// Maximum accepted base64 length (bytes/chars) for a pre-existing image slot (32 MB).
+const MAX_PREEXISTING_IMAGE_B64_LEN: usize = 32 * 1024 * 1024;
 
 fn default_true() -> bool {
     true
 }
 
-/// One character's neutral full-body generation payload.
+/// One character's neutral full-body generation payload (or pre-existing panel image).
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct StitchCharacterShot {
     pub label: String,
+    #[serde(default)]
     pub positive_prompt: String,
     #[serde(default)]
     pub negative_prompt: String,
@@ -61,6 +64,10 @@ pub struct StitchCharacterShot {
     pub character_negative: Option<String>,
     #[serde(default)]
     pub guide_references: Vec<NovelAiDirectorReference>,
+    /// Optional pre-existing individual character image (bare base64 or data URL).
+    /// When set, NovelAI generation is skipped for this slot and this image is stitched directly.
+    #[serde(default)]
+    pub preexisting_image: Option<String>,
 }
 
 /// Request payload for `novelai_stitch_character_prs`.
@@ -101,6 +108,8 @@ pub struct StitchPrResult {
     pub width: u32,
     pub height: u32,
     pub count: usize,
+    /// Per-slot base64 PNG of newly generated individual shots (`None` when supplied via `preexisting_image`).
+    pub shot_images: Vec<Option<String>>,
 }
 
 fn cancelled_stitches() -> &'static Mutex<HashSet<String>> {
@@ -206,14 +215,65 @@ pub fn validate_request(req: &StitchCharacterPrRequest) -> Result<&'static Novel
         )));
     }
     for (idx, shot) in req.shots.iter().enumerate() {
-        if shot.positive_prompt.trim().is_empty() {
+        let pre = shot
+            .preexisting_image
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        if let Some(raw) = pre {
+            if raw.len() > MAX_PREEXISTING_IMAGE_B64_LEN {
+                return Err(AppError::Other(format!(
+                    "Character {} pre-existing image exceeds maximum size.",
+                    idx + 1
+                )));
+            }
+        } else if shot.positive_prompt.trim().is_empty() {
             return Err(AppError::Other(format!(
-                "Character {} has an empty neutral shot prompt.",
+                "Character {} has neither a preexisting image nor a neutral shot prompt.",
                 idx + 1
             )));
         }
     }
     Ok(model)
+}
+
+/// True if at least one slot in `req.shots` requires NovelAI generation.
+pub fn needs_generation(req: &StitchCharacterPrRequest) -> bool {
+    req.shots.iter().any(|shot| {
+        shot.preexisting_image
+            .as_deref()
+            .map(str::trim)
+            .is_none_or(str::is_empty)
+    })
+}
+
+fn decode_preexisting_image_bytes(raw: &str) -> Result<Vec<u8>, AppError> {
+    let trimmed = raw.trim();
+    if trimmed.len() > MAX_PREEXISTING_IMAGE_B64_LEN {
+        return Err(AppError::Other(
+            "Pre-existing character image exceeds maximum allowed size.".into(),
+        ));
+    }
+    let b64 = if trimmed.starts_with("data:") {
+        let Some((_, rest)) = trimmed.split_once(',') else {
+            return Err(AppError::Other(
+                "Invalid data URL for pre-existing character image.".into(),
+            ));
+        };
+        rest.trim()
+    } else {
+        trimmed
+    };
+    if b64.is_empty() {
+        return Err(AppError::Other(
+            "Empty pre-existing character image payload.".into(),
+        ));
+    }
+    base64::engine::general_purpose::STANDARD
+        .decode(b64)
+        .map_err(|err| {
+            AppError::Other(format!("Failed to decode pre-existing image base64: {err}"))
+        })
 }
 
 /// Build the temporary `832x1216` NovelAI `GenerationParams` for one character shot.
@@ -606,30 +666,69 @@ async fn run_stitch_inner(
     sink: &EventSink,
     req: &StitchCharacterPrRequest,
     model: &'static NovelAiModel,
-    credential: &NaiCredential,
+    credential: Option<&NaiCredential>,
 ) -> Result<(), AppError> {
     let stitch_id = req.stitch_id.trim().to_string();
     let total = req.shots.len();
-    let client = NovelAiClient::new(&state.http_client, credential.as_str())?
-        .cancel_when(|| is_cancelled(&stitch_id));
+    let total_to_generate = req
+        .shots
+        .iter()
+        .filter(|s| {
+            s.preexisting_image
+                .as_deref()
+                .map(str::trim)
+                .is_none_or(str::is_empty)
+        })
+        .count();
+
+    let client = if total_to_generate > 0 {
+        let cred = credential.ok_or_else(|| {
+            AppError::Other("NovelAI API key is required to generate missing stitch shots.".into())
+        })?;
+        Some(
+            NovelAiClient::new(&state.http_client, cred.as_str())?
+                .cancel_when(|| is_cancelled(&stitch_id)),
+        )
+    } else {
+        None
+    };
 
     let mut decoded_shots: Vec<RgbaImage> = Vec::with_capacity(total);
+    let mut shot_images: Vec<Option<String>> = vec![None; total];
+    let mut generated_count = 0usize;
 
     for (idx, shot) in req.shots.iter().enumerate() {
         if is_cancelled(&stitch_id) {
             return Err(AppError::Other(CANCELLED_MESSAGE.into()));
         }
+
+        if let Some(pre_raw) = shot
+            .preexisting_image
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            let bytes = decode_preexisting_image_bytes(pre_raw)?;
+            decoded_shots.push(decode_rgba(bytes).await?);
+            continue;
+        }
+
+        let active_client = client
+            .as_ref()
+            .ok_or_else(|| AppError::Other("Missing NovelAI client for shot generation.".into()))?;
+
+        generated_count += 1;
         emit_status(
             sink,
             &stitch_id,
             "generating",
-            idx + 1,
-            total,
+            generated_count,
+            total_to_generate,
             &shot.label,
             None,
         );
 
-        if idx > 0 {
+        if generated_count > 1 {
             gate::sleep_unless(SHOT_REQUEST_GAP, &|| is_cancelled(&stitch_id))
                 .await
                 .map_err(|_| AppError::Other(CANCELLED_MESSAGE.into()))?;
@@ -639,7 +738,7 @@ async fn run_stitch_inner(
         let body = build_request(&shot_params)?;
 
         let images = tokio::select! {
-            res = client.generate(&body) => res?,
+            res = active_client.generate(&body) => res?,
             _ = async {
                 loop {
                     tokio::time::sleep(CANCEL_POLL_INTERVAL).await;
@@ -662,10 +761,13 @@ async fn run_stitch_inner(
                 idx + 1
             ))
         })?;
+        shot_images[idx] = Some(base64::engine::general_purpose::STANDARD.encode(&png));
         decoded_shots.push(decode_rgba(png).await?);
     }
 
-    client.release();
+    if let Some(active_client) = client {
+        active_client.release();
+    }
     if is_cancelled(&stitch_id) {
         return Err(AppError::Other(CANCELLED_MESSAGE.into()));
     }
@@ -690,13 +792,15 @@ async fn run_stitch_inner(
             width,
             height,
             count: total,
+            shot_images,
         },
     );
     emit_status(sink, &stitch_id, "done", total, total, "", None);
     Ok(())
 }
 
-/// Generate sequential neutral full-body shots for `req.shots`, stitch them
+/// Generate sequential neutral full-body shots for `req.shots` (reusing any
+/// supplied `preexisting_image` slots without calling NovelAI), stitch them
 /// side-by-side onto a white canvas, store the result in memory, and broadcast
 /// progress via `novelai:stitch_pr_status`.
 pub async fn run_stitch(
@@ -704,13 +808,13 @@ pub async fn run_stitch(
     sink: EventSink,
     req: StitchCharacterPrRequest,
     model: &'static NovelAiModel,
-    credential: NaiCredential,
+    credential: Option<NaiCredential>,
 ) {
     let stitch_id = req.stitch_id.trim().to_string();
     let total = req.shots.len();
     clear_cancel(&stitch_id);
 
-    if let Err(err) = run_stitch_inner(&state, &sink, &req, model, &credential).await {
+    if let Err(err) = run_stitch_inner(&state, &sink, &req, model, credential.as_ref()).await {
         if is_cancelled(&stitch_id) {
             emit_status(&sink, &stitch_id, "cancelled", 0, total, "", None);
         } else {
@@ -774,6 +878,7 @@ mod tests {
                         sheet_y: Some(0.5),
                         sheet_scale: Some(0.8),
                     }],
+                    preexisting_image: None,
                 },
                 StitchCharacterShot {
                     label: "Bob".into(),
@@ -782,6 +887,7 @@ mod tests {
                     character_prompt: Some("boy, black hair, coat, standing".into()),
                     character_negative: None,
                     guide_references: Vec::new(),
+                    preexisting_image: None,
                 },
             ],
         }
@@ -922,11 +1028,64 @@ mod tests {
                 width: 1216,
                 height: 832,
                 count: 2,
+                shot_images: vec![Some("SHOT_0".into()), None],
             },
         );
         let taken = take_result(id).expect("stored result");
         assert_eq!(taken.image, "PNG_B64");
         assert_eq!(taken.count, 2);
+        assert_eq!(taken.shot_images, vec![Some("SHOT_0".into()), None]);
         assert!(take_result(id).is_none());
+    }
+
+    #[test]
+    fn validate_request_allows_preexisting_image_without_prompt_and_tracks_needs_generation() {
+        let mut req = base_req();
+        assert!(needs_generation(&req));
+
+        req.shots[0].positive_prompt = "".into();
+        req.shots[0].preexisting_image = Some("AAAA".into());
+        assert!(validate_request(&req).is_ok());
+        assert!(needs_generation(&req));
+
+        req.shots[1].positive_prompt = "   ".into();
+        req.shots[1].preexisting_image = Some("data:image/webp;base64,BBBB".into());
+        assert!(validate_request(&req).is_ok());
+        assert!(!needs_generation(&req));
+
+        req.shots[1].preexisting_image = Some("x".repeat(MAX_PREEXISTING_IMAGE_B64_LEN + 1));
+        assert!(validate_request(&req).is_err());
+    }
+
+    #[test]
+    fn decode_preexisting_image_bytes_accepts_bare_and_data_url_and_stitches_locally() {
+        let p1 = solid_panel_with_subject(120, 200, 30..90, [210, 20, 20, 255]);
+        let p2 = solid_panel_with_subject(120, 200, 30..90, [20, 20, 210, 255]);
+        let mut buf1 = Cursor::new(Vec::new());
+        DynamicImage::ImageRgba8(p1)
+            .write_to(&mut buf1, ImageFormat::Png)
+            .unwrap();
+        let mut buf2 = Cursor::new(Vec::new());
+        DynamicImage::ImageRgba8(p2)
+            .write_to(&mut buf2, ImageFormat::WebP)
+            .unwrap();
+
+        let bare_png = base64::engine::general_purpose::STANDARD.encode(buf1.into_inner());
+        let data_webp = format!(
+            "data:image/webp;base64,{}",
+            base64::engine::general_purpose::STANDARD.encode(buf2.into_inner())
+        );
+
+        let b1 = decode_preexisting_image_bytes(&bare_png).expect("bare png");
+        let b2 = decode_preexisting_image_bytes(&data_webp).expect("data url webp");
+        assert!(decode_preexisting_image_bytes("data:image/png;base64").is_err());
+        assert!(decode_preexisting_image_bytes("!!!not_base64!!!").is_err());
+
+        let img1 = image::load_from_memory(&b1).unwrap().to_rgba8();
+        let img2 = image::load_from_memory(&b2).unwrap().to_rgba8();
+        let (stitched, cw, ch) =
+            stitch_side_by_side_white(&[img1, img2], ReferenceCanvasMode::Bucket)
+                .expect("stitched png+webp");
+        assert!(cw > 0 && ch > 0 && !stitched.is_empty());
     }
 }

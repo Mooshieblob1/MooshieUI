@@ -669,6 +669,7 @@ export async function applyCharacterGeneratedReference(
         thumbnail: images.thumbnail,
         reference: images.reference,
         description: opts?.description,
+        ...(opts?.framing ? { framing: opts.framing } : {}),
         ...(image.gallery_filename ? { galleryFilename: image.gallery_filename } : {}),
       },
     ],

@@ -5,13 +5,29 @@
  *
  * Leaf util with zero store imports so Node tests can bundle and verify it directly.
  */
-import { matchCharacterCardsInText } from "./characterPreciseRefLogic.js";
+import {
+  matchCharacterCardsInText,
+  type CharacterPreciseReferenceData,
+} from "./characterPreciseRefLogic.js";
 import type { DetectCard } from "./galleryCharacters.js";
 import { bareTag, fieldTags, isProseLine, outfitTags, tagKind } from "./naiOutfits.js";
 import { estimateNovelAiCost } from "./novelaiCost.js";
+import {
+  NAI_REF_CHARACTER,
+  NAI_REF_CHARACTER_STYLE,
+  novelAiReferenceBaseType,
+} from "./novelaiModels.js";
 import { isExpressionTag } from "./portraitExpression.js";
 import { splitCountTags } from "./portraitCharacterBox.js";
 import { splitTopLevel } from "./portraitFilter.js";
+
+/** Saved stitch-only individual full-body reference on a character card. */
+export interface StitchReferenceDataLike {
+  thumbnail: string;
+  reference: string;
+  source?: "generated" | "manual";
+  updatedAt: number;
+}
 
 /** Saved card shape needed for Stitch PR character resolution and prompt building. */
 export interface StitchSavedCharacterLike extends DetectCard {
@@ -19,6 +35,25 @@ export interface StitchSavedCharacterLike extends DetectCard {
   prompt: string;
   negative: string;
   parentId: string | null;
+  thumbnail?: string | null;
+  reference?: string | null;
+  usePreciseReference?: boolean;
+  preciseReferences?: readonly CharacterPreciseReferenceData[];
+  stitchReference?: StitchReferenceDataLike | null;
+}
+
+/** Origin of a character card's reusable individual Stitch PR image. */
+export type CharacterStitchSourceKind = "saved_stitch" | "frontal_ref" | "frontal_card";
+
+/** Reusable pre-existing image resolved for one saved character slot. */
+export interface ResolvedCharacterStitchSource {
+  kind: CharacterStitchSourceKind;
+  thumbnail: string;
+  reference: string;
+  /** Compact stable fingerprint for combined-stitch cache keys. */
+  fingerprint: string;
+  /** Explicit Precise Reference entry ID when `kind === "frontal_ref"`. */
+  refId?: string;
 }
 
 /** Resolved 1-to-1 binding between an Enhance character box and a saved character card. */
@@ -621,18 +656,25 @@ export function buildNeutralFullBodyShotPrompt(input: {
 }
 
 /**
- * Estimate total Anlas cost across all temporary `832x1216` neutral shots
- * required to build the stitched Precise Reference image.
+ * Estimate total Anlas cost across temporary `832x1216` neutral shots
+ * required to build the stitched Precise Reference image. Slots that reuse a
+ * saved stitch reference or manual frontal photo cost 0 Anlas; cached combined
+ * stitches or all-canon skipped casts cost 0 Anlas overall.
  */
 export function estimateStitchPrAnlas(opts: {
   guideRefCounts: readonly number[];
+  reusedSlots?: readonly boolean[];
+  skipAll?: boolean;
   steps: number;
   isOpus: boolean;
   opusExhausted: boolean;
 }): number {
+  if (opts.skipAll) return 0;
   const clampedSteps = Math.max(1, Math.min(28, Math.floor(opts.steps || 23)));
   let total = 0;
-  for (const refs of opts.guideRefCounts) {
+  for (let i = 0; i < opts.guideRefCounts.length; i++) {
+    if (opts.reusedSlots?.[i]) continue;
+    const refs = opts.guideRefCounts[i];
     total += estimateNovelAiCost({
       width: 832,
       height: 1216,
@@ -646,4 +688,435 @@ export function estimateStitchPrAnlas(opts: {
     });
   }
   return total;
+}
+
+const B64_LOOKUP = (() => {
+  const table = new Int16Array(256).fill(-1);
+  const chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+  for (let i = 0; i < chars.length; i++) table[chars.charCodeAt(i)] = i;
+  return table;
+})();
+
+function decodeBase64Prefix(b64: string, maxBytes: number): Uint8Array | null {
+  const clean = b64.replace(/[\r\n\s]/g, "");
+  if (clean.length < 16) return null;
+  const targetChars = Math.min(clean.length, Math.ceil((maxBytes / 3)) * 4);
+  const out = new Uint8Array(Math.floor((targetChars * 3) / 4));
+  let outIdx = 0;
+  for (let i = 0; i + 3 < targetChars && outIdx < maxBytes; i += 4) {
+    const c0 = B64_LOOKUP[clean.charCodeAt(i) & 0xff] ?? -1;
+    const c1 = B64_LOOKUP[clean.charCodeAt(i + 1) & 0xff] ?? -1;
+    const pad2 = clean[i + 2] === "=";
+    const pad3 = clean[i + 3] === "=";
+    const c2 = pad2 ? 0 : (B64_LOOKUP[clean.charCodeAt(i + 2) & 0xff] ?? -1);
+    const c3 = pad3 ? 0 : (B64_LOOKUP[clean.charCodeAt(i + 3) & 0xff] ?? -1);
+    if (c0 < 0 || c1 < 0 || c2 < 0 || c3 < 0) return null;
+    if (outIdx < out.length) out[outIdx++] = (c0 << 2) | (c1 >> 4);
+    if (!pad2 && outIdx < out.length) out[outIdx++] = ((c1 & 0x0f) << 4) | (c2 >> 2);
+    if (!pad3 && outIdx < out.length) out[outIdx++] = ((c2 & 0x03) << 6) | c3;
+  }
+  return out.subarray(0, outIdx);
+}
+
+/**
+ * Synchronously parse `{ width, height }` from a `data:image/(png|webp|jpeg);base64,...`
+ * header without DOM or `Buffer` dependencies. Returns `null` if unrecognized.
+ */
+export function parseDataUrlImageDimensions(
+  dataUrl: string | null | undefined,
+): { width: number; height: number } | null {
+  if (typeof dataUrl !== "string") return null;
+  const trimmed = dataUrl.trim();
+  const comma = trimmed.indexOf(",");
+  if (!trimmed.startsWith("data:image/") || comma === -1) return null;
+  const meta = trimmed.slice(0, comma).toLowerCase();
+  if (!meta.includes(";base64")) return null;
+  const b64 = trimmed.slice(comma + 1);
+  const head = decodeBase64Prefix(b64, 64);
+  if (!head || head.length < 24) return null;
+
+  // PNG: 8-byte signature + IHDR chunk (width u32BE @ 16, height u32BE @ 20).
+  if (
+    head[0] === 0x89 &&
+    head[1] === 0x50 &&
+    head[2] === 0x4e &&
+    head[3] === 0x47 &&
+    head[12] === 0x49 &&
+    head[13] === 0x48 &&
+    head[14] === 0x44 &&
+    head[15] === 0x52
+  ) {
+    const width =
+      ((head[16] << 24) | (head[17] << 16) | (head[18] << 8) | head[19]) >>> 0;
+    const height =
+      ((head[20] << 24) | (head[21] << 16) | (head[22] << 8) | head[23]) >>> 0;
+    return width > 0 && height > 0 ? { width, height } : null;
+  }
+
+  // WebP: RIFF....WEBP followed by VP8 / VP8L / VP8X.
+  if (
+    head.length >= 25 &&
+    head[0] === 0x52 &&
+    head[1] === 0x49 &&
+    head[2] === 0x46 &&
+    head[3] === 0x46 &&
+    head[8] === 0x57 &&
+    head[9] === 0x45 &&
+    head[10] === 0x42 &&
+    head[11] === 0x50
+  ) {
+    const c0 = String.fromCharCode(head[12], head[13], head[14], head[15]);
+    if (c0 === "VP8 " && head.length >= 30 && head[23] === 0x9d && head[24] === 0x01 && head[25] === 0x2a) {
+      const width = (head[26] | (head[27] << 8)) & 0x3fff;
+      const height = (head[28] | (head[29] << 8)) & 0x3fff;
+      return width > 0 && height > 0 ? { width, height } : null;
+    }
+    if (c0 === "VP8L" && head[20] === 0x2f) {
+      const bits =
+        (head[21] | (head[22] << 8) | (head[23] << 16) | (head[24] << 24)) >>> 0;
+      const width = (bits & 0x3fff) + 1;
+      const height = ((bits >> 14) & 0x3fff) + 1;
+      return width > 0 && height > 0 ? { width, height } : null;
+    }
+    if (c0 === "VP8X" && head.length >= 30) {
+      const width = (head[24] | (head[25] << 8) | (head[26] << 16)) + 1;
+      const height = (head[27] | (head[28] << 8) | (head[29] << 16)) + 1;
+      return width > 0 && height > 0 ? { width, height } : null;
+    }
+  }
+
+  // JPEG: SOI (FF D8) -> walk SOF0..SOF3 / SOF5..SOF7 / SOF9..SOF11 / SOF13..SOF15.
+  if (head[0] === 0xff && head[1] === 0xd8) {
+    const full = decodeBase64Prefix(b64, 16384);
+    if (!full) return null;
+    let i = 2;
+    while (i + 3 < full.length) {
+      if (full[i] !== 0xff) {
+        i += 1;
+        continue;
+      }
+      while (i < full.length && full[i] === 0xff) i += 1;
+      if (i >= full.length) break;
+      const marker = full[i++];
+      if (marker === 0x00 || (marker >= 0xd0 && marker <= 0xd9)) continue;
+      if (marker === 0xda) break; // SOS: compressed scan data follows
+      if (i + 1 >= full.length) break;
+      const segLen = (full[i] << 8) | full[i + 1];
+      if (segLen < 2) break;
+      if (
+        (marker >= 0xc0 && marker <= 0xc3) ||
+        (marker >= 0xc5 && marker <= 0xc7) ||
+        (marker >= 0xc9 && marker <= 0xcb) ||
+        (marker >= 0xcd && marker <= 0xcf)
+      ) {
+        if (i + 6 < full.length) {
+          const height = (full[i + 3] << 8) | full[i + 4];
+          const width = (full[i + 5] << 8) | full[i + 6];
+          return width > 0 && height > 0 ? { width, height } : null;
+        }
+        break;
+      }
+      i += segLen;
+    }
+  }
+
+  return null;
+}
+
+/** Fast deterministic 64-bit FNV-1a hex fingerprint for compact cache keys. */
+export function fnv1a64Hex(input: string): string {
+  let h1 = 0x811c9dc5;
+  let h2 = 0x9e3779b9;
+  for (let i = 0; i < input.length; i++) {
+    const ch = input.charCodeAt(i);
+    h1 ^= ch & 0xff;
+    h1 = Math.imul(h1, 0x01000193);
+    h2 ^= (ch >>> 8) ^ (ch & 0xff);
+    h2 = Math.imul(h2, 0x85ebca6b);
+  }
+  return (h1 >>> 0).toString(16).padStart(8, "0") + (h2 >>> 0).toString(16).padStart(8, "0");
+}
+
+/**
+ * Resolve a reusable single-character Stitch PR image already stored on `card`:
+ * 1. Explicit/saved `card.stitchReference` (stitch-only saved shot or manual override)
+ * 2. Pre-existing manual frontal character photo in `card.preciseReferences`
+ *    (excluding turnaround `sheet`, neck-up `portrait`, style/costume refs, and wide sheets)
+ * 3. Pre-existing vertical frontal card picture (`card.reference ?? card.thumbnail`)
+ *    when `preciseReferences` is empty and aspect ratio is strictly portrait (`<= 0.92`,
+ *    so 1:1 neck-up generated portraits are not mistaken for frontal full-body photos).
+ */
+export function resolveCharacterStitchSource(
+  card: StitchSavedCharacterLike | null | undefined,
+): ResolvedCharacterStitchSource | null {
+  if (!card) return null;
+
+  const savedRef = card.stitchReference?.reference;
+  const savedThumb = card.stitchReference?.thumbnail;
+  const savedImage = savedRef || savedThumb;
+  const savedPreview = savedThumb || savedRef;
+  if (savedImage && savedImage.startsWith("data:image/") && savedPreview) {
+    return {
+      kind: "saved_stitch",
+      thumbnail: savedPreview,
+      reference: savedImage,
+      fingerprint: `sr:${fnv1a64Hex(savedImage)}`,
+    };
+  }
+
+  const refs = card.preciseReferences ?? [];
+  if (refs.length > 0) {
+    let best: { rank: number; ref: CharacterPreciseReferenceData; image: string; preview: string } | null =
+      null;
+    for (const ref of refs) {
+      const baseType = novelAiReferenceBaseType(ref.description ?? NAI_REF_CHARACTER);
+      if (baseType !== NAI_REF_CHARACTER && baseType !== NAI_REF_CHARACTER_STYLE) {
+        continue;
+      }
+      if (ref.framing === "sheet" || ref.framing === "portrait") continue;
+      const image = ref.reference || ref.thumbnail;
+      const preview = ref.thumbnail || ref.reference;
+      if (!image || !image.startsWith("data:image/") || !preview) continue;
+      const dims = parseDataUrlImageDimensions(image);
+      const ratio = dims ? dims.width / Math.max(1, dims.height) : null;
+      if (ratio !== null && ratio > 1.15) continue;
+
+      let rank = -1;
+      if (ref.framing === "full_body") rank = 0;
+      else if (ref.framing === undefined && ratio !== null && ratio <= 0.95) rank = 1;
+      else if (ref.framing === "upper_body") rank = 2;
+      else if (ref.framing === undefined && ratio !== null && ratio <= 1.15) rank = 3;
+      if (rank === -1) continue;
+
+      if (!best || rank < best.rank) {
+        best = { rank, ref, image, preview };
+      }
+    }
+    if (best) {
+      return {
+        kind: "frontal_ref",
+        thumbnail: best.preview,
+        reference: best.image,
+        fingerprint: `fr:${fnv1a64Hex(best.image)}`,
+        refId: best.ref.id,
+      };
+    }
+    return null;
+  }
+
+  const cardImage = card.reference ?? card.thumbnail;
+  const cardThumb = card.thumbnail ?? card.reference;
+  if (cardImage && cardImage.startsWith("data:image/") && cardThumb) {
+    const dims = parseDataUrlImageDimensions(cardImage);
+    if (dims && dims.width / Math.max(1, dims.height) <= 0.92) {
+      return {
+        kind: "frontal_card",
+        thumbnail: cardThumb,
+        reference: cardImage,
+        fingerprint: `fc:${fnv1a64Hex(cardImage)}`,
+      };
+    }
+  }
+
+  return null;
+}
+
+const NON_SERIES_QUALIFIERS = new Set([
+  "variant", "outfit", "costume", "casual", "swimsuit", "bikini", "maid",
+  "gothic", "cyberpunk", "au", "alt", "alternate", "winter", "summer",
+  "spring", "autumn", "fall", "dark", "custom", "school", "uniform",
+  "armor", "dress", "sleepwear", "pajamas", "formal", "party", "beach",
+  "christmas", "halloween", "valentine", "cosplay", "style", "hair",
+  "eyes", "young", "adult", "child", "male", "female", "oc", "original",
+  "form", "mode", "ver", "version", "battle", "casual_wear",
+]);
+
+const VARIANT_COSPLAY_RE =
+  /\b(?:cosplay|genderswap|genderbend|rule\s*63|fan\s*design)\b|\((?:cosplay|au|alt|alternate[^)]*)\)/i;
+
+function normalizeLookupTag(raw: string): string {
+  return bareTag(raw).replace(/\\/g, "").trim().toLowerCase().replace(/\s+/g, "_");
+}
+
+function isCanonDiffMentioningCard(line: string, cardName: string): boolean {
+  const colon = line.indexOf(":");
+  if (colon === -1) return false;
+  const prefix = normalizeMatchText(line.slice(0, colon));
+  const full = normalizeMatchText(cardName);
+  const bare = normalizeMatchText(stripVariantQualifier(cardName).bare);
+  return (
+    prefix === full ||
+    (bare.length >= 2 && (prefix === bare || prefix.includes(bare) || full.includes(prefix)))
+  );
+}
+
+export interface ClassifyStitchSlotCanonInput {
+  boxPrompt: string;
+  basePrompt?: string;
+  card: StitchSavedCharacterLike | null;
+  explicitCanon?: boolean | null;
+  canonDiffs?: readonly string[];
+  knownCharacterTags?: ReadonlySet<string>;
+  knownCopyrightTags?: ReadonlySet<string>;
+}
+
+export interface StitchCanonDetectionResult {
+  isDirectCanon: boolean;
+  canonTag: string | null;
+}
+
+/**
+ * Determine whether a Stitch PR character slot represents an established
+ * direct canon character using their canonical look (excluding OCs, saved
+ * variants, cosplay/AU variants, cards with custom Precise References, and
+ * canon-divergent cards).
+ */
+export function classifyStitchSlotCanon(
+  input: ClassifyStitchSlotCanonInput,
+): StitchCanonDetectionResult {
+  const card = input.card;
+
+  if (card) {
+    // Saved variants are excluded by definition.
+    if (card.parentId !== null) {
+      return { isDirectCanon: false, canonTag: null };
+    }
+    // Custom visual references mean the user wants reference-guided identity.
+    if ((card.preciseReferences?.length ?? 0) > 0) {
+      return { isDirectCanon: false, canonTag: null };
+    }
+    if (card.stitchReference) {
+      return { isDirectCanon: false, canonTag: null };
+    }
+    if (card.usePreciseReference && Boolean(card.reference || card.thumbnail)) {
+      return { isDirectCanon: false, canonTag: null };
+    }
+    if (input.canonDiffs?.some((line) => isCanonDiffMentioningCard(line, card.name))) {
+      return { isDirectCanon: false, canonTag: null };
+    }
+    const { qualifier } = stripVariantQualifier(card.name);
+    if (qualifier) {
+      const qualNorm = qualifier.toLowerCase().replace(/[\s-]+/g, "_");
+      const firstWord = qualNorm.split("_")[0] ?? qualNorm;
+      const isKnownCopyright = Boolean(input.knownCopyrightTags?.has(qualNorm));
+      if (!isKnownCopyright && (NON_SERIES_QUALIFIERS.has(qualNorm) || NON_SERIES_QUALIFIERS.has(firstWord))) {
+        return { isDirectCanon: false, canonTag: null };
+      }
+    }
+  }
+
+  if (VARIANT_COSPLAY_RE.test(input.boxPrompt)) {
+    return { isDirectCanon: false, canonTag: null };
+  }
+
+  const baseNormTags = new Set<string>();
+  for (const raw of splitTopLevel(stripTextAndProse(input.basePrompt ?? ""))) {
+    const t = normalizeLookupTag(raw);
+    if (t) baseNormTags.add(t);
+  }
+
+  const charTags = splitTopLevel(stripTextAndProse(input.boxPrompt));
+  let detectedTag: string | null = null;
+
+  for (const raw of charTags) {
+    const t = normalizeLookupTag(raw);
+    if (!t || SUBJECT_NOUN_RE.test(t) || COUNT_TAG_RE.test(t)) continue;
+    if (t.endsWith("_cosplay") || t.includes("_(cosplay)")) {
+      return { isDirectCanon: false, canonTag: null };
+    }
+    if (input.knownCharacterTags?.has(t)) {
+      detectedTag = detectedTag ?? t;
+    }
+  }
+
+  if (!detectedTag) {
+    for (const raw of charTags) {
+      const clean = bareTag(raw).replace(/\\/g, "");
+      const m = /^(.+?)\s*\(([^)]+)\)$/.exec(clean);
+      if (!m) continue;
+      const seriesNorm = m[2].trim().toLowerCase().replace(/\s+/g, "_");
+      if (!seriesNorm || NON_SERIES_QUALIFIERS.has(seriesNorm)) continue;
+      if (
+        input.knownCopyrightTags?.has(seriesNorm) ||
+        baseNormTags.has(seriesNorm)
+      ) {
+        detectedTag = normalizeLookupTag(clean);
+        break;
+      }
+    }
+  }
+
+  if (input.explicitCanon === true) {
+    if (detectedTag) {
+      return { isDirectCanon: true, canonTag: detectedTag };
+    }
+    const fallbackIdentity = charTags
+      .map(normalizeLookupTag)
+      .find(
+        (t) =>
+          t.length >= 2 &&
+          !SUBJECT_NOUN_RE.test(t) &&
+          !COUNT_TAG_RE.test(t) &&
+          !t.includes("#"),
+      );
+    const canonTag =
+      fallbackIdentity ??
+      (card ? normalizeLookupTag(stripVariantQualifier(card.name).bare) : null);
+    return { isDirectCanon: true, canonTag: canonTag || null };
+  }
+
+  if (detectedTag) {
+    return { isDirectCanon: true, canonTag: detectedTag };
+  }
+
+  return { isDirectCanon: false, canonTag: null };
+}
+
+/** True when a cast of 2+ characters consists solely of direct canon characters. */
+export function isAllDirectCanonCast(
+  slots: readonly { isDirectCanon: boolean }[],
+): boolean {
+  return slots.length >= 2 && slots.every((s) => s.isDirectCanon);
+}
+
+export interface StitchCacheKeySlot {
+  cardId: string | null;
+  stitchSourceFingerprint: string | null;
+  isDirectCanon: boolean;
+  canonTag: string | null;
+  boxPrompt: string;
+  cardPrompt?: string | null;
+  guideEnabled: boolean;
+  guideFingerprint?: string | null;
+}
+
+/**
+ * Build a position-ordered cache key for a combined stitched PR image.
+ * Same characters in the same left-to-right order produce the same key across
+ * different scenes; swapping sides or changing characters/references produces
+ * a different key.
+ */
+export function buildStitchCacheKey(
+  slots: readonly StitchCacheKeySlot[],
+  canvasMode: "bucket" | "letterbox",
+): string {
+  const tokens = slots.map((slot) => {
+    if (slot.cardId && slot.stitchSourceFingerprint) {
+      return `c:${slot.cardId}:${slot.stitchSourceFingerprint}`;
+    }
+    if (slot.cardId) {
+      const promptBasis = (slot.cardPrompt ?? slot.boxPrompt).trim().toLowerCase();
+      const guideToken = slot.guideEnabled ? (slot.guideFingerprint ?? "g1") : "g0";
+      return `c:${slot.cardId}:gen:${guideToken}:${fnv1a64Hex(promptBasis)}`;
+    }
+    if (slot.isDirectCanon && slot.canonTag) {
+      return `canon:${slot.canonTag}`;
+    }
+    const neutral = buildNeutralFullBodyShotPrompt({
+      boxPrompt: slot.boxPrompt,
+      useCharacterBox: false,
+    }).positive.toLowerCase();
+    return `adhoc:${fnv1a64Hex(neutral)}`;
+  });
+  return `v1|${canvasMode}|${tokens.join("|")}`;
 }

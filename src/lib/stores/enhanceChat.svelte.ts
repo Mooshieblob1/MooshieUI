@@ -1,3 +1,4 @@
+import { autocomplete } from "./autocomplete.svelte.js";
 import { generation, createNovelAiCharacter, type NovelAiSettings } from "./generation.svelte.js";
 import { enhancerSessions } from "./enhancerSessions.svelte.js";
 import { enhanceRecipes } from "./enhanceRecipes.svelte.js";
@@ -24,8 +25,14 @@ import {
   type StitchPrSlotInput,
 } from "../utils/enhanceStitchPr.js";
 import {
+  buildStitchCacheKey,
+  classifyStitchSlotCanon,
   computeLeftToRightOrder,
+  fnv1a64Hex,
+  isAllDirectCanonCast,
+  resolveCharacterStitchSource,
   resolveEnhanceBoxCharacters,
+  type ResolvedCharacterStitchSource,
 } from "../utils/enhanceStitchPrLogic.js";
 import {
   effectiveCharacterPreciseReferences,
@@ -160,6 +167,8 @@ export interface NaiEnhanceCharacterRow extends NaiEnhanceRow {
   ucAfter: string;
   /** Saved character ID bound to this character box (null when unsaved/removed). */
   sourceCharacterId: string | null;
+  /** Optional LLM classification for whether this box depicts a direct canon character. */
+  canonCharacter?: boolean | null;
 }
 
 export interface StitchSlotPreview {
@@ -170,6 +179,17 @@ export interface StitchSlotPreview {
   hasCardPr: boolean;
   guideEnabled: boolean;
   guideRefCount: number;
+  isDirectCanon: boolean;
+  canonTag: string | null;
+  stitchSource: ResolvedCharacterStitchSource | null;
+  reusesImage: boolean;
+}
+
+export interface StitchPlanPreview {
+  slots: StitchSlotPreview[];
+  allDirectCanon: boolean;
+  cacheKey: string | null;
+  cachedHit: boolean;
 }
 
 export interface NaiEnhancePending {
@@ -383,6 +403,8 @@ export interface ChatAnswerMeta {
   disabledCharacterRefIds?: string[];
   /** Explicit per-box saved character ID bindings (indexed by CHAR n). */
   boxCharacterIds?: (string | null)[];
+  /** Explicit per-box direct canon flags (indexed by CHAR n). */
+  boxCharacterCanon?: (boolean | null)[];
   /** Stitch PR enabled for this 2+ character V5 answer. */
   stitchPr?: boolean;
   /** Saved character IDs whose card PR guide is unchecked for Stitch PR on this answer. */
@@ -617,6 +639,7 @@ class EnhanceChatStore {
     this.flow = flow;
     this.view = "chat";
     this.open = true;
+    novelai.hydrateStitchCache();
   }
 
   /** Close the window. The conversation stays, and an answer on its way still lands in it. */
@@ -1156,17 +1179,22 @@ class EnhanceChatStore {
     }
   }
 
-  private resolveStitchCardsAndSlots(opts: {
+  private resolveStitchPlan(opts: {
     boxes: readonly string[];
+    basePrompt?: string;
     explicitIds?: readonly (string | null)[];
+    explicitCanonFlags?: readonly (boolean | null | undefined)[];
+    canonDiffs?: readonly string[];
     savedNames?: readonly (string | null)[];
     requestText?: string;
     disabledGuideIds?: readonly string[];
     centers?: readonly ({ x: number; y: number } | undefined)[];
     useCoords?: boolean;
     displayBoxNumbers?: readonly number[];
-  }): StitchSlotPreview[] {
-    if (opts.boxes.length < 2) return [];
+  }): StitchPlanPreview {
+    if (opts.boxes.length < 2) {
+      return { slots: [], allDirectCanon: false, cacheKey: null, cachedHit: false };
+    }
     const allById = new Map(savedCharacters.characters.map((c) => [c.id, c]));
     const explicitCards: (SavedCharacter | null)[] = opts.boxes.map((_, i) => {
       const cid = opts.explicitIds?.[i] ?? null;
@@ -1206,11 +1234,26 @@ class EnhanceChatStore {
       opts.boxes.map((prompt, i) => ({ prompt, center: opts.centers?.[i] })),
       Boolean(opts.useCoords),
     );
-    return order.map((origIdx) => {
+    const charTagSet = autocomplete.characterTagSet;
+    const copyrightTagSet = autocomplete.copyrightTagSet;
+
+    const slots: StitchSlotPreview[] = order.map((origIdx) => {
       const card = cardsBySlot[origIdx] ?? null;
+      const boxPrompt = opts.boxes[origIdx] ?? "";
       const boxNumber = opts.displayBoxNumbers?.[origIdx] ?? origIdx + 1;
       const guideRefCount = card ? effectiveCharacterPreciseReferences(card).length : 0;
       const hasCardPr = guideRefCount > 0;
+      const stitchSource = card ? resolveCharacterStitchSource(card) : null;
+      const { isDirectCanon, canonTag } = classifyStitchSlotCanon({
+        boxPrompt,
+        basePrompt: opts.basePrompt,
+        card,
+        explicitCanon: opts.explicitCanonFlags?.[origIdx] ?? null,
+        canonDiffs: opts.canonDiffs,
+        knownCharacterTags: charTagSet,
+        knownCopyrightTags: copyrightTagSet,
+      });
+      const reusesImage = Boolean(stitchSource);
       return {
         boxIndex: origIdx,
         characterId: card?.id ?? null,
@@ -1219,41 +1262,96 @@ class EnhanceChatStore {
           locale.t("prompt_assistant.nai_field_character", { index: String(boxNumber) }),
         card,
         hasCardPr,
-        guideEnabled: hasCardPr && !disabledSet.has(card!.id),
+        guideEnabled: !reusesImage && !isDirectCanon && hasCardPr && !disabledSet.has(card!.id),
         guideRefCount,
+        isDirectCanon,
+        canonTag,
+        stitchSource,
+        reusesImage,
       };
     });
+
+    const allDirectCanon = isAllDirectCanonCast(slots);
+    let cacheKey: string | null = null;
+    let cachedHit = false;
+    if (!allDirectCanon && slots.length >= 2) {
+      const canvasMode = generation.novelAiModel?.preciseReferenceFidelity ? "letterbox" : "bucket";
+      cacheKey = buildStitchCacheKey(
+        slots.map((s) => ({
+          cardId: s.card?.id ?? null,
+          stitchSourceFingerprint: s.stitchSource?.fingerprint ?? null,
+          isDirectCanon: s.isDirectCanon,
+          canonTag: s.canonTag,
+          boxPrompt: opts.boxes[s.boxIndex] ?? "",
+          cardPrompt: s.card?.prompt ?? null,
+          guideEnabled: s.guideEnabled,
+          guideFingerprint:
+            s.card && s.guideEnabled
+              ? `g:${fnv1a64Hex(
+                  effectiveCharacterPreciseReferences(s.card)
+                    .map((r) => r.reference || r.thumbnail)
+                    .join("|"),
+                )}`
+              : null,
+        })),
+        canvasMode,
+      );
+      cachedHit = Boolean(novelai.getCachedStitch(cacheKey));
+    }
+
+    return { slots, allDirectCanon, cacheKey, cachedHit };
   }
 
-  /** Ordered left-to-right cast preview for Stitch PR on a 2+ character V5 answer. */
-  answerStitchSlots(at: number): StitchSlotPreview[] {
+  /** Ordered Stitch PR cast plan for a 2+ character V5 answer. */
+  answerStitchPlan(at: number): StitchPlanPreview {
     const parsed = this.naiFields(at);
-    if (!parsed || parsed.characters.length < 2) return [];
+    if (!parsed || parsed.characters.length < 2) {
+      return { slots: [], allDirectCanon: false, cacheKey: null, cachedHit: false };
+    }
     const m = this.meta[at];
     const boxes = parsed.characters;
     const explicitIds =
       m?.boxCharacterIds && m.boxCharacterIds.length === boxes.length
         ? m.boxCharacterIds
         : undefined;
-    return this.resolveStitchCardsAndSlots({
+    const explicitCanonFlags =
+      m?.boxCharacterCanon && m.boxCharacterCanon.length === boxes.length
+        ? m.boxCharacterCanon
+        : parsed.characterCanonFlags;
+    return this.resolveStitchPlan({
       boxes,
+      basePrompt: parsed.base,
       explicitIds,
+      explicitCanonFlags,
+      canonDiffs: parsed.canon,
       savedNames: parsed.characterSavedNames,
       requestText: m?.request?.text,
       disabledGuideIds: m?.disabledStitchGuideIds,
     });
   }
 
-  /** Ordered left-to-right cast preview for Stitch PR inside the active V5 review. */
-  pendingStitchSlots(): StitchSlotPreview[] {
+  /** Ordered left-to-right cast preview for Stitch PR on a 2+ character V5 answer. */
+  answerStitchSlots(at: number): StitchSlotPreview[] {
+    return this.answerStitchPlan(at).slots;
+  }
+
+  /** Ordered Stitch PR cast plan inside the active V5 review. */
+  pendingStitchPlan(): StitchPlanPreview {
     const p = this.pending;
-    if (!p) return [];
+    if (!p) {
+      return { slots: [], allDirectCanon: false, cacheKey: null, cachedHit: false };
+    }
     const live = p.characters.filter((c) => !c.removes && c.selected && c.after.trim() !== "");
-    if (live.length < 2) return [];
+    if (live.length < 2) {
+      return { slots: [], allDirectCanon: false, cacheKey: null, cachedHit: false };
+    }
     const existingChars = generation.novelaiSettings.characters;
-    return this.resolveStitchCardsAndSlots({
+    return this.resolveStitchPlan({
       boxes: live.map((r) => r.after),
+      basePrompt: p.base.selected ? p.base.after : p.base.before,
       explicitIds: live.map((r) => r.sourceCharacterId),
+      explicitCanonFlags: live.map((r) => r.canonCharacter),
+      canonDiffs: p.canon,
       disabledGuideIds: p.disabledStitchGuideIds,
       centers: live.map((r) =>
         r.targetIndex !== null ? existingChars[r.targetIndex]?.center : undefined,
@@ -1261,6 +1359,11 @@ class EnhanceChatStore {
       useCoords: generation.novelaiSettings.use_coords,
       displayBoxNumbers: live.map((r, i) => (r.targetIndex ?? i) + 1),
     });
+  }
+
+  /** Ordered left-to-right cast preview for Stitch PR inside the active V5 review. */
+  pendingStitchSlots(): StitchSlotPreview[] {
+    return this.pendingStitchPlan().slots;
   }
 
   /** Toggle Stitch PR on V5 chat answer `at` (and sync active review if matching). */
@@ -1568,6 +1671,7 @@ class EnhanceChatStore {
               parsed.characterUcs[i] ??
               (m?.clearMissingCharacterUcs ? "" : (target?.box.negative_prompt ?? "")),
             sourceCharacterId: boxCharacterIds[i] ?? null,
+            canonCharacter: m?.boxCharacterCanon?.[i] ?? parsed.characterCanonFlags?.[i] ?? null,
           };
         }),
         // Boxes the answer came back short of. The base prompt it wrote
@@ -1810,7 +1914,7 @@ class EnhanceChatStore {
     const enabledEntries = finalChars
       .map((box, idx) => ({ box, idx }))
       .filter(({ box }) => box.enabled !== false && box.prompt.trim() !== "");
-    const shouldStitch = Boolean(
+    const stitchWanted = Boolean(
       p.stitchPr &&
         enabledEntries.length >= 2 &&
         generation.isNovelAi &&
@@ -1818,32 +1922,50 @@ class EnhanceChatStore {
         !p.preserveActiveRefs,
     );
 
+    const canonByTarget = new Map<number, boolean | null>();
+    const canonByPrompt = new Map<string, boolean | null>();
+    for (const row of p.characters) {
+      if (row.removes || !row.selected) continue;
+      if (row.targetIndex !== null) canonByTarget.set(row.targetIndex, row.canonCharacter ?? null);
+      canonByPrompt.set(row.after.trim(), row.canonCharacter ?? null);
+    }
+
     let orderedStitchSlots: StitchSlotPreview[] = [];
-    if (shouldStitch) {
-      orderedStitchSlots = this.resolveStitchCardsAndSlots({
+    let shouldStitch = false;
+    if (stitchWanted) {
+      const stitchPlan = this.resolveStitchPlan({
         boxes: enabledEntries.map((e) => e.box.prompt),
+        basePrompt: p.base.selected ? p.base.after : generation.positivePrompt,
         explicitIds: enabledEntries.map((e) => e.box.source_character_id ?? null),
+        explicitCanonFlags: enabledEntries.map(
+          (e) => canonByTarget.get(e.idx) ?? canonByPrompt.get(e.box.prompt.trim()) ?? null,
+        ),
+        canonDiffs: p.canon,
         disabledGuideIds: p.disabledStitchGuideIds,
         centers: enabledEntries.map((e) => e.box.center),
         useCoords: generation.novelaiSettings.use_coords,
       });
-      const reorderedEntries = orderedStitchSlots.map((slot) => ({
-        box: {
-          ...enabledEntries[slot.boxIndex].box,
-          source_character_id:
-            slot.characterId ?? enabledEntries[slot.boxIndex].box.source_character_id ?? undefined,
-        },
-      }));
-      reorderedEntries.forEach(({ box }, k) => {
-        const nextBox = { ...box };
-        if (!generation.novelaiSettings.use_coords) {
-          nextBox.center = {
-            x: Number(((k + 0.5) / reorderedEntries.length).toFixed(2)),
-            y: 0.5,
-          };
-        }
-        finalChars[enabledEntries[k].idx] = nextBox;
-      });
+      if (!stitchPlan.allDirectCanon && stitchPlan.slots.length >= 2) {
+        shouldStitch = true;
+        orderedStitchSlots = stitchPlan.slots;
+        const reorderedEntries = orderedStitchSlots.map((slot) => ({
+          box: {
+            ...enabledEntries[slot.boxIndex].box,
+            source_character_id:
+              slot.characterId ?? enabledEntries[slot.boxIndex].box.source_character_id ?? undefined,
+          },
+        }));
+        reorderedEntries.forEach(({ box }, k) => {
+          const nextBox = { ...box };
+          if (!generation.novelaiSettings.use_coords) {
+            nextBox.center = {
+              x: Number(((k + 0.5) / reorderedEntries.length).toFixed(2)),
+              y: 0.5,
+            };
+          }
+          finalChars[enabledEntries[k].idx] = nextBox;
+        });
+      }
     }
 
     generation.updateNovelAiSettings({ characters: finalChars });
@@ -1876,6 +1998,9 @@ class EnhanceChatStore {
           boxNegative: liveBox.negative_prompt,
           card: slot.card,
           useGuidePr: slot.guideEnabled,
+          isDirectCanon: slot.isDirectCanon,
+          canonTag: slot.canonTag,
+          stitchSource: slot.stitchSource,
         };
       });
       void runEnhanceStitchPr({

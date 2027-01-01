@@ -826,6 +826,9 @@ async function runNai(request: ChatRequest, signal: AbortSignal, tabId: string |
         : undefined,
     ...(matchedCharacterIds.length > 0 ? { matchedCharacterIds } : {}),
     ...(boxCharacterIds.length > 0 ? { boxCharacterIds } : {}),
+    ...(parsed.characterCanonFlags?.some((v) => v !== null)
+      ? { boxCharacterCanon: parsed.characterCanonFlags }
+      : {}),
     ...(stitchRequested && parsed.characters.length >= 2 ? { stitchPr: true } : {}),
     ...learnedMeta(learned, sentIds, !!prompt && result.problems.length === 0),
   }, signal, tabId);
