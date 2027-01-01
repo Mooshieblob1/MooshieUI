@@ -51,10 +51,11 @@ Tools that take an image accept a gallery filename or the picture itself as base
 - `edit_image` edits the first image with an instruction on an Image Edit model; more images are references.
 - On a Ming-Image Layer setup, `edit_image` splits the image into transparent layers instead, one result per layer; the instruction names the count ("Decompose this image into 5 layers", default 4).
 - `upscale_image` runs Refine: upscales by `scale` (1 to 4) and refines with the local model that made the image (or the one given), guided by the image's own prompt. Passing `method: "seedvr2"` or `denoise: 0` (pure pixel upscale) works without any local checkpoint setup.
+- `remove_background` removes the background locally with ComfyUI v0.50.0 (`RemoveBackground` / BiRefNet), saves the transparent PNG to the gallery, and returns its filename, preview and download link.
 
 ## Download links
 
-Results that name an image carry a `url` that downloads the full-size file from the MooshieUI machine: `generate_image`, `edit_image`, `upscale_image`, `get_job`, `search_gallery`, `get_image`, and Eagle items in `search_eagle` and `get_eagle_image`. A chat bot can post the link or fetch the file. JPEG XL files are sent as PNG; other formats as they are, metadata included.
+Results that name an image carry a `url` that downloads the full-size file from the MooshieUI machine: `generate_image`, `edit_image`, `upscale_image`, `remove_background`, `get_job`, `search_gallery`, `get_image`, and Eagle items in `search_eagle` and `get_eagle_image`. A chat bot can post the link or fetch the file. JPEG XL files are sent as PNG; other formats as they are, metadata included.
 
 - Over the tunnel or your own address the link uses that public address; for apps on this machine it is `http://127.0.0.1:<port>`.
 - A link is signed for that one file and expires after `link_hours` (default 24, at most 168). The signature is derived from the MCP token without revealing it, and **New token** in Settings voids every link handed out before.
@@ -93,7 +94,7 @@ A page takes several minutes, so with `wait: false`, or after the tunnel's 75 se
 |------|--------------|
 | `get_status` | ComfyUI status and GPUs, queue length, the last five image, comic and music jobs, and the saved setups. |
 | `list_models` | Installed checkpoints, diffusion models (with `has_setup`), LoRAs, upscale models, or local music models/encoders/VAEs (`category: music`). |
-| `generate_image` | txt2img from a setup, local or NovelAI. Optional: `negative_prompt`, `model`, `width`, `height`, `steps`, `cfg`, `seed`, `batch_size` (1 to 8), `sampler`, `scheduler`, `loras`, `characters`, `styles`, `chunks`, `use_active_styles`, `source_image` + `denoise` (img2img or local outpainting with `outpaint_top`, `outpaint_bottom`, `outpaint_left`, `outpaint_right`, `outpaint_feather`), `reference_images`, `transparent_background` (Ming-Image Design), `self_correction` (SenseNova U1.6). Waits up to 10 minutes and returns JPEG previews, or returns a job id with `wait: false`. |
+| `generate_image` | txt2img from a setup, local or NovelAI. Optional: `negative_prompt`, `model`, `width`, `height`, `steps`, `cfg`, `seed`, `batch_size` (1 to 8), `sampler`, `scheduler`, `loras`, `characters`, `styles`, `chunks`, `use_active_styles`, `source_image` + `denoise` (img2img or local outpainting with `outpaint_top`, `outpaint_bottom`, `outpaint_left`, `outpaint_right`, `outpaint_feather`), `reference_images`, `transparent_background` (Ming-Image Design), `self_correction` (SenseNova U1.6), `seamless_tiling` (`off`/`both`/`x`/`y`). Waits up to 10 minutes and returns JPEG previews, or returns a job id with `wait: false`. |
 | `generate_music` | A local song (`engine`: `yue2`, `ace_music_flash`, `ace_step_15`, or `minimax_music_3`) from `style`, with optional `lyrics` (omit for instrumental), `duration_seconds` (1 to 360, 1 to 600 for `ace_music_flash`, or 1 to 1000 for `ace_step_15`), `checkpoint`, `text_encoder`, `text_encoder_2`, `vae`, `render_with_yue2`/`yue2_checkpoint` (`ace_music_flash`), `loras` (`ace_step_15`), `bpm`, `timesignature`, `language`, `keyscale`, `generate_audio_codes`, `dit_cfg`, `planning`/`score`, `steps` and `seed`. Waits up to 10 minutes, or returns a job id with `wait: false`. |
 | `create_comic` | A comic page: `layout`, `rows`, or freeform `boxes` (`x`, `y`, `w`, `h`, `z`), `panels` (prompt, `dialogue`, `cast`, `characters`, `setting`), `cast`, `style`, `setting`, `page_shape`, `right_to_left`, `gutter`, `mode` (`panels` or `one_image`) and the `generate_image` settings. Generates every panel, assembles the page and returns its preview and links. |
 | `redo_comic_panels` | Remakes `panels` (or `changes` with new prompts or dialogue) of a finished comic and assembles a new page. |
@@ -103,6 +104,7 @@ A page takes several minutes, so with `wait: false`, or after the tunnel's 75 se
 | `get_image` | A preview of a gallery image (up to 2048 px), its generation settings, board, rating and download link. |
 | `edit_image` | Image Edit from an Image Edit setup: `images` (first is edited, the rest are references) and an instruction `prompt`. |
 | `upscale_image` | Upscale a gallery or base64 `image` by `scale` with a local model, `method: "seedvr2"`, or pure pixel (`denoise: 0`). |
+| `remove_background` | Locally remove the background of a gallery or base64 `image` (`resolution` 256..4096, optional `model`), saving a transparent PNG to the gallery. |
 | `list_boards` | Gallery boards with image counts. |
 | `search_eagle` | Search the open Eagle library by `query`, `tags`, `folder`; or list its folders. |
 | `get_eagle_image` | A preview of an Eagle item with its tags, notes and download link. |

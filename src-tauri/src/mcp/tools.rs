@@ -85,6 +85,7 @@ fn generate_image_schema() -> Value {
                 },
                 "transparent_background": { "type": "boolean", "description": "Ask for a see-through (RGBA) background, for logos, stickers and design assets. Only models that support it (Ming-Image Design) use it. Default: the setup's." },
                 "self_correction": { "type": "boolean", "description": "Enable iterative self-correction review passes (up to 5). Only SenseNova U1.6 uses it. Default: the setup's." },
+                "seamless_tiling": { "type": "string", "enum": ["off", "both", "x", "y"], "description": "Wrap diffusion and VAE layers for seamless tileable textures (`off`, `both`, `x`, or `y`). Requires ComfyUI v0.50.0+. Default: the setup's." },
                 "wait": { "type": "boolean", "description": "Default true." },
                 "include_images": { "type": "boolean", "description": "Return image previews. Default true." }
             }
@@ -455,6 +456,22 @@ pub fn definitions() -> Value {
             }
         }),
         json!({
+            "name": "remove_background",
+            "title": "Remove background",
+            "description": "Remove the background from a gallery image or base64/data URL locally via ComfyUI v0.50.0 (`LoadBackgroundRemovalModel` / `RemoveBackground` / `BiRefNet`). Saves the transparent RGBA PNG to the MooshieUI gallery and returns a preview and download link.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["image"],
+                "properties": {
+                    "image": { "type": "string", "description": "Gallery filename, or base64 / data URL." },
+                    "resolution": { "type": "integer", "minimum": 256, "maximum": 4096, "description": "Processing resolution (256..4096, rounded to multiple of 32). Default 1024." },
+                    "model": { "type": "string", "description": "Background removal model filename (default auto-picks birefnet.safetensors if installed)." },
+                    "include_images": { "type": "boolean", "description": "Default true." },
+                    "link_hours": { "type": "integer", "minimum": 1, "maximum": 168 }
+                }
+            }
+        }),
+        json!({
             "name": "list_boards",
             "title": "List gallery boards",
             "description": "The owner's gallery boards with image counts, and how many images are favourited or rated.",
@@ -553,6 +570,7 @@ pub async fn call(
         "generate_image" => generate_image(state, args, ctx).await,
         "edit_image" => edit_image(state, args, ctx).await,
         "upscale_image" => upscale_image(state, args, ctx).await,
+        "remove_background" => remove_background_tool(state, args, ctx).await,
         "generate_music" => generate_music(state, args, max_wait).await,
         "create_comic" => create_comic(state, args, ctx).await,
         "redo_comic_panels" => redo_comic_panels(state, args, ctx).await,
@@ -965,6 +983,67 @@ async fn edit_image(
     params.edit_reference_images = uploaded;
     let (added, unknown) = finish_prompt(&mut params, args).await?;
     run_job(state, params, args, ctx, added, unknown).await
+}
+
+async fn remove_background_tool(
+    state: &Arc<AppState>,
+    args: &Value,
+    ctx: &CallContext,
+) -> Result<Value, String> {
+    let spec = arg_str(args, "image").ok_or("image is required")?;
+    let src = inputs::load(spec).await?;
+    let resolution = args
+        .get("resolution")
+        .and_then(|v| v.as_u64())
+        .and_then(|n| u32::try_from(n).ok());
+    let model = arg_str(args, "model").map(str::to_string);
+
+    let (gallery_filename, input_base64) = if let Some(fname) = src.filename {
+        (Some(fname), None)
+    } else {
+        let img = src.image;
+        let b64 = tokio::task::spawn_blocking(move || -> Result<String, String> {
+            let mut png = std::io::Cursor::new(Vec::new());
+            img.write_to(&mut png, image::ImageFormat::Png)
+                .map_err(|e| format!("Failed to encode input PNG: {e}"))?;
+            Ok(base64::engine::general_purpose::STANDARD.encode(png.into_inner()))
+        })
+        .await
+        .map_err(|e| e.to_string())??;
+        (None, Some(b64))
+    };
+
+    let result = crate::commands::bg_removal::remove_background(
+        state,
+        gallery_filename,
+        input_base64,
+        model,
+        resolution,
+        true,
+        None,
+    )
+    .await
+    .map_err(|e| e.to_string())?;
+
+    let filename = result
+        .gallery_filename
+        .ok_or_else(|| "Background removal did not save output image".to_string())?;
+    jobs::announce_saved(state, &filename, "bg_removal").await;
+
+    let mut content = vec![text(json!({
+        "filename": filename,
+        "width": result.width,
+        "height": result.height,
+        "model": result.model,
+        "url": link(ctx, links::Kind::Gallery, &filename, link_hours(args)),
+    }))];
+    if args["include_images"].as_bool().unwrap_or(true) {
+        match preview(&filename, PREVIEW_SIZE).await {
+            Ok((data, _, _)) => content.push(image_content(data)),
+            Err(e) => log::warn!("[mcp] preview of {} failed: {e}", filename),
+        }
+    }
+    Ok(ok(content))
 }
 
 async fn upscale_image(
@@ -2141,5 +2220,31 @@ mod tests {
             ..Default::default()
         };
         assert!(marks.keeps("a.png", &rated) && !marks.keeps("b.png", &rated));
+    }
+
+    #[test]
+    fn list_tools_exposes_seamless_tiling_and_remove_background() {
+        let defs = definitions();
+        let tools = defs.as_array().unwrap();
+        let gen = tools
+            .iter()
+            .find(|t| t["name"] == "generate_image")
+            .expect("generate_image schema");
+        let tiling = &gen["inputSchema"]["properties"]["seamless_tiling"];
+        assert_eq!(tiling["type"], "string");
+        assert_eq!(tiling["enum"], json!(["off", "both", "x", "y"]));
+
+        let rmbg = tools
+            .iter()
+            .find(|t| t["name"] == "remove_background")
+            .expect("remove_background schema");
+        assert_eq!(rmbg["inputSchema"]["required"], json!(["image"]));
+        assert!(rmbg["inputSchema"]["properties"]
+            .get("resolution")
+            .is_some());
+        assert!(rmbg["inputSchema"]["properties"].get("model").is_some());
+        assert!(rmbg["inputSchema"]["properties"]
+            .get("link_hours")
+            .is_some());
     }
 }

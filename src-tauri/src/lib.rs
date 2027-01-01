@@ -1023,6 +1023,8 @@ pub fn run() {
             commands::mesh3d::load_mesh_glb,
             commands::mesh3d::save_mesh_file,
             commands::sam3::sam3_segment_image,
+            commands::bg_removal::get_bg_removal_status,
+            commands::bg_removal::remove_background_image,
             commands::music::save_music_file,
             commands::api::save_video_to_gallery_manual,
             commands::api::civitai_bulk_scan,
