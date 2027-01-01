@@ -48,12 +48,31 @@ import {
 } from "../utils/samplingRecommendation.js";
 import { H3_TURBO_LORA, h3TurboPreset } from "../utils/h3Models.js";
 import {
+  MAX_CONTROLNET_SLOTS,
+  createControlNetSlot,
+  normalizeControlNetSlots,
+  serializeControlNetSlots,
+  toActiveControlNetPayloads,
+  type ControlNetSlot,
+} from "../utils/controlnetSlots.js";
+import {
   MOODY_MOSS_FINISH_DEFAULTS,
   moodyMossFinishPayload,
   restoreMoodyMossSettings,
   type MoodyMossSettings,
 } from "../utils/moodyMoss.js";
 import { artistTagPromptBody } from "../utils/artistTag.js";
+import {
+  deleteModelParamSnapshot,
+  getModelParamSnapshot,
+  modelMemoryKey,
+  pruneMissingLoras,
+  readModelParamMemoryFromStorage,
+  upsertModelParamSnapshot,
+  writeModelParamMemoryToStorage,
+  type ModelParamMemoryMap,
+  type ModelParamSnapshot,
+} from "../utils/modelParamMemory.js";
 import {
   KREA2_EDIT_LORAS,
   KREA2_EDIT_MAX_REFERENCES,
@@ -147,7 +166,9 @@ import type {
   RegionalPromptSelection,
   RegionalPromptStrategy,
   ResumeStage,
+  SeamlessTilingMode,
   SparseAttentionMode,
+  TorchCompileBackend,
   VideoAspectRatio,
   VideoEngine,
   VideoVariant,
@@ -871,9 +892,10 @@ class GenerationStore {
   outpaintFeather = $state(40);
   differentialDiffusion = $state(false);
   upscaleEnabled = $state(false);
-  upscaleMethod = $state<"algorithmic" | "model" | "seedvr2" | "novelai_enhance">("algorithmic");
+  upscaleMethod = $state<"algorithmic" | "model" | "seedvr2" | "kandinsky_sr" | "novelai_enhance">("algorithmic");
   upscaleModel = $state<string | null>(null);
   upscaleScale = $state(2.0);
+  upscaleCreativity = $state(4.0);
   /** Optional cap on the effective upscale multiplier when using a model upscaler
    *  (e.g. refine only to 2x after a 4x model), so users aren't nudged into always
    *  taking the full native scale of whatever model they picked. */
@@ -923,6 +945,13 @@ class GenerationStore {
   sparseAttentionKeepPercent = $state(20);
   sparseAttentionTau = $state(1.3);
   sparseAttentionRefOnly = $state(false);
+  easycacheEnabled = $state(false);
+  easycacheThreshold = $state(0.2);
+  easycacheStart = $state(0.15);
+  easycacheEnd = $state(0.95);
+  torchCompileEnabled = $state(false);
+  torchCompileBackend = $state<TorchCompileBackend>("inductor");
+  seamlessTiling = $state<SeamlessTilingMode>("off");
   /**
    * FluxGuidance value (used by Flux Dev / Flux 2 Klein family). Replaces
    * CFG for those models since they're guidance-distilled and ignore CFG.
@@ -974,27 +1003,137 @@ class GenerationStore {
   architectureFiles = $state<Record<string, string>>({});
   stylePreset = $state<StylePresetId>("none");
   stylePresetsEnabled = $state(false);
-  controlnetEnabled = $state(false);
-  controlnetMode = $state<"preset" | "custom">("preset");
-  controlnetPreset = $state<string | null>(null);
-  controlnetModel = $state<string | null>(null);
-  controlnetPreprocessor = $state<string | null>(null);
-  controlnetImage = $state<string | null>(null);
-  controlnetImagePreviewUrl = $state<string | null>(null);
-  controlnetStrength = $state(1.0);
-  controlnetStartPercent = $state(0.0);
-  controlnetEndPercent = $state(1.0);
+  controlnetSlots = $state<ControlNetSlot[]>([createControlNetSlot()]);
+
+  private ensurePrimaryControlNetSlot(): ControlNetSlot {
+    if (this.controlnetSlots.length === 0) {
+      this.controlnetSlots = [createControlNetSlot()];
+    }
+    return this.controlnetSlots[0];
+  }
+
+  get controlnetEnabled(): boolean {
+    return this.controlnetSlots.some((s) => s.enabled);
+  }
+  set controlnetEnabled(value: boolean) {
+    if (value) {
+      if (!this.controlnetSlots.some((s) => s.enabled)) {
+        this.ensurePrimaryControlNetSlot().enabled = true;
+      }
+    } else {
+      for (const slot of this.controlnetSlots) {
+        slot.enabled = false;
+      }
+    }
+  }
+
+  get controlnetMode(): "preset" | "custom" {
+    return this.controlnetSlots[0]?.mode ?? "preset";
+  }
+  set controlnetMode(value: "preset" | "custom") {
+    this.ensurePrimaryControlNetSlot().mode = value === "custom" ? "custom" : "preset";
+  }
+
+  get controlnetPreset(): string | null {
+    return this.controlnetSlots[0]?.preset ?? null;
+  }
+  set controlnetPreset(value: string | null) {
+    this.ensurePrimaryControlNetSlot().preset = value;
+  }
+
+  get controlnetModel(): string | null {
+    return this.controlnetSlots[0]?.model ?? null;
+  }
+  set controlnetModel(value: string | null) {
+    this.ensurePrimaryControlNetSlot().model = value;
+  }
+
+  get controlnetPreprocessor(): string | null {
+    return this.controlnetSlots[0]?.preprocessor ?? null;
+  }
+  set controlnetPreprocessor(value: string | null) {
+    this.ensurePrimaryControlNetSlot().preprocessor = value;
+  }
+
+  get controlnetImage(): string | null {
+    return this.controlnetSlots[0]?.image ?? null;
+  }
+  set controlnetImage(value: string | null) {
+    this.ensurePrimaryControlNetSlot().image = value;
+  }
+
+  get controlnetImagePreviewUrl(): string | null {
+    return this.controlnetSlots[0]?.imagePreviewUrl ?? null;
+  }
+  set controlnetImagePreviewUrl(value: string | null) {
+    this.ensurePrimaryControlNetSlot().imagePreviewUrl = value;
+  }
+
+  get controlnetStrength(): number {
+    return this.controlnetSlots[0]?.strength ?? 1.0;
+  }
+  set controlnetStrength(value: number) {
+    this.ensurePrimaryControlNetSlot().strength = value;
+  }
+
+  get controlnetStartPercent(): number {
+    return this.controlnetSlots[0]?.startPercent ?? 0.0;
+  }
+  set controlnetStartPercent(value: number) {
+    this.ensurePrimaryControlNetSlot().startPercent = value;
+  }
+
+  get controlnetEndPercent(): number {
+    return this.controlnetSlots[0]?.endPercent ?? 1.0;
+  }
+  set controlnetEndPercent(value: number) {
+    this.ensurePrimaryControlNetSlot().endPercent = value;
+  }
+
+  addControlNetSlot(initial: Partial<ControlNetSlot> = {}): ControlNetSlot | null {
+    if (this.controlnetSlots.length >= MAX_CONTROLNET_SLOTS) return null;
+    const slot = createControlNetSlot({ enabled: true, ...initial });
+    this.controlnetSlots.push(slot);
+    return slot;
+  }
+
+  removeControlNetSlot(index: number): void {
+    const slot = this.controlnetSlots[index];
+    if (!slot) return;
+    if (slot.imagePreviewUrl && slot.imagePreviewUrl.startsWith("blob:")) {
+      URL.revokeObjectURL(slot.imagePreviewUrl);
+    }
+    if (this.controlnetSlots.length <= 1) {
+      this.controlnetSlots[0] = createControlNetSlot({ enabled: false });
+      return;
+    }
+    this.controlnetSlots.splice(index, 1);
+  }
+
+  setControlNetSlotImage(
+    index: number,
+    name: string | null,
+    previewUrl: string | null = null,
+  ) {
+    const slot = index === 0 ? this.ensurePrimaryControlNetSlot() : this.controlnetSlots[index];
+    if (!slot) return;
+    if (
+      slot.imagePreviewUrl &&
+      slot.imagePreviewUrl !== previewUrl &&
+      slot.imagePreviewUrl.startsWith("blob:")
+    ) {
+      URL.revokeObjectURL(slot.imagePreviewUrl);
+    }
+    slot.image = name;
+    slot.imagePreviewUrl = previewUrl;
+  }
 
   setControlNetImage(name: string | null, previewUrl: string | null = null) {
-    if (
-      this.controlnetImagePreviewUrl &&
-      this.controlnetImagePreviewUrl !== previewUrl &&
-      this.controlnetImagePreviewUrl.startsWith("blob:")
-    ) {
-      URL.revokeObjectURL(this.controlnetImagePreviewUrl);
-    }
-    this.controlnetImage = name;
-    this.controlnetImagePreviewUrl = previewUrl;
+    this.setControlNetSlotImage(0, name, previewUrl);
+  }
+
+  private activeControlNetPayloads() {
+    return this.controlnetEnabled ? toActiveControlNetPayloads(this.controlnetSlots) : [];
   }
 
   styleTransferEnabled = $state(false);
@@ -1123,6 +1262,13 @@ class GenerationStore {
   advancedMode = $state(false);
   /** When true, checkpoint/model swaps never overwrite width/height, regardless of advancedMode. */
   resolutionLocked = $state(false);
+  /** When true, saves and restores generation parameters + LoRAs per model. */
+  rememberModelParams = $state(true);
+  private _modelParamMemory: ModelParamMemoryMap = {};
+  private _restoredMemoryModelKey: string | null = null;
+  private _memoryRestoredListeners = new Set<
+    (info: { key: string; modelName: string; prunedLoras: string[] }) => void
+  >();
   regionalPrompts = $state<RegionalPromptSelection[]>([]);
   /** SDXL/Illustrious: conditioning areas vs sequential inpaint. Anima always uses inpaint chain. */
   regionalPromptStrategy = $state<RegionalPromptStrategy>("conditioning");
@@ -1218,6 +1364,34 @@ class GenerationStore {
   videoTwoStageUpscale = $state(true);
   videoWanDualExpert = $state(true);
   videoWanMode = $state<VideoWanMode>("t2v");
+  videoContextWindows = $state(false);
+  videoContextLength = $state<number | null>(null);
+  videoContextOverlap = $state<number | null>(null);
+  videoAudioInput = $state<string | null>(null);
+  videoAudioEncoder = $state<string | null>(null);
+  /** Non-persisted preview URLs populated from Extend Video / Scene handoff. */
+  videoFirstFramePreviewUrl = $state<string | null>(null);
+  videoAudioPreviewUrl = $state<string | null>(null);
+  /** Gallery video clip waiting to offer a 1-click merge once the next extended video lands. */
+  videoExtendSourceFilename = $state<string | null>(null);
+  videoExtendPendingPromptIds = $state<Record<string, string>>({});
+
+  bindExtendPrompt(promptId: string, sourceFilename: string): void {
+    this.videoExtendPendingPromptIds = {
+      ...this.videoExtendPendingPromptIds,
+      [promptId]: sourceFilename,
+    };
+  }
+
+  consumeExtendSource(promptId: string): string | null {
+    const source = this.videoExtendPendingPromptIds[promptId] ?? null;
+    if (source !== null) {
+      const next = { ...this.videoExtendPendingPromptIds };
+      delete next[promptId];
+      this.videoExtendPendingPromptIds = next;
+    }
+    return source;
+  }
   /** Whether MiniMax H3 video runs via Comfy Cloud (Comfy Credits partner nodes). */
   videoUseComfyCloud = $state(false);
   videoComfyModel = $state<ComfyH3Model>(DEFAULT_COMFY_VIDEO_MODEL);
@@ -1359,6 +1533,9 @@ class GenerationStore {
         this.videoVaeModel,
       ].every((v) => !!v && !!v.trim());
       if (!baseReady) return false;
+      if (this.videoWanMode === "s2v") {
+        return !!(this.videoAudioEncoder && this.videoAudioEncoder.trim());
+      }
       if (this.videoWanDualExpert && this.videoWanMode !== "ti2v_5b") {
         return !!(this.videoLowNoiseModel && this.videoLowNoiseModel.trim());
       }
@@ -1402,6 +1579,9 @@ class GenerationStore {
     if (this.videoEngine === "wan22") {
       if (!this.videoModelsReady) return false;
       if (this.videoWanMode === "i2v" && !(this.videoFirstFrame && this.videoFirstFrame.trim())) {
+        return false;
+      }
+      if (this.videoWanMode === "s2v" && !(this.videoAudioInput && this.videoAudioInput.trim())) {
         return false;
       }
       return true;
@@ -1562,7 +1742,7 @@ class GenerationStore {
   /** Active upscale method for the current backend. NovelAI Enhance is only valid
    *  in NovelAI mode; switching to a local model falls back to algorithmic without
    *  clobbering the saved NovelAI preference. */
-  get effectiveUpscaleMethod(): "algorithmic" | "model" | "seedvr2" | "novelai_enhance" {
+  get effectiveUpscaleMethod(): "algorithmic" | "model" | "seedvr2" | "kandinsky_sr" | "novelai_enhance" {
     return this.upscaleMethod === NOVELAI_ENHANCE_UPSCALE_METHOD && !this.isNovelAi
       ? "algorithmic"
       : this.upscaleMethod;
@@ -2531,6 +2711,7 @@ class GenerationStore {
 
   constructor() {
     this.loadPromptHistory();
+    this._modelParamMemory = readModelParamMemoryFromStorage();
   }
 
   get stylePresetOptions(): StylePreset[] {
@@ -2611,6 +2792,7 @@ class GenerationStore {
     ].slice(0, MAX_PROMPT_HISTORY);
 
     this.savePromptHistory();
+    this.saveCurrentModelMemory();
   }
 
   togglePromptFavorite(id: string) {
@@ -2742,6 +2924,197 @@ class GenerationStore {
     }
   }
 
+  currentParamMemoryKey(): string | null {
+    return modelMemoryKey({
+      checkpoint: this.checkpoint,
+      useSplitModel: this.useSplitModel,
+      diffusionModel: this.diffusionModel,
+    });
+  }
+
+  snapshotCurrentModelParams(): Omit<ModelParamSnapshot, "updatedAt"> {
+    return {
+      steps: this.steps,
+      cfg: this.cfg,
+      sampler: this.isNovelAi ? this.novelaiSettings.sampler : this.samplerName,
+      scheduler: this.scheduler,
+      width: this.width,
+      height: this.height,
+      fluxGuidance: this.fluxGuidance,
+      vpredRescaleCfg: this.vpredRescaleCfg,
+      vpredRescaleCfgMultiplier: this.vpredRescaleCfgMultiplier,
+      smartGuidance: this.smartGuidance,
+      nagEnabled: this.nagEnabled,
+      apgEnabled: this.apgEnabled,
+      easycacheEnabled: this.easycacheEnabled,
+      loras: this.loras.map((l) => ({
+        name: l.name,
+        strength_model: l.strength_model,
+        strength_clip: l.strength_clip,
+        enabled: l.enabled,
+      })),
+    };
+  }
+
+  saveCurrentModelMemory(): void {
+    if (!this.rememberModelParams || !this._storeReady) return;
+    const key = this.currentParamMemoryKey();
+    if (!key) return;
+    this._modelParamMemory = upsertModelParamSnapshot(
+      this._modelParamMemory,
+      key,
+      this.snapshotCurrentModelParams(),
+    );
+    writeModelParamMemoryToStorage(this._modelParamMemory);
+  }
+
+  onModelMemoryRestored(
+    listener: (info: { key: string; modelName: string; prunedLoras: string[] }) => void,
+  ): () => void {
+    this._memoryRestoredListeners.add(listener);
+    return () => {
+      this._memoryRestoredListeners.delete(listener);
+    };
+  }
+
+  restoreModelMemoryForCurrent(options: { notify?: boolean } = {}): boolean {
+    this._restoredMemoryModelKey = null;
+    if (!this.rememberModelParams) return false;
+    const key = this.currentParamMemoryKey();
+    const snap = getModelParamSnapshot(this._modelParamMemory, key);
+    if (!key || !snap) return false;
+
+    this.steps = snap.steps;
+    this.cfg = snap.cfg;
+    if (this.isNovelAi) {
+      this.novelaiSettings = {
+        ...this.novelaiSettings,
+        sampler: toNovelAiSampler(snap.sampler),
+      };
+      this.scheduler = snap.scheduler;
+      this.width = snapNovelAiDimension(snap.width);
+      this.height = snapNovelAiDimension(snap.height);
+    } else {
+      this.samplerName =
+        models.samplers.length > 0
+          ? this.resolveAvailableOption(models.samplers, snap.sampler, "euler")
+          : snap.sampler;
+      this.scheduler =
+        models.schedulers.length > 0
+          ? this.resolveAvailableOption(models.schedulers, snap.scheduler, "normal")
+          : snap.scheduler;
+      this.width = snap.width;
+      this.height = snap.height;
+    }
+
+    this.fluxGuidance = snap.fluxGuidance;
+    this.vpredRescaleCfg = snap.vpredRescaleCfg;
+    this.vpredRescaleCfgMultiplier = snap.vpredRescaleCfgMultiplier;
+    this.smartGuidance = snap.smartGuidance;
+    this.nagEnabled = snap.nagEnabled;
+    this.apgEnabled = snap.apgEnabled;
+    this.easycacheEnabled = snap.easycacheEnabled;
+
+    let prunedLoras: string[] = [];
+    if (this.isNovelAi || this.isComfyPartner) {
+      this.loras = [];
+    } else {
+      const result = pruneMissingLoras(snap.loras, models.loras);
+      prunedLoras = result.pruned;
+      this.loras = result.loras.map((l) => ({
+        name: l.name,
+        strength_model: l.strength_model,
+        strength_clip: l.strength_clip,
+        enabled: l.enabled,
+      }));
+    }
+
+    this._restoredMemoryModelKey = key;
+    if (options.notify !== false) {
+      const modelName =
+        this.useSplitModel && this.diffusionModel ? this.diffusionModel : this.checkpoint;
+      for (const listener of this._memoryRestoredListeners) {
+        listener({ key, modelName, prunedLoras });
+      }
+    }
+    return true;
+  }
+
+  applyPresetOrRestoreModelMemory(
+    keepSize = false,
+    options: { notify?: boolean } = {},
+  ): boolean {
+    if (this.restoreModelMemoryForCurrent(options)) {
+      this.saveSettings();
+      return true;
+    }
+    this.applyModelSpecificPreset(keepSize);
+    this.saveSettings();
+    return false;
+  }
+
+  resetCurrentModelMemory(): void {
+    const key = this.currentParamMemoryKey();
+    if (key) {
+      this._modelParamMemory = deleteModelParamSnapshot(this._modelParamMemory, key);
+      writeModelParamMemoryToStorage(this._modelParamMemory);
+    }
+    this._restoredMemoryModelKey = null;
+    this.modelPresetAppliedKey = "";
+    this.smartGuidance = false;
+    this.nagEnabled = false;
+    this.apgEnabled = false;
+    this.easycacheEnabled = false;
+    this.vpredRescaleCfg = true;
+    this.vpredRescaleCfgMultiplier = 0.7;
+    this.fluxGuidance = 3.5;
+    this.loras = [];
+    if (this.isNovelAi && this.checkpoint) {
+      this.selectNovelAiModel(this.checkpoint, { skipSavePrevious: true, restoreMemory: false });
+      return;
+    }
+    if (this.isComfyPartner && this.checkpoint) {
+      this.selectComfyPartnerModel(this.checkpoint, { skipSavePrevious: true, restoreMemory: false });
+      return;
+    }
+    this.applyModelSpecificPreset();
+    this.saveSettings();
+  }
+
+  selectLocalCheckpoint(
+    name: string,
+    options: { notify?: boolean } = {},
+  ): void {
+    this.saveCurrentModelMemory();
+    this.useSplitModel = false;
+    this.diffusionModel = null;
+    this.modelSourceCategory = null;
+    this.clipModel = null;
+    this.clipType = null;
+    this.checkpoint = name;
+    this.applyModelMetadata(UNKNOWN_MODEL_METADATA);
+    this.applyPresetOrRestoreModelMemory(false, { notify: options.notify });
+  }
+
+  async selectLocalDiffusionModel(
+    filename: string,
+    options: { notify?: boolean } = {},
+  ): Promise<void> {
+    this.saveCurrentModelMemory();
+    this.useSplitModel = true;
+    this.diffusionModel = filename;
+    this.checkpoint = filename;
+    this.modelSourceCategory = null;
+    const restored = this.restoreModelMemoryForCurrent({ notify: options.notify });
+    await this.fetchAndApplyModelMetadata("diffusion_models", filename, {
+      applyPreset: !restored,
+    });
+    if (!restored) {
+      this.applyModelSpecificPreset();
+    }
+    this.saveSettings();
+  }
+
   /**
    * Switch to a NovelAI model.
    *
@@ -2750,7 +3123,13 @@ class GenerationStore {
    * would otherwise linger and applies NovelAI's own recommended sampling
    * settings, which differ sharply from any local model's.
    */
-  selectNovelAiModel(id: string) {
+  selectNovelAiModel(
+    id: string,
+    options: { skipSavePrevious?: boolean; restoreMemory?: boolean; notify?: boolean } = {},
+  ) {
+    if (!options.skipSavePrevious) {
+      this.saveCurrentModelMemory();
+    }
     this.useSplitModel = false;
     this.diffusionModel = null;
     this.modelSourceCategory = null;
@@ -2776,10 +3155,19 @@ class GenerationStore {
     this.height = snapNovelAiDimension(this.height);
     // Keyed as applied so a later switch back to a local model still re-presets.
     this.modelPresetAppliedKey = `cp:${id}|novelai|none`;
+    if (options.restoreMemory !== false) {
+      this.restoreModelMemoryForCurrent({ notify: options.notify });
+    }
     this.saveSettings();
   }
 
-  selectComfyPartnerModel(id: string) {
+  selectComfyPartnerModel(
+    id: string,
+    options: { skipSavePrevious?: boolean; restoreMemory?: boolean; notify?: boolean } = {},
+  ) {
+    if (!options.skipSavePrevious) {
+      this.saveCurrentModelMemory();
+    }
     this.useSplitModel = false;
     this.diffusionModel = null;
     this.modelSourceCategory = null;
@@ -2791,6 +3179,9 @@ class GenerationStore {
     this.applyModelMetadata(UNKNOWN_MODEL_METADATA);
     this.coerceComfyPartnerSettings();
     this.modelPresetAppliedKey = `cp:${id}|comfy-partner|none`;
+    if (options.restoreMemory !== false) {
+      this.restoreModelMemoryForCurrent({ notify: options.notify });
+    }
     this.saveSettings();
   }
 
@@ -3183,6 +3574,15 @@ class GenerationStore {
       .filter((part) => part !== null)
       .join("|");
     if (presetKey === this.modelPresetAppliedKey) return;
+    if (
+      !keepSize &&
+      this.rememberModelParams &&
+      this._restoredMemoryModelKey &&
+      this.currentParamMemoryKey() === this._restoredMemoryModelKey
+    ) {
+      this.modelPresetAppliedKey = presetKey;
+      return;
+    }
     const isFirstPresetApplication = !this.modelPresetAppliedKey;
     // Advanced Mode: after the first-ever application, preserve the user's generation
     // params on checkpoint swaps. Family/metadata detection runs separately in
@@ -3576,12 +3976,16 @@ class GenerationStore {
       saved.upscaleMethod === "algorithmic" ||
       saved.upscaleMethod === "model" ||
       saved.upscaleMethod === "seedvr2" ||
+      saved.upscaleMethod === "kandinsky_sr" ||
       saved.upscaleMethod === "novelai_enhance"
     ) {
       this.upscaleMethod = saved.upscaleMethod;
     }
     if (saved.upscaleModel !== undefined) this.upscaleModel = saved.upscaleModel;
     if (saved.upscaleScale !== undefined) this.upscaleScale = saved.upscaleScale;
+    if (typeof saved.upscaleCreativity === "number" && Number.isFinite(saved.upscaleCreativity)) {
+      this.upscaleCreativity = Math.max(0, Math.min(8, saved.upscaleCreativity));
+    }
     if (saved.upscaleTargetScaleEnabled !== undefined)
       this.upscaleTargetScaleEnabled = saved.upscaleTargetScaleEnabled;
     if (saved.upscaleTargetScale !== undefined) this.upscaleTargetScale = saved.upscaleTargetScale;
@@ -3621,6 +4025,36 @@ class GenerationStore {
     if (typeof saved.sparseAttentionRefOnly === "boolean") {
       this.sparseAttentionRefOnly = saved.sparseAttentionRefOnly;
     }
+    if (typeof saved.easycacheEnabled === "boolean") {
+      this.easycacheEnabled = saved.easycacheEnabled;
+    }
+    if (typeof saved.easycacheThreshold === "number" && Number.isFinite(saved.easycacheThreshold)) {
+      this.easycacheThreshold = Math.max(0.0, Math.min(3.0, saved.easycacheThreshold));
+    }
+    if (typeof saved.easycacheStart === "number" && Number.isFinite(saved.easycacheStart)) {
+      this.easycacheStart = Math.max(0.0, Math.min(1.0, saved.easycacheStart));
+    }
+    if (typeof saved.easycacheEnd === "number" && Number.isFinite(saved.easycacheEnd)) {
+      this.easycacheEnd = Math.max(0.0, Math.min(1.0, saved.easycacheEnd));
+    }
+    if (typeof saved.torchCompileEnabled === "boolean") {
+      this.torchCompileEnabled = saved.torchCompileEnabled;
+    }
+    if (saved.torchCompileBackend === "inductor" || saved.torchCompileBackend === "cudagraphs") {
+      this.torchCompileBackend = saved.torchCompileBackend;
+    } else if (saved.torchCompileBackend !== undefined) {
+      this.torchCompileBackend = "inductor";
+    }
+    if (
+      saved.seamlessTiling === "off" ||
+      saved.seamlessTiling === "both" ||
+      saved.seamlessTiling === "x" ||
+      saved.seamlessTiling === "y"
+    ) {
+      this.seamlessTiling = saved.seamlessTiling;
+    } else if (saved.seamlessTiling !== undefined) {
+      this.seamlessTiling = "off";
+    }
     if (saved.fluxGuidance !== undefined) this.fluxGuidance = saved.fluxGuidance;
     if (saved.krea2UncensoredEncoder !== undefined) this.krea2UncensoredEncoder = saved.krea2UncensoredEncoder;
     if (saved.useSplitModel !== undefined) this.useSplitModel = saved.useSplitModel;
@@ -3631,14 +4065,32 @@ class GenerationStore {
     if (saved.clipType !== undefined) this.clipType = saved.clipType;
     if (saved.stylePreset !== undefined) this.stylePreset = saved.stylePreset;
     if (saved.stylePresetsEnabled !== undefined) this.stylePresetsEnabled = !!saved.stylePresetsEnabled;
-    if (saved.controlnetEnabled !== undefined) this.controlnetEnabled = saved.controlnetEnabled;
-    if (saved.controlnetMode) this.controlnetMode = saved.controlnetMode;
-    if (saved.controlnetPreset !== undefined) this.controlnetPreset = saved.controlnetPreset;
-    if (saved.controlnetModel !== undefined) this.controlnetModel = saved.controlnetModel;
-    if (saved.controlnetPreprocessor !== undefined) this.controlnetPreprocessor = saved.controlnetPreprocessor;
-    if (saved.controlnetStrength !== undefined) this.controlnetStrength = saved.controlnetStrength;
-    if (saved.controlnetStartPercent !== undefined) this.controlnetStartPercent = saved.controlnetStartPercent;
-    if (saved.controlnetEndPercent !== undefined) this.controlnetEndPercent = saved.controlnetEndPercent;
+    if (Array.isArray(saved.controlnetSlots) && saved.controlnetSlots.length > 0) {
+      this.controlnetSlots = normalizeControlNetSlots(saved.controlnetSlots);
+    } else if (
+      saved.controlnetEnabled !== undefined ||
+      saved.controlnetMode !== undefined ||
+      saved.controlnetPreset !== undefined ||
+      saved.controlnetModel !== undefined ||
+      saved.controlnetPreprocessor !== undefined ||
+      saved.controlnetStrength !== undefined ||
+      saved.controlnetStartPercent !== undefined ||
+      saved.controlnetEndPercent !== undefined
+    ) {
+      this.controlnetSlots = normalizeControlNetSlots(null, {
+        enabled: saved.controlnetEnabled ?? this.controlnetEnabled,
+        mode: saved.controlnetMode ?? this.controlnetMode,
+        preset: saved.controlnetPreset !== undefined ? saved.controlnetPreset : this.controlnetPreset,
+        model: saved.controlnetModel !== undefined ? saved.controlnetModel : this.controlnetModel,
+        preprocessor:
+          saved.controlnetPreprocessor !== undefined
+            ? saved.controlnetPreprocessor
+            : this.controlnetPreprocessor,
+        strength: saved.controlnetStrength ?? this.controlnetStrength,
+        startPercent: saved.controlnetStartPercent ?? this.controlnetStartPercent,
+        endPercent: saved.controlnetEndPercent ?? this.controlnetEndPercent,
+      });
+    }
     if (saved.styleTransferEnabled !== undefined) this.styleTransferEnabled = saved.styleTransferEnabled;
     if (saved.styleReferenceImage !== undefined) this.styleReferenceImage = saved.styleReferenceImage;
     if (Array.isArray(saved.editReferenceImages)) {
@@ -3765,9 +4217,24 @@ class GenerationStore {
       this.videoTwoStageUpscale = Boolean(saved.videoTwoStageUpscale);
     if (saved.videoWanDualExpert !== undefined)
       this.videoWanDualExpert = Boolean(saved.videoWanDualExpert);
-    if (saved.videoWanMode === "t2v" || saved.videoWanMode === "i2v" || saved.videoWanMode === "ti2v_5b") {
+    if (
+      saved.videoWanMode === "t2v" ||
+      saved.videoWanMode === "i2v" ||
+      saved.videoWanMode === "ti2v_5b" ||
+      saved.videoWanMode === "s2v"
+    ) {
       this.videoWanMode = saved.videoWanMode;
     }
+    if (saved.videoContextWindows !== undefined)
+      this.videoContextWindows = Boolean(saved.videoContextWindows);
+    if (saved.videoContextLength !== undefined)
+      this.videoContextLength = saved.videoContextLength;
+    if (saved.videoContextOverlap !== undefined)
+      this.videoContextOverlap = saved.videoContextOverlap;
+    if (saved.videoAudioEncoder !== undefined)
+      this.videoAudioEncoder = saved.videoAudioEncoder;
+    if (saved.videoAudioInput !== undefined)
+      this.videoAudioInput = saved.videoAudioInput;
     if (saved.videoUseComfyCloud !== undefined)
       this.videoUseComfyCloud = Boolean(saved.videoUseComfyCloud);
     const savedComfyModel = COMFY_VIDEO_MODELS.find((m) => m.id === saved.videoComfyModel);
@@ -3965,6 +4432,9 @@ class GenerationStore {
     if (saved.manualSaveMode !== undefined) this.manualSaveMode = saved.manualSaveMode;
     if (saved.advancedMode !== undefined) this.advancedMode = saved.advancedMode;
     if (saved.resolutionLocked !== undefined) this.resolutionLocked = saved.resolutionLocked;
+    if (typeof saved.rememberModelParams === "boolean") {
+      this.rememberModelParams = saved.rememberModelParams;
+    }
     if (Array.isArray(saved.autoSaveDirs)) this.autoSaveDirs = saved.autoSaveDirs;
     if (saved.regionalPromptStrategy === "conditioning" || saved.regionalPromptStrategy === "inpaint_chain") {
       this.regionalPromptStrategy = saved.regionalPromptStrategy;
@@ -4031,6 +4501,7 @@ class GenerationStore {
         upscaleMethod: this.upscaleMethod,
         upscaleModel: this.upscaleModel,
         upscaleScale: this.upscaleScale,
+        upscaleCreativity: this.upscaleCreativity,
         upscaleTargetScaleEnabled: this.upscaleTargetScaleEnabled,
         upscaleTargetScale: this.upscaleTargetScale,
         upscaleDenoise: this.upscaleDenoise,
@@ -4059,6 +4530,13 @@ class GenerationStore {
         sparseAttentionKeepPercent: this.sparseAttentionKeepPercent,
         sparseAttentionTau: this.sparseAttentionTau,
         sparseAttentionRefOnly: this.sparseAttentionRefOnly,
+        easycacheEnabled: this.easycacheEnabled,
+        easycacheThreshold: this.easycacheThreshold,
+        easycacheStart: this.easycacheStart,
+        easycacheEnd: this.easycacheEnd,
+        torchCompileEnabled: this.torchCompileEnabled,
+        torchCompileBackend: this.torchCompileBackend,
+        seamlessTiling: this.seamlessTiling,
         fluxGuidance: this.fluxGuidance,
         krea2UncensoredEncoder: this.krea2UncensoredEncoder,
         useSplitModel: this.useSplitModel,
@@ -4076,6 +4554,7 @@ class GenerationStore {
         controlnetStrength: this.controlnetStrength,
         controlnetStartPercent: this.controlnetStartPercent,
         controlnetEndPercent: this.controlnetEndPercent,
+        controlnetSlots: serializeControlNetSlots(this.controlnetSlots),
         styleTransferEnabled: this.styleTransferEnabled,
         styleReferenceImage: this.styleReferenceImage,
         editReferenceImages: this.editReferenceImages,
@@ -4160,6 +4639,7 @@ class GenerationStore {
         manualSaveMode: this.manualSaveMode,
         advancedMode: this.advancedMode,
         resolutionLocked: this.resolutionLocked,
+        rememberModelParams: this.rememberModelParams,
         autoSaveDirs: this.autoSaveDirs,
         regionalPrompts: this.regionalPrompts,
         regionalPromptStrategy: this.regionalPromptStrategy,
@@ -4205,6 +4685,11 @@ class GenerationStore {
         videoTwoStageUpscale: this.videoTwoStageUpscale,
         videoWanDualExpert: this.videoWanDualExpert,
         videoWanMode: this.videoWanMode,
+        videoContextWindows: this.videoContextWindows,
+        videoContextLength: this.videoContextLength,
+        videoContextOverlap: this.videoContextOverlap,
+        videoAudioEncoder: this.videoAudioEncoder,
+        videoAudioInput: this.videoAudioInput,
         videoUseComfyCloud: this.videoUseComfyCloud,
         videoComfyModel: this.videoComfyModel,
         videoComfyResolution: this.videoComfyResolution,
@@ -4260,6 +4745,7 @@ class GenerationStore {
       upscaleMethod: this.upscaleMethod,
       upscaleModel: this.upscaleModel,
       upscaleScale: this.upscaleScale,
+      upscaleCreativity: this.upscaleCreativity,
       upscaleTargetScaleEnabled: this.upscaleTargetScaleEnabled,
       upscaleTargetScale: this.upscaleTargetScale,
       upscaleDenoise: this.upscaleDenoise,
@@ -4287,6 +4773,13 @@ class GenerationStore {
       sparseAttentionKeepPercent: this.sparseAttentionKeepPercent,
       sparseAttentionTau: this.sparseAttentionTau,
       sparseAttentionRefOnly: this.sparseAttentionRefOnly,
+      easycacheEnabled: this.easycacheEnabled,
+      easycacheThreshold: this.easycacheThreshold,
+      easycacheStart: this.easycacheStart,
+      easycacheEnd: this.easycacheEnd,
+      torchCompileEnabled: this.torchCompileEnabled,
+      torchCompileBackend: this.torchCompileBackend,
+      seamlessTiling: this.seamlessTiling,
       fluxGuidance: this.fluxGuidance,
       krea2UncensoredEncoder: this.krea2UncensoredEncoder,
       useSplitModel: this.useSplitModel,
@@ -4304,6 +4797,7 @@ class GenerationStore {
       controlnetStrength: this.controlnetStrength,
       controlnetStartPercent: this.controlnetStartPercent,
       controlnetEndPercent: this.controlnetEndPercent,
+      controlnetSlots: serializeControlNetSlots(this.controlnetSlots),
       styleTransferEnabled: this.styleTransferEnabled,
       styleReferenceImage: this.styleReferenceImage,
       editReferenceImages: this.editReferenceImages,
@@ -4387,6 +4881,7 @@ class GenerationStore {
       manualSaveMode: this.manualSaveMode,
       advancedMode: this.advancedMode,
       resolutionLocked: this.resolutionLocked,
+      rememberModelParams: this.rememberModelParams,
       autoSaveDirs: this.autoSaveDirs,
       regionalPrompts: this.regionalPrompts,
       regionalPromptStrategy: this.regionalPromptStrategy,
@@ -4541,10 +5036,11 @@ class GenerationStore {
       },
       multi_char_pr: { ...this.novelaiSettings.multi_char_pr },
       enhance: { ...this.novelaiSettings.enhance },
-      characters: characters.map((c) => ({
-        ...c,
-        prompt: translatePromptWeightSyntax(c.prompt, "novelai"),
-        negative_prompt: translatePromptWeightSyntax(c.negative_prompt, "novelai"),
+      characters: characters.map(({ prompt, negative_prompt, center, enabled }) => ({
+        prompt: translatePromptWeightSyntax(prompt, "novelai"),
+        negative_prompt: translatePromptWeightSyntax(negative_prompt, "novelai"),
+        center,
+        enabled,
       })),
       model: this.checkpoint,
       action,
@@ -5382,6 +5878,7 @@ class GenerationStore {
       upscale_model: this.upscaleModel,
       upscale_scale: this.upscaleScale,
       upscale_model_downscale_ratio: this.upscaleModelDownscaleRatio,
+      upscale_creativity: this.upscaleCreativity,
       upscale_denoise: this.upscaleDenoise,
       upscale_steps: this.upscaleSteps,
       upscale_tile_size: this.upscaleTileSize,
@@ -5412,6 +5909,13 @@ class GenerationStore {
       sparse_attention_keep_percent: this.sparseAttentionKeepPercent,
       sparse_attention_tau: this.sparseAttentionTau,
       sparse_attention_ref_only: this.sparseAttentionRefOnly,
+      easycache_enabled: this.easycacheEnabled,
+      easycache_threshold: this.easycacheThreshold,
+      easycache_start: this.easycacheStart,
+      easycache_end: this.easycacheEnd,
+      torch_compile_enabled: this.torchCompileEnabled,
+      torch_compile_backend: this.torchCompileBackend,
+      seamless_tiling: this.seamlessTiling,
       flux_guidance: this.fluxGuidance,
       upscale_positive_prompt: upscalePositivePrompt,
       upscale_negative_prompt: upscaleNegativePrompt,
@@ -5420,18 +5924,8 @@ class GenerationStore {
       clip_model: this.clipModel,
       clip_type: this.clipType,
       model_source_category: this.modelSourceCategory,
-      controlnet: this.controlnetEnabled
-        ? {
-            enabled: true,
-            preset: this.controlnetMode === "preset" ? this.controlnetPreset : null,
-            controlnet_model: this.controlnetModel,
-            preprocessor: this.controlnetPreprocessor,
-            image: this.controlnetImage,
-            strength: this.controlnetStrength,
-            start_percent: this.controlnetStartPercent,
-            end_percent: this.controlnetEndPercent,
-          }
-        : null,
+      controlnet: this.activeControlNetPayloads()[0] ?? null,
+      controlnets: this.activeControlNetPayloads(),
       facefix_enabled: this.facefixEnabled,
       facefix_detector: this.facefixDetector,
       facefix_denoise: this.facefixDenoise,
@@ -5575,6 +6069,17 @@ class GenerationStore {
       video_two_stage_upscale: this.videoTwoStageUpscale,
       video_wan_dual_expert: this.videoWanDualExpert,
       video_wan_mode: this.videoWanMode,
+      video_context_windows: this.videoContextWindows,
+      video_context_length: this.videoContextWindows ? this.videoContextLength : null,
+      video_context_overlap: this.videoContextWindows ? this.videoContextOverlap : null,
+      video_audio_input:
+        this.videoEngine === "wan22" && this.videoWanMode === "s2v"
+          ? this.videoAudioInput
+          : null,
+      video_audio_encoder:
+        this.videoEngine === "wan22" && this.videoWanMode === "s2v"
+          ? this.videoAudioEncoder
+          : null,
       video_timeline_data: timeline?.data ?? null,
       // Node widgets rather than `timeline_data` keys, so they travel beside it.
       video_timeline_custom_motion: timeline?.useCustomMotion ?? false,

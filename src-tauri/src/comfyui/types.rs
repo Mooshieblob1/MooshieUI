@@ -211,6 +211,8 @@ pub struct GenerationParams {
     /// requested scale even though the upscale model's native factor is higher.
     #[serde(default = "default_upscale_model_downscale_ratio")]
     pub upscale_model_downscale_ratio: f64,
+    #[serde(default = "default_upscale_creativity")]
+    pub upscale_creativity: f64,
     pub upscale_denoise: f64,
     pub upscale_steps: u32,
     pub upscale_tile_size: u32,
@@ -431,9 +433,24 @@ pub struct GenerationParams {
     /// Enable dual-expert (high-noise + low-noise) sampling for Wan 2.2 14B.
     #[serde(default = "default_true")]
     pub video_wan_dual_expert: bool,
-    /// Wan 2.2 workflow mode (`"t2v"` | `"i2v"` | `"ti2v_5b"`).
+    /// Wan 2.2 workflow mode (`"t2v"` | `"i2v"` | `"ti2v_5b"` | `"s2v"`).
     #[serde(default = "default_video_wan_mode")]
     pub video_wan_mode: String,
+    /// Enable native ComfyUI Context Windows for long local video generation.
+    #[serde(default)]
+    pub video_context_windows: bool,
+    /// Context window length in frames (snapped per video engine).
+    #[serde(default)]
+    pub video_context_length: Option<u32>,
+    /// Context window overlap in frames (snapped per video engine).
+    #[serde(default)]
+    pub video_context_overlap: Option<u32>,
+    /// Uploaded audio input filename in ComfyUI input/ for Wan 2.2 S2V lip-sync.
+    #[serde(default)]
+    pub video_audio_input: Option<String>,
+    /// Audio encoder filename in models/audio_encoders/ for Wan 2.2 S2V.
+    #[serde(default)]
+    pub video_audio_encoder: Option<String>,
     /// Quality tier for Comfy Partner image models (e.g. `low`/`medium`/`high`, `1K`/`2K`/`4K`, `turbo`).
     #[serde(default)]
     pub comfy_partner_quality: String,
@@ -443,9 +460,12 @@ pub struct GenerationParams {
     /// Aspect ratio override (`1:1`, `16:9`, `auto`, ...) for Comfy Partner image models.
     #[serde(default)]
     pub comfy_partner_aspect_ratio: String,
-    /// Optional ControlNet parameters
+    /// Optional ControlNet parameters (legacy single-slot; slot 0 mirrors controlnets[0])
     #[serde(default)]
     pub controlnet: Option<ControlNetParam>,
+    /// Multi-ControlNet stack (up to 4 layers). Takes precedence over `controlnet` when non-empty.
+    #[serde(default)]
+    pub controlnets: Vec<ControlNetParam>,
     /// Detected model architecture from the frontend (e.g. "sd3", "sdxl", "sd15", "illustrious", "unknown")
     #[serde(default)]
     pub model_architecture: String,
@@ -500,6 +520,24 @@ pub struct GenerationParams {
     /// conditioning/reference tokens remain dense while generated frames sparsify.
     #[serde(default)]
     pub sparse_attention_ref_only: bool,
+    /// Native ComfyUI v0.50.0 EasyCache step-reuse acceleration.
+    #[serde(default)]
+    pub easycache_enabled: bool,
+    #[serde(default = "default_easycache_threshold")]
+    pub easycache_threshold: f64,
+    #[serde(default = "default_easycache_start")]
+    pub easycache_start: f64,
+    #[serde(default = "default_easycache_end")]
+    pub easycache_end: f64,
+    /// Native ComfyUI v0.50.0 TorchCompileModel acceleration.
+    #[serde(default)]
+    pub torch_compile_enabled: bool,
+    #[serde(default = "default_torch_compile_backend")]
+    pub torch_compile_backend: String,
+    /// Native ComfyUI v0.50.0 SeamlessTiling + SeamlessTilingVAE mode
+    /// (`""` / `"off"` | `"both"` | `"x"` | `"y"`).
+    #[serde(default = "default_seamless_tiling")]
+    pub seamless_tiling: String,
     /// FluxGuidance value for Flux Dev / Flux 2 Klein family. Default 3.5.
     #[serde(default = "default_flux_guidance")]
     pub flux_guidance: f32,
@@ -1102,6 +1140,30 @@ fn default_sparse_attention_tau() -> f64 {
 
 fn default_ideogram_snapback() -> bool {
     true
+}
+
+fn default_easycache_threshold() -> f64 {
+    0.2
+}
+
+fn default_easycache_start() -> f64 {
+    0.15
+}
+
+fn default_easycache_end() -> f64 {
+    0.95
+}
+
+fn default_torch_compile_backend() -> String {
+    "inductor".to_string()
+}
+
+fn default_seamless_tiling() -> String {
+    "off".to_string()
+}
+
+fn default_upscale_creativity() -> f64 {
+    4.0
 }
 
 #[cfg(test)]

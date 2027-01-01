@@ -629,7 +629,7 @@
                   value={localRefineMethod}
                   disabled={naiImageEnhance.busy}
                   onchange={(e) => {
-                    generation.upscaleMethod = (e.target as HTMLSelectElement).value as "model" | "algorithmic" | "seedvr2";
+                    generation.upscaleMethod = (e.target as HTMLSelectElement).value as "model" | "algorithmic" | "seedvr2" | "kandinsky_sr";
                     generation.saveSettings();
                   }}
                   class="rounded-lg border border-neutral-700 bg-neutral-950 px-2.5 py-1.5 text-xs text-neutral-100 focus:border-indigo-500 focus:outline-none"
@@ -637,6 +637,7 @@
                   <option value="model">{locale.t("generation.upscale.method_model_option")}</option>
                   <option value="algorithmic">{locale.t("generation.upscale.method_algorithmic_option")}</option>
                   <option value="seedvr2">{locale.t("generation.upscale.method_seedvr2_option")}</option>
+                  <option value="kandinsky_sr">{locale.t("generation.upscale.method_kandinsky_sr_option")}</option>
                 </select>
                 <select
                   value={String(generation.upscaleScale)}
@@ -653,7 +654,7 @@
                   <option value="4">4x</option>
                 </select>
               </div>
-              {#if localRefineMethod !== "seedvr2"}
+              {#if localRefineMethod !== "seedvr2" && localRefineMethod !== "kandinsky_sr"}
                 <div>
                   <div class="flex items-center justify-between text-xs text-neutral-400">
                     <span>{locale.t("generation.upscale.denoise")}</span>

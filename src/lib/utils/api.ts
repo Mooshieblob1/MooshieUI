@@ -33,6 +33,8 @@ import type {
   SemanticIndexProgress,
   SemanticMatch,
   SemanticStatus,
+  StitchCharacterPrRequest,
+  StitchPrResult,
 } from "../types/index.js";
 
 export function getMusicAudioStyleCapabilities(): Promise<AudioStyleCapabilities> {
@@ -106,6 +108,18 @@ export async function getMusicStatus(job: MusicJob): Promise<MusicStatus> {
 
 export async function loadMusicAudio(job: MusicJob): Promise<string> {
   return ipcInvoke("load_music_audio", { promptId: job.prompt_id, workerId: job.worker_id });
+}
+
+export async function uploadMusicAudio(
+  audioBase64: string,
+  filename: string,
+  workerId?: number | null,
+): Promise<{ filename: string; worker_id: number }> {
+  return ipcInvoke("upload_music_audio", {
+    audioBase64,
+    filename,
+    ...(workerId != null ? { workerId } : {}),
+  });
 }
 
 /** Desktop only: the path comes from the native Save dialog. */
@@ -328,6 +342,22 @@ export async function novelaiCutoutReference(
   detectorModel?: string,
 ): Promise<NovelAiCutoutResult> {
   return ipcInvoke("novelai_cutout_reference", { image, detectorModel });
+}
+
+export async function novelaiStitchCharacterPrs(
+  request: StitchCharacterPrRequest,
+): Promise<{ stitch_id: string }> {
+  return ipcInvoke("novelai_stitch_character_prs", { request });
+}
+
+export async function novelaiCancelStitchPr(stitchId: string): Promise<void> {
+  return ipcInvoke("novelai_cancel_stitch_pr", { stitchId });
+}
+
+export async function novelaiTakeStitchPrResult(
+  stitchId: string,
+): Promise<StitchPrResult> {
+  return ipcInvoke("novelai_take_stitch_pr_result", { stitchId });
 }
 
 /**
@@ -588,6 +618,19 @@ export async function uploadImageBytes(
     imageBytes,
     filename,
     allowLocalFallback,
+    ...(wid != null ? { workerId: wid } : {}),
+  });
+}
+
+export async function uploadAudioBytes(
+  audioBytes: number[],
+  filename: string,
+  workerId?: number | null,
+): Promise<{ name: string; subfolder: string; type: string }> {
+  const wid = resolveWorkerArg(workerId);
+  return ipcInvoke("upload_audio_bytes", {
+    audioBytes,
+    filename,
     ...(wid != null ? { workerId: wid } : {}),
   });
 }
@@ -1860,6 +1903,30 @@ export async function probeVideoExport(): Promise<ExportCapability> {
   return ipcInvoke("probe_video_export", {});
 }
 
+export interface ExtractedVideoFrame {
+  comfy_filename: string;
+  preview_base64: string;
+  width: number;
+  height: number;
+}
+
+export interface ConcatVideosResult {
+  filename: string;
+}
+
+export async function extractVideoFrame(
+  filename: string,
+  position: "first" | "last",
+): Promise<ExtractedVideoFrame> {
+  return ipcInvoke("extract_video_frame", { filename, position });
+}
+
+export async function concatGalleryVideos(
+  filenames: string[],
+): Promise<ConcatVideosResult> {
+  return ipcInvoke("concat_gallery_videos", { filenames });
+}
+
 /**
  * Manually save a video output to the gallery (used when manualSaveMode is
  * active and the video was not auto-persisted). Returns the gallery filename.
@@ -2779,5 +2846,40 @@ export async function sam3SegmentImage(params: {
     threshold: params.threshold ?? null,
     modelName: params.modelName ?? null,
     ...(wid != null ? { workerId: wid } : {}),
+  });
+}
+
+export interface BgRemovalStatus {
+  available: boolean;
+  missing_nodes: string[];
+  models: string[];
+  has_birefnet: boolean;
+}
+
+export interface BgRemovalResult {
+  image_base64: string;
+  width: number;
+  height: number;
+  model: string;
+  gallery_filename?: string | null;
+}
+
+export async function getBgRemovalStatus(): Promise<BgRemovalStatus> {
+  return ipcInvoke<BgRemovalStatus>("get_bg_removal_status");
+}
+
+export async function removeBackgroundImage(params: {
+  galleryFilename?: string;
+  inputBase64?: string;
+  model?: string;
+  resolution?: number;
+  saveToGallery?: boolean;
+}): Promise<BgRemovalResult> {
+  return ipcInvoke<BgRemovalResult>("remove_background_image", {
+    galleryFilename: params.galleryFilename ?? null,
+    inputBase64: params.inputBase64 ?? null,
+    model: params.model ?? null,
+    resolution: params.resolution ?? null,
+    saveToGallery: params.saveToGallery ?? false,
   });
 }

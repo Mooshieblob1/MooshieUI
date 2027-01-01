@@ -11,7 +11,9 @@ from unittest.mock import patch
 
 source = Path(__file__).resolve().parents[1] / "src-tauri/src/comfyui/mooshie_nodes.py"
 tree = ast.parse(source.read_text(encoding="utf-8"))
-selected = ast.Module(body=[node for node in tree.body if isinstance(node, ast.ClassDef) and node.name in {"MooshieYuE2Plan", "MooshieYuE2Music", "MooshieMusicLoadAudio"}], type_ignores=[])
+selected = ast.Module(body=[node for node in tree.body if isinstance(node, ast.ClassDef) and node.name in {
+    "MooshieYuE2Plan", "MooshieYuE2Music", "MooshieMusicLoadAudio", "MooshieAudioLatentMask", "MooshieAudioLatentExtend"
+}], type_ignores=[])
 scope = {"json": json, "re": re}
 exec(compile(selected, str(source), "exec"), scope)
 
@@ -91,6 +93,122 @@ class MusicNodes(unittest.TestCase):
             source.write_bytes(b"audio")
             with self.assertRaisesRegex(ValueError,"360 seconds"): node.load(name)
             self.assertFalse(source.exists())
+
+            music_name = "mooshie_music_12345678-1234-1234-1234-123456789abc.flac"
+            music_source = root / music_name
+            music_source.write_bytes(b"audio")
+            sizes[:] = [48000, 48000]
+            music_result = node.load(music_name)[0]
+            self.assertEqual(music_result["sample_rate"], 48000)
+            self.assertEqual(music_result["waveform"], (1, 2, 96000))
+            self.assertTrue(music_source.exists())
+            sizes[:] = [1000 * 48000, 1]
+            with self.assertRaisesRegex(ValueError, "1000 seconds"): node.load(music_name)
+            self.assertTrue(music_source.exists())
             self.assertEqual(other.read_bytes(),b"keep")
+
+    def test_audio_latent_mask_and_extend(self):
+        class FakeTensor:
+            def __init__(self, data):
+                self.data = data
+                self.device = "cpu"
+                self.dtype = "float32"
+            @property
+            def ndim(self):
+                d = self.data
+                n = 0
+                while isinstance(d, list):
+                    n += 1
+                    d = d[0] if d else []
+                return n
+            @property
+            def shape(self):
+                s = []
+                d = self.data
+                while isinstance(d, list):
+                    s.append(len(d))
+                    d = d[0] if d else []
+                return tuple(s)
+            def to(self, device=None, dtype=None):
+                return self
+            def __getitem__(self, item):
+                if isinstance(item, tuple) and len(item) == 3:
+                    b_s, c_s, t_s = item
+                    bs = self.data[b_s] if isinstance(b_s, slice) else [self.data[b_s]]
+                    out = []
+                    for b in bs:
+                        cs = b[c_s] if isinstance(c_s, slice) else [b[c_s]]
+                        out.append([c[t_s] for c in cs])
+                    return FakeTensor(out)
+                raise TypeError(item)
+            def __setitem__(self, item, val):
+                b_s, c_s, t_s = item
+                for b in self.data[b_s]:
+                    for c in b[c_s]:
+                        rng = range(*t_s.indices(len(c)))
+                        for idx in rng:
+                            c[idx] = val
+
+        def make_fill(shape, fill):
+            b, c, t = shape
+            return FakeTensor([[[fill for _ in range(t)] for _ in range(c)] for _ in range(b)])
+
+        def cat_tensors(tensors, dim=0):
+            axis = dim if dim >= 0 else tensors[0].ndim + dim
+            if axis == 1:
+                b_count = len(tensors[0].data)
+                out = []
+                for bi in range(b_count):
+                    channels = []
+                    for tensor in tensors:
+                        channels.extend(tensor.data[bi])
+                    out.append(channels)
+                return FakeTensor(out)
+            if axis == 2:
+                b_count = len(tensors[0].data)
+                c_count = len(tensors[0].data[0])
+                out = []
+                for bi in range(b_count):
+                    ch_list = []
+                    for ci in range(c_count):
+                        row = []
+                        for tensor in tensors:
+                            row.extend(tensor.data[bi][ci])
+                        ch_list.append(row)
+                    out.append(ch_list)
+                return FakeTensor(out)
+            raise ValueError(dim)
+
+        fake_torch = types.SimpleNamespace(
+            float32="float32",
+            is_tensor=lambda x: isinstance(x, FakeTensor),
+            zeros=lambda shape, dtype=None, device=None: make_fill(shape, 0.0),
+            ones=lambda shape, dtype=None, device=None: make_fill(shape, 1.0),
+            cat=cat_tensors,
+        )
+        scope["torch"] = fake_torch
+        scope["comfy"] = types.SimpleNamespace(utils=types.SimpleNamespace(repeat_to_batch_size=lambda x, b: x))
+
+        mask_node = scope["MooshieAudioLatentMask"]()
+        latent = {"samples": make_fill((1, 64, 100), 0.5), "type": "audio"}
+        masked = mask_node.mask(latent, 1.0, 2.0)[0]
+        nm = masked["noise_mask"]
+        self.assertEqual(nm.shape, (1, 1, 100))
+        self.assertEqual(nm.data[0][0][:25], [0.0] * 25)
+        self.assertEqual(nm.data[0][0][25:50], [1.0] * 25)
+        self.assertEqual(nm.data[0][0][50:], [0.0] * 50)
+        with self.assertRaises(ValueError):
+            mask_node.mask(latent, 2.0, 1.0)
+        with self.assertRaises(ValueError):
+            mask_node.mask(latent, 5.0, 6.0)
+
+        extend_node = scope["MooshieAudioLatentExtend"]()
+        src = {"samples": make_fill((1, 64, 50), 0.25), "type": "audio"}
+        ext = {"samples": make_fill((1, 32, 30), 0.0), "type": "audio"}
+        extended = extend_node.extend(src, ext)[0]
+        self.assertEqual(extended["samples"].shape, (1, 64, 80))
+        self.assertEqual(extended["noise_mask"].shape, (1, 1, 80))
+        self.assertEqual(extended["noise_mask"].data[0][0][:50], [0.0] * 50)
+        self.assertEqual(extended["noise_mask"].data[0][0][50:], [1.0] * 30)
 
 if __name__ == "__main__": unittest.main()

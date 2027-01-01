@@ -10,6 +10,12 @@ import {
   computeWanDimensions,
   computeWanFrameLength,
   nativeVideoFps,
+  snapH3ContextLength,
+  snapH3ContextOverlap,
+  snapLtxContextLength,
+  snapLtxContextOverlap,
+  snapWanContextLength,
+  snapWanContextOverlap,
 } from "../../src/lib/utils/videoParams.js";
 import {
   LTX_MODEL_PAGE_URL,
@@ -22,6 +28,8 @@ import {
   WAN_5B_VAE,
   WAN_I2V_HIGH_14B,
   WAN_I2V_LOW_14B,
+  WAN_S2V_14B,
+  WAN_S2V_AUDIO_ENCODER,
   WAN_T2V_HIGH_14B,
   WAN_T2V_LOW_14B,
   WAN_TI2V_5B,
@@ -179,4 +187,37 @@ test("PAN 2 catalog exposes verified ungated SHA-256 hashes and shared Wan 2.2 V
     isPan2TextEncoderFilename("qwen3.5_9b_qwen_image_2.1_pe_t2i.int8_convrot.safetensors"),
     false,
   );
+});
+
+test("Wan 2.2 S2V catalog uses pinned revision SHA-256 hashes and audio encoder stack", () => {
+  for (const file of [WAN_S2V_14B, WAN_S2V_AUDIO_ENCODER]) {
+    assert.match(file.sha256, /^[0-9a-f]{64}$/);
+    assert.ok(
+      file.url.startsWith(
+        "https://huggingface.co/Comfy-Org/Wan_2.2_ComfyUI_Repackaged/resolve/5df3a4a3ed0628002308022198249dbbbd045d09/",
+      ),
+    );
+  }
+  assert.equal(WAN_S2V_AUDIO_ENCODER.category, "audio_encoders");
+  const stack = wanVideoStackEntries("s2v", true);
+  assert.equal(stack.length, 4);
+  assert.ok(stack.some((entry) => entry.slot === "audio_encoder"));
+  const installed = [WAN_T2V_HIGH_14B.filename, WAN_S2V_14B.filename];
+  assert.deepEqual(wanDiffusionChoices(installed, "s2v", "high"), [WAN_S2V_14B.filename]);
+});
+
+test("Context Windows snap helpers match Rust latent grids", () => {
+  assert.equal(snapH3ContextLength(null), 124);
+  assert.equal(snapH3ContextLength(120), 124);
+  assert.equal(snapH3ContextOverlap(null, 124), 39);
+  assert.equal(snapH3ContextOverlap(38, 124), 39);
+
+  assert.equal(snapLtxContextLength(null), 145);
+  assert.equal(snapLtxContextLength(140), 137);
+  assert.equal(snapLtxContextOverlap(null, 145), 40);
+  assert.equal(snapLtxContextOverlap(37, 145), 40);
+
+  assert.equal(snapWanContextLength(null), 81);
+  assert.equal(snapWanContextLength(80), 81);
+  assert.equal(snapWanContextOverlap(null, 81), 30);
 });

@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import {
   ACE_KEYSCALES,
   ACE_LANGUAGES,
+  ACE_MUSIC_FLASH_DOWNLOAD_FILE,
   ACE_STEP_15_4B_ENCODER_FILE,
   ACE_STEP_15_AIO_FILE,
   ACE_STEP_15_SPLIT_TURBO_FILES,
@@ -11,14 +12,17 @@ import {
   MINIMAX_MUSIC_3_FP16_DIT_FILE,
   MINIMAX_MUSIC_3_INT8_FILES,
   YUE2_DOWNLOADS,
+  aceStepEditAvailable,
   aceStepModelOptions,
   defaultDitCfgForEngine,
   defaultStepsForEngine,
   engineMaxDuration,
   engineMissingNodes,
+  hasFlashYue2Bridge,
   isAceStepAioCheckpoint,
   isLocalEngineReady,
   musicEngineLabel,
+  normalizeAceEditMode,
   normalizeMusicEngine,
   pickPreferredAceEncoders,
   pickPreferredMinimaxEncoder,
@@ -29,7 +33,13 @@ function sampleCaps(): MusicCapabilities {
   return {
     missing_nodes: [],
     checkpoints: ["yue2_3b_bf16.safetensors"],
+    cover_missing_nodes: [],
+    audio_encoders: ["sheetsage2_bf16.safetensors"],
+    ace_music_flash_missing_nodes: [],
+    ace_music_flash_checkpoints: ["ace_music_v1_flash_int8_convrot.safetensors"],
+    ace_flash_yue2_bridge_missing_nodes: [],
     ace_step_15_missing_nodes: [],
+    ace_step_15_edit_missing_nodes: [],
     ace_step_15_checkpoints: ["ace_step_1.5_turbo_aio.safetensors"],
     ace_step_15_diffusion_models: ["acestep_v1.5_turbo.safetensors"],
     ace_step_15_text_encoders: [
@@ -52,23 +62,30 @@ describe("musicModels helper", () => {
   it("normalizes engines, labels, durations, steps, and DiT CFG defaults", () => {
     assert.equal(normalizeMusicEngine(undefined), "yue2");
     assert.equal(normalizeMusicEngine("unknown"), "yue2");
+    assert.equal(normalizeMusicEngine("ace_music_flash"), "ace_music_flash");
     assert.equal(normalizeMusicEngine("ace_step_15"), "ace_step_15");
     assert.equal(normalizeMusicEngine("minimax_music_3"), "minimax_music_3");
+    assert.equal(normalizeAceEditMode("repaint"), "repaint");
+    assert.equal(normalizeAceEditMode("invalid"), "generate");
 
     assert.equal(musicEngineLabel("yue2"), "YuE2");
+    assert.equal(musicEngineLabel("ace_music_flash"), "ACE Music V1 Flash");
     assert.equal(musicEngineLabel("ace_step_15"), "ACE-Step 1.5");
     assert.equal(musicEngineLabel("minimax_music_3"), "MiniMax Music 3");
 
     assert.equal(engineMaxDuration("yue2"), 360);
+    assert.equal(engineMaxDuration("ace_music_flash"), 600);
     assert.equal(engineMaxDuration("minimax_music_3"), 360);
     assert.equal(engineMaxDuration("ace_step_15"), 1000);
 
     assert.equal(defaultStepsForEngine("yue2"), 32);
+    assert.equal(defaultStepsForEngine("ace_music_flash"), 15);
     assert.equal(defaultStepsForEngine("ace_step_15", "acestep_v1.5_turbo.safetensors"), 8);
     assert.equal(defaultStepsForEngine("ace_step_15", "acestep_v1.5_xl_base_bf16.safetensors"), 50);
     assert.equal(defaultStepsForEngine("minimax_music_3"), 30);
 
     assert.equal(defaultDitCfgForEngine("yue2"), undefined);
+    assert.equal(defaultDitCfgForEngine("ace_music_flash"), undefined);
     assert.equal(defaultDitCfgForEngine("ace_step_15", "acestep_v1.5_turbo.safetensors"), 1.0);
     assert.equal(defaultDitCfgForEngine("ace_step_15", "acestep_v1.5_xl_base_bf16.safetensors"), 6.0);
     assert.equal(defaultDitCfgForEngine("ace_step_15", "acestep_v1.5_xl_sft_bf16.safetensors"), 7.0);
@@ -79,6 +96,7 @@ describe("musicModels helper", () => {
     const allFiles = [
       YUE2_DOWNLOADS.int8_convrot,
       YUE2_DOWNLOADS.bf16,
+      ACE_MUSIC_FLASH_DOWNLOAD_FILE,
       ACE_STEP_15_AIO_FILE,
       ...ACE_STEP_15_SPLIT_TURBO_FILES,
       ACE_STEP_15_4B_ENCODER_FILE,
@@ -117,7 +135,45 @@ describe("musicModels helper", () => {
       true,
     );
     assert.equal(
+      isLocalEngineReady("ace_music_flash", caps, {
+        checkpoint: "ace_music_v1_flash_int8_convrot.safetensors",
+      }),
+      true,
+    );
+    assert.equal(hasFlashYue2Bridge(caps), true);
+    assert.equal(
+      isLocalEngineReady("ace_music_flash", caps, {
+        checkpoint: "ace_music_v1_flash_int8_convrot.safetensors",
+        render_with_yue2: true,
+        yue2_checkpoint: "yue2_3b_bf16.safetensors",
+      }),
+      true,
+    );
+    assert.equal(
+      isLocalEngineReady("ace_music_flash", caps, {
+        checkpoint: "ace_music_v1_flash_int8_convrot.safetensors",
+        render_with_yue2: true,
+      }),
+      false,
+    );
+    assert.equal(aceStepEditAvailable(caps), true);
+    assert.equal(
       isLocalEngineReady("ace_step_15", caps, { checkpoint: "ace_step_1.5_turbo_aio.safetensors" }),
+      true,
+    );
+    assert.equal(
+      isLocalEngineReady("ace_step_15", caps, {
+        checkpoint: "ace_step_1.5_turbo_aio.safetensors",
+        edit_mode: "cover",
+      }),
+      false,
+    );
+    assert.equal(
+      isLocalEngineReady("ace_step_15", caps, {
+        checkpoint: "ace_step_1.5_turbo_aio.safetensors",
+        edit_mode: "repaint",
+        source_audio: "mooshie_music_1.wav",
+      }),
       true,
     );
     assert.equal(

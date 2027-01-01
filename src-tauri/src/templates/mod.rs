@@ -1,3 +1,4 @@
+pub mod bg_removal;
 pub mod cascade;
 pub mod controlnet;
 pub mod face_detect;
@@ -42,7 +43,8 @@ pub fn is_checkpoint_free_refine(params: &GenerationParams) -> bool {
         && params.upscale_enabled
         && !params.facefix_enabled
         && params.detail_segments.is_empty()
-        && (params.upscale_method == "seedvr2" || upscale::is_pure_pixel_upscale(params))
+        && (matches!(params.upscale_method.as_str(), "seedvr2" | "kandinsky_sr")
+            || upscale::is_pure_pixel_upscale(params))
 }
 
 /// Validate generation parameters before workflow construction.
@@ -56,6 +58,20 @@ pub fn is_checkpoint_free_refine(params: &GenerationParams) -> bool {
 /// must call this before `build_workflow`.
 pub fn validate_generation_params(params: &GenerationParams) -> Result<(), String> {
     validate_pause_resume(params)?;
+    let torch_backend = params.torch_compile_backend.trim();
+    if !matches!(torch_backend, "" | "inductor" | "cudagraphs") {
+        return Err(format!(
+            "Unknown Torch Compile backend \"{}\" -- expected \"inductor\" or \"cudagraphs\".",
+            params.torch_compile_backend
+        ));
+    }
+    let tiling = params.seamless_tiling.trim();
+    if !matches!(tiling, "" | "off" | "both" | "x" | "y") {
+        return Err(format!(
+            "Unknown Seamless Tiling mode \"{}\" -- expected \"off\", \"both\", \"x\", or \"y\".",
+            params.seamless_tiling
+        ));
+    }
     if is_checkpoint_free_refine(params) {
         if params
             .input_image
@@ -319,26 +335,31 @@ pub fn validate_generation_params(params: &GenerationParams) -> Result<(), Strin
         ));
     }
 
-    if let Some(cn) = params.controlnet.as_ref() {
-        if cn.enabled && cn.image.as_deref().map(str::trim).unwrap_or("").is_empty() {
+    if controlnet::raw_enabled_controlnet_count(params) > controlnet::MAX_CONTROLNET_SLOTS {
+        return Err(format!(
+            "At most {} ControlNet layers can be stacked at once.",
+            controlnet::MAX_CONTROLNET_SLOTS
+        ));
+    }
+
+    for cn in controlnet::active_controlnets(params) {
+        if cn.image.as_deref().map(str::trim).unwrap_or("").is_empty() {
             return Err(
                 "ControlNet is enabled but no reference image was provided — please upload one or disable ControlNet.".into(),
             );
         }
-        if cn.enabled
-            && cn
-                .controlnet_model
-                .as_deref()
-                .map(str::trim)
-                .unwrap_or("")
-                .is_empty()
+        if cn
+            .controlnet_model
+            .as_deref()
+            .map(str::trim)
+            .unwrap_or("")
+            .is_empty()
         {
             return Err(
                 "ControlNet is enabled but no ControlNet model is selected — please pick one or disable ControlNet.".into(),
             );
         }
-        if cn.enabled
-            && cn.preset.as_deref().is_some_and(|p| p == "inpainting")
+        if cn.preset.as_deref().is_some_and(|p| p == "inpainting")
             && params
                 .mask_image
                 .as_deref()
@@ -374,7 +395,7 @@ pub fn validate_generation_params(params: &GenerationParams) -> Result<(), Strin
                 "Style transfer is enabled but no style reference image was provided — please upload one.".into(),
             );
         }
-        if params.controlnet.as_ref().is_some_and(|cn| cn.enabled) {
+        if !controlnet::active_controlnets(params).is_empty() {
             return Err(
                 "Style transfer cannot be used with ControlNet enabled — disable one of them."
                     .into(),
@@ -1060,6 +1081,7 @@ fn pause_resume_active(params: &GenerationParams) -> bool {
 fn strip_unpausable_settings(params: &mut GenerationParams) {
     params.style_transfer_enabled = false;
     params.anima_teacache_enabled = false;
+    params.easycache_enabled = false;
 }
 
 /// Assemble a paused or resumed txt2img run.
@@ -1194,16 +1216,36 @@ fn build_image_stage(params: &GenerationParams, seed: i64) -> WorkflowResult {
     // BlockSparseAttention (ComfyUI v0.48+ built-in Spark/Sol sparse attention)
     inject_sparse_attention(&mut result, params);
 
-    // Inject ControlNet if enabled
-    if let Some(ref cn) = params.controlnet {
-        if cn.enabled && cn.controlnet_model.is_some() && cn.image.is_some() {
-            if params.model_architecture == "anima" {
-                let mask = params.mask_image.as_deref();
-                controlnet::inject_anima_lllite(&mut result, cn, mask);
-            } else {
-                controlnet::inject_controlnet(&mut result, cn);
-
-                // Rewire the primary KSampler to use ControlNet-conditioned positive/negative
+    // Inject enabled ControlNet stack (up to MAX_CONTROLNET_SLOTS)
+    let active_cns = controlnet::active_controlnets(params);
+    if !active_cns.is_empty() {
+        if params.model_architecture == "anima" {
+            let mask = params.mask_image.as_deref();
+            for cn in &active_cns {
+                if cn
+                    .controlnet_model
+                    .as_deref()
+                    .is_some_and(|m| !m.trim().is_empty())
+                    && cn.image.as_deref().is_some_and(|i| !i.trim().is_empty())
+                {
+                    controlnet::inject_anima_lllite(&mut result, cn, mask);
+                }
+            }
+        } else {
+            let mut injected_any = false;
+            for cn in &active_cns {
+                if cn
+                    .controlnet_model
+                    .as_deref()
+                    .is_some_and(|m| !m.trim().is_empty())
+                    && cn.image.as_deref().is_some_and(|i| !i.trim().is_empty())
+                {
+                    controlnet::inject_controlnet(&mut result, cn);
+                    injected_any = true;
+                }
+            }
+            if injected_any {
+                // Rewire the primary KSampler once after chaining all ControlNet layers
                 if let Some(sampler_node) = result.workflow.get_mut(&result.sampler_id) {
                     if let Some(inputs) = sampler_node.get_mut("inputs") {
                         inputs["positive"] =
@@ -1231,6 +1273,13 @@ fn build_image_stage(params: &GenerationParams, seed: i64) -> WorkflowResult {
     if !txt2img::moody_moss_hd_active(params) {
         guide_image::inject_guide_image(&mut result, params);
     }
+
+    // ComfyUI v0.50.0 native performance & tiling patches. Placed after
+    // ControlNet/style_ref/guide_image and before resume stage / manual sigmas
+    // / multi-pass sampler sync so every pass sees the patched model and VAE.
+    inject_seamless_tiling(&mut result, params);
+    inject_easycache(&mut result, params);
+    inject_torch_compile(&mut result, params);
 
     // Resumed stage extras (sigma tail, painted edit). Last, because they
     // read the schedule off the fully patched model the injects above built.
@@ -2678,6 +2727,59 @@ pub fn append_sparse_attention_node(
     (node_id, 0)
 }
 
+fn rewire_model_target(
+    workflow: &mut serde_json::Map<String, Value>,
+    node_id: &str,
+    patched_link: &Value,
+) {
+    let nested_guide_id = workflow
+        .get(node_id)
+        .and_then(|s| s["inputs"].get("model"))
+        .and_then(|m| m.get(0))
+        .and_then(Value::as_str)
+        .filter(|id| {
+            workflow
+                .get(*id)
+                .is_some_and(|n| n["class_type"] == "LatentApplyOperationCFG")
+        })
+        .map(str::to_string);
+
+    let target_id = nested_guide_id.as_deref().unwrap_or(node_id);
+    if let Some(inputs) = workflow
+        .get_mut(target_id)
+        .and_then(|n| n.get_mut("inputs"))
+        .and_then(Value::as_object_mut)
+    {
+        if inputs.contains_key("model") {
+            inputs.insert("model".to_string(), patched_link.clone());
+        }
+    }
+}
+
+fn rewire_sampler_model(result: &mut WorkflowResult, next: (String, u32)) {
+    if next == result.model_source {
+        return;
+    }
+    result.model_source = next;
+    let patched_link = json!([result.model_source.0, result.model_source.1]);
+
+    // Preserve `LatentApplyOperationCFG` inserted by `guide_image::inject_guide_image`
+    // so downstream wrappers patch its upstream `model` input instead of dropping
+    // guide-image conditioning from the sampler.
+    let guider_id = result
+        .workflow
+        .get(&result.sampler_id)
+        .and_then(|s| s["inputs"].get("guider"))
+        .and_then(|g| g.get(0))
+        .and_then(Value::as_str)
+        .map(str::to_string);
+
+    rewire_model_target(&mut result.workflow, &result.sampler_id, &patched_link);
+    if let Some(gid) = guider_id {
+        rewire_model_target(&mut result.workflow, &gid, &patched_link);
+    }
+}
+
 fn inject_sparse_attention(result: &mut WorkflowResult, params: &GenerationParams) {
     let next = append_sparse_attention_node(
         &mut result.workflow,
@@ -2687,45 +2789,161 @@ fn inject_sparse_attention(result: &mut WorkflowResult, params: &GenerationParam
         false,
         false,
     );
-    if next == result.model_source {
-        return;
-    }
-    result.model_source = next;
-    let patched_link = json!([result.model_source.0, result.model_source.1]);
+    rewire_sampler_model(result, next);
+}
 
-    // Update the primary sampler directly (`KSampler` / `KSamplerAdvanced` / `SamplerCustom`),
-    // or follow `guider` (`SamplerCustomAdvanced` -> `BasicGuider` / `CFGGuider`).
-    let guider_id = result
-        .workflow
-        .get(&result.sampler_id)
-        .and_then(|s| s["inputs"].get("guider"))
-        .and_then(|g| g.get(0))
-        .and_then(Value::as_str)
-        .map(str::to_string);
+fn inject_seamless_tiling(result: &mut WorkflowResult, params: &GenerationParams) {
+    let (tile_x, tile_y) = match params.seamless_tiling.trim() {
+        "both" => (true, true),
+        "x" => (true, false),
+        "y" => (false, true),
+        _ => return,
+    };
 
-    if let Some(sampler_inputs) = result
-        .workflow
-        .get_mut(&result.sampler_id)
-        .and_then(|s| s.get_mut("inputs"))
-        .and_then(Value::as_object_mut)
-    {
-        if sampler_inputs.contains_key("model") {
-            sampler_inputs.insert("model".to_string(), patched_link.clone());
+    let prev_model = result.model_source.clone();
+    let tiling_model_id = result.next_id.to_string();
+    result.next_id += 1;
+    result.workflow.insert(
+        tiling_model_id.clone(),
+        json!({
+            "class_type": "SeamlessTiling",
+            "inputs": {
+                "model": [prev_model.0, prev_model.1],
+                "tile_x": tile_x,
+                "tile_y": tile_y,
+            }
+        }),
+    );
+    rewire_sampler_model(result, (tiling_model_id, 0));
+
+    let prev_vae = result.vae_source.clone();
+    let prev_vae_link = json!([prev_vae.0, prev_vae.1]);
+    let tiling_vae_id = result.next_id.to_string();
+    result.next_id += 1;
+    result.workflow.insert(
+        tiling_vae_id.clone(),
+        json!({
+            "class_type": "SeamlessTilingVAE",
+            "inputs": {
+                "vae": prev_vae_link,
+                "tile_x": tile_x,
+                "tile_y": tile_y,
+            }
+        }),
+    );
+    let tiled_vae_link = json!([tiling_vae_id, 0]);
+    for (id, node) in result.workflow.iter_mut() {
+        if id == &tiling_vae_id {
+            continue;
         }
-    }
-
-    if let Some(gid) = guider_id {
-        if let Some(guider_inputs) = result
-            .workflow
-            .get_mut(&gid)
-            .and_then(|g| g.get_mut("inputs"))
-            .and_then(Value::as_object_mut)
-        {
-            if guider_inputs.contains_key("model") {
-                guider_inputs.insert("model".to_string(), patched_link);
+        let class_type = node["class_type"].as_str().unwrap_or("");
+        if matches!(class_type, "VAEDecode" | "VAEDecodeTiled" | "VAEEncode") {
+            if let Some(inputs) = node.get_mut("inputs").and_then(Value::as_object_mut) {
+                if inputs.get("vae") == Some(&prev_vae_link) {
+                    inputs.insert("vae".to_string(), tiled_vae_link.clone());
+                }
             }
         }
     }
+    result.vae_source = (tiling_vae_id, 0);
+}
+
+/// Wrap `model_source` in ComfyUI v0.50.0's built-in `EasyCache` node when enabled.
+pub fn append_easycache_node(
+    workflow: &mut serde_json::Map<String, Value>,
+    next_id: &mut u32,
+    model_source: (String, u32),
+    params: &GenerationParams,
+) -> (String, u32) {
+    if !params.easycache_enabled {
+        return model_source;
+    }
+    let reuse_threshold = if params.easycache_threshold.is_finite() {
+        params.easycache_threshold.clamp(0.0, 3.0)
+    } else {
+        0.2
+    };
+    let start_percent = if params.easycache_start.is_finite() {
+        params.easycache_start.clamp(0.0, 1.0)
+    } else {
+        0.15
+    };
+    let end_percent = if params.easycache_end.is_finite() {
+        params.easycache_end.clamp(0.0, 1.0)
+    } else {
+        0.95
+    };
+    let node_id = next_id.to_string();
+    *next_id += 1;
+    workflow.insert(
+        node_id.clone(),
+        json!({
+            "class_type": "EasyCache",
+            "inputs": {
+                "model": [model_source.0, model_source.1],
+                "reuse_threshold": reuse_threshold,
+                "start_percent": start_percent,
+                "end_percent": end_percent,
+                "verbose": false,
+            }
+        }),
+    );
+    (node_id, 0)
+}
+
+fn inject_easycache(result: &mut WorkflowResult, params: &GenerationParams) {
+    if !params.easycache_enabled || params.anima_teacache_enabled || params.stage.is_some() {
+        return;
+    }
+    let next = append_easycache_node(
+        &mut result.workflow,
+        &mut result.next_id,
+        result.model_source.clone(),
+        params,
+    );
+    rewire_sampler_model(result, next);
+}
+
+/// Wrap `model_source` in ComfyUI v0.50.0's built-in `TorchCompileModel` node when enabled.
+pub fn append_torch_compile_node(
+    workflow: &mut serde_json::Map<String, Value>,
+    next_id: &mut u32,
+    model_source: (String, u32),
+    params: &GenerationParams,
+) -> (String, u32) {
+    if !params.torch_compile_enabled {
+        return model_source;
+    }
+    let backend = match params.torch_compile_backend.trim() {
+        "cudagraphs" => "cudagraphs",
+        _ => "inductor",
+    };
+    let node_id = next_id.to_string();
+    *next_id += 1;
+    workflow.insert(
+        node_id.clone(),
+        json!({
+            "class_type": "TorchCompileModel",
+            "inputs": {
+                "model": [model_source.0, model_source.1],
+                "backend": backend,
+            }
+        }),
+    );
+    (node_id, 0)
+}
+
+fn inject_torch_compile(result: &mut WorkflowResult, params: &GenerationParams) {
+    if !params.torch_compile_enabled {
+        return;
+    }
+    let next = append_torch_compile_node(
+        &mut result.workflow,
+        &mut result.next_id,
+        result.model_source.clone(),
+        params,
+    );
+    rewire_sampler_model(result, next);
 }
 
 fn inject_flux_guidance(result: &mut WorkflowResult, params: &GenerationParams) {
@@ -3839,5 +4057,283 @@ mod tests {
             "4.mp4".into(),
         ];
         assert!(validate_generation_params(&p).is_err());
+    }
+
+    #[test]
+    fn seamless_tiling_wraps_model_and_matching_vaes_and_validates() {
+        for (mode, expected_x, expected_y) in
+            [("both", true, true), ("x", true, false), ("y", false, true)]
+        {
+            // txt2img with guide image: LatentApplyOperationCFG stays wrapped around SeamlessTiling.
+            let mut txt = pausable_params();
+            txt.guide_image_enabled = true;
+            txt.guide_image = Some("guide.png".into());
+            txt.seamless_tiling = mode.into();
+            validate_generation_params(&txt).expect("valid tiling mode");
+
+            let wf_txt = build_workflow(&txt, 7, false);
+            let obj_txt = wf_txt.as_object().unwrap();
+
+            let model_tile = nodes_of_class(obj_txt, "SeamlessTiling");
+            assert_eq!(model_tile.len(), 1);
+            assert_eq!(model_tile[0].1["inputs"]["tile_x"], json!(expected_x));
+            assert_eq!(model_tile[0].1["inputs"]["tile_y"], json!(expected_y));
+
+            let sampler_txt = nodes_of_class(obj_txt, "KSampler")[0].1;
+            let apply_id = sampler_txt["inputs"]["model"][0].as_str().unwrap();
+            assert_eq!(obj_txt[apply_id]["class_type"], "LatentApplyOperationCFG");
+            assert_eq!(
+                obj_txt[apply_id]["inputs"]["model"],
+                json!([model_tile[0].0, 0])
+            );
+
+            let vae_tile_txt = nodes_of_class(obj_txt, "SeamlessTilingVAE");
+            assert_eq!(vae_tile_txt.len(), 1);
+            for encode in nodes_of_class(obj_txt, "VAEEncode") {
+                assert_eq!(encode.1["inputs"]["vae"], json!([vae_tile_txt[0].0, 0]));
+            }
+            for decode in nodes_of_class(obj_txt, "VAEDecode") {
+                assert_eq!(decode.1["inputs"]["vae"], json!([vae_tile_txt[0].0, 0]));
+            }
+
+            // img2img: SeamlessTiling wires directly into KSampler and wraps VAEEncode + VAEDecode.
+            let mut img = pausable_params();
+            img.mode = "img2img".into();
+            img.input_image = Some("source.png".into());
+            img.seamless_tiling = mode.into();
+            validate_generation_params(&img).expect("valid img2img tiling mode");
+
+            let wf_img = build_workflow(&img, 8, false);
+            let obj_img = wf_img.as_object().unwrap();
+            let img_model_tile = nodes_of_class(obj_img, "SeamlessTiling");
+            assert_eq!(img_model_tile.len(), 1);
+            let sampler_img = nodes_of_class(obj_img, "KSampler")[0].1;
+            assert_eq!(
+                sampler_img["inputs"]["model"],
+                json!([img_model_tile[0].0, 0])
+            );
+            let img_vae_tile = nodes_of_class(obj_img, "SeamlessTilingVAE");
+            assert_eq!(img_vae_tile.len(), 1);
+            assert!(!nodes_of_class(obj_img, "VAEEncode").is_empty());
+            for encode in nodes_of_class(obj_img, "VAEEncode") {
+                assert_eq!(encode.1["inputs"]["vae"], json!([img_vae_tile[0].0, 0]));
+            }
+            for decode in nodes_of_class(obj_img, "VAEDecode") {
+                assert_eq!(decode.1["inputs"]["vae"], json!([img_vae_tile[0].0, 0]));
+            }
+        }
+
+        let mut bad = pausable_params();
+        bad.seamless_tiling = "diagonal".into();
+        assert!(validate_generation_params(&bad).is_err());
+    }
+
+    #[test]
+    fn easycache_wires_into_sampler_and_never_stacks_with_teacache() {
+        let mut p = pausable_params();
+        p.easycache_enabled = true;
+        p.easycache_threshold = 0.35;
+        p.easycache_start = 0.1;
+        p.easycache_end = 0.9;
+        let wf = build_workflow(&p, 11, false);
+        let obj = wf.as_object().unwrap();
+        let ec = nodes_of_class(obj, "EasyCache");
+        assert_eq!(ec.len(), 1);
+        assert_eq!(ec[0].1["inputs"]["reuse_threshold"], 0.35);
+        assert_eq!(ec[0].1["inputs"]["start_percent"], 0.1);
+        assert_eq!(ec[0].1["inputs"]["end_percent"], 0.9);
+        assert_eq!(ec[0].1["inputs"]["verbose"], json!(false));
+        let sampler = nodes_of_class(obj, "KSampler")[0].1;
+        assert_eq!(sampler["inputs"]["model"], json!([ec[0].0, 0]));
+
+        // Must never stack EasyCache when Anima TeaCache is enabled.
+        let mut stacked = p.clone();
+        stacked.anima_teacache_enabled = true;
+        let wf_stacked = build_workflow(&stacked, 11, false);
+        assert!(nodes_of_class(wf_stacked.as_object().unwrap(), "EasyCache").is_empty());
+
+        // Paused/resumed runs strip EasyCache just like Anima TeaCache.
+        let mut paused = p.clone();
+        paused.pause_at_step = Some(4);
+        let wf_paused = build_workflow(&paused, 11, false);
+        assert!(nodes_of_class(wf_paused.as_object().unwrap(), "EasyCache").is_empty());
+    }
+
+    #[test]
+    fn torch_compile_wraps_final_model_and_validates_backend() {
+        let mut p = klein_split_params("flux2klein9b");
+        p.model_architecture = "qwenimage21turbo".into();
+        p.diffusion_model = Some("qwen_image_2.1_turbo_int8_convrot.safetensors".into());
+        p.clip_model = Some("qwen3vl_8b_int8_convrot.safetensors".into());
+        p.clip_type = Some("qwen_image".into());
+        p.vae = Some("qwen_image_2.1_vae_bf16.safetensors".into());
+        p.easycache_enabled = true;
+        p.seamless_tiling = "both".into();
+        p.torch_compile_enabled = true;
+        p.torch_compile_backend = "cudagraphs".into();
+        validate_generation_params(&p).expect("valid torch compile backend");
+
+        let wf = build_workflow(&p, 19, false);
+        let obj = wf.as_object().unwrap();
+        let compile = nodes_of_class(obj, "TorchCompileModel");
+        let ec = nodes_of_class(obj, "EasyCache");
+        let tiling = nodes_of_class(obj, "SeamlessTiling");
+        assert_eq!(compile.len(), 1);
+        assert_eq!(compile[0].1["inputs"]["backend"], "cudagraphs");
+        // SeamlessTiling -> EasyCache -> TorchCompileModel -> CFGGuider -> SamplerCustomAdvanced
+        assert_eq!(ec[0].1["inputs"]["model"], json!([tiling[0].0, 0]));
+        assert_eq!(compile[0].1["inputs"]["model"], json!([ec[0].0, 0]));
+        let sca = nodes_of_class(obj, "SamplerCustomAdvanced")[0].1;
+        let guider_id = sca["inputs"]["guider"][0].as_str().unwrap();
+        assert_eq!(obj[guider_id]["inputs"]["model"], json!([compile[0].0, 0]));
+
+        let mut bad = p.clone();
+        bad.torch_compile_backend = "tvm".into();
+        assert!(validate_generation_params(&bad).is_err());
+    }
+
+    fn cn_slot(model: &str, image: &str, enabled: bool) -> crate::comfyui::types::ControlNetParam {
+        crate::comfyui::types::ControlNetParam {
+            enabled,
+            preset: None,
+            controlnet_model: Some(model.into()),
+            image: Some(image.into()),
+            preprocessor: None,
+            strength: 0.75,
+            start_percent: 0.0,
+            end_percent: 1.0,
+        }
+    }
+
+    #[test]
+    fn multi_controlnet_chains_two_and_three_slots_into_ksampler() {
+        let mut p = pausable_params();
+        p.controlnets = vec![
+            cn_slot("pose.safetensors", "pose.png", true),
+            cn_slot("depth.safetensors", "depth.png", true),
+            cn_slot("skipped.safetensors", "skip.png", false),
+            cn_slot("canny.safetensors", "canny.png", true),
+        ];
+        validate_generation_params(&p).expect("three enabled slots validate");
+
+        let wf = build_workflow(&p, 42, false);
+        let obj = wf.as_object().unwrap();
+        let applies = nodes_of_class(obj, "ControlNetApplyAdvanced");
+        assert_eq!(applies.len(), 3);
+        let loaders = nodes_of_class(obj, "ControlNetLoader");
+        assert_eq!(loaders.len(), 3);
+
+        // Identify the ordered chain from raw CLIPTextEncode into KSampler.
+        let sampler = nodes_of_class(obj, "KSampler")[0].1;
+        let tail_id = sampler["inputs"]["positive"][0].as_str().unwrap();
+        assert_eq!(sampler["inputs"]["negative"][0].as_str().unwrap(), tail_id);
+
+        let third = &obj[tail_id]["inputs"];
+        let mid_id = third["positive"][0].as_str().unwrap();
+        assert_eq!(third["negative"][0].as_str().unwrap(), mid_id);
+        assert_eq!(obj[mid_id]["class_type"], "ControlNetApplyAdvanced");
+
+        let second = &obj[mid_id]["inputs"];
+        let head_id = second["positive"][0].as_str().unwrap();
+        assert_eq!(second["negative"][0].as_str().unwrap(), head_id);
+        assert_eq!(obj[head_id]["class_type"], "ControlNetApplyAdvanced");
+
+        let first = &obj[head_id]["inputs"];
+        let raw_pos_id = first["positive"][0].as_str().unwrap();
+        assert_eq!(obj[raw_pos_id]["class_type"], "CLIPTextEncode");
+        assert_ne!(head_id, mid_id);
+        assert_ne!(mid_id, tail_id);
+
+        // Confirm loaded model order matches pose -> depth -> canny.
+        let cn_name = |apply_id: &str| {
+            let loader_id = obj[apply_id]["inputs"]["control_net"][0].as_str().unwrap();
+            obj[loader_id]["inputs"]["control_net_name"]
+                .as_str()
+                .unwrap()
+                .to_string()
+        };
+        assert_eq!(cn_name(head_id), "pose.safetensors");
+        assert_eq!(cn_name(mid_id), "depth.safetensors");
+        assert_eq!(cn_name(tail_id), "canny.safetensors");
+    }
+
+    #[test]
+    fn multi_controlnet_stacks_anima_lllite_and_unwraps_for_facefix() {
+        let mut p = pausable_params();
+        p.model_architecture = "anima".into();
+        p.is_sdxl_like = false;
+        p.facefix_enabled = true;
+        p.facefix_detector = Some("face_yolov8m.pt".into());
+        p.controlnets = vec![
+            cn_slot("anima-lllite-depth.safetensors", "depth.png", true),
+            cn_slot("anima-lllite-canny.safetensors", "canny.png", true),
+        ];
+
+        let wf = build_workflow(&p, 42, false);
+        let obj = wf.as_object().unwrap();
+        let applies = nodes_of_class(obj, "AnimaLLLiteApply");
+        assert_eq!(applies.len(), 2);
+
+        let sampler = nodes_of_class(obj, "KSampler")[0].1;
+        let tail_id = sampler["inputs"]["model"][0].as_str().unwrap();
+        assert_eq!(obj[tail_id]["class_type"], "AnimaLLLiteApply");
+        let head_id = obj[tail_id]["inputs"]["model"][0].as_str().unwrap();
+        assert_eq!(obj[head_id]["class_type"], "AnimaLLLiteApply");
+        let base_model_id = obj[head_id]["inputs"]["model"][0].as_str().unwrap();
+        assert_ne!(obj[base_model_id]["class_type"], "AnimaLLLiteApply");
+
+        // MooshieFaceDetailer must unwrap ALL stacked AnimaLLLiteApply patches back to the base model.
+        let detailer = nodes_of_class(obj, "MooshieFaceDetailer")[0].1;
+        assert_eq!(
+            detailer["inputs"]["model"][0].as_str().unwrap(),
+            base_model_id
+        );
+    }
+
+    #[test]
+    fn multi_controlnet_validates_every_enabled_slot_and_max_limit() {
+        let mut p = pausable_params();
+        p.controlnets = vec![
+            cn_slot("pose.safetensors", "pose.png", true),
+            cn_slot("", "depth.png", true),
+        ];
+        assert!(validate_generation_params(&p).is_err());
+
+        p.controlnets = vec![
+            cn_slot("m1.safetensors", "i1.png", true),
+            cn_slot("m2.safetensors", "i2.png", true),
+            cn_slot("m3.safetensors", "i3.png", true),
+            cn_slot("m4.safetensors", "i4.png", true),
+            cn_slot("m5.safetensors", "i5.png", true),
+        ];
+        assert!(validate_generation_params(&p).is_err());
+
+        p.controlnets[4].enabled = false;
+        assert!(validate_generation_params(&p).is_ok());
+    }
+
+    #[test]
+    fn kandinsky_sr_refine_only_is_checkpoint_free_and_builds_workflow() {
+        let mut p = pausable_params();
+        p.mode = "img2img".into();
+        p.checkpoint.clear();
+        p.input_image = Some("photo.png".into());
+        p.refine_only = true;
+        p.upscale_enabled = true;
+        p.upscale_method = "kandinsky_sr".into();
+        p.upscale_scale = 2.0;
+        p.upscale_creativity = 4.5;
+        p.upscale_tile_size = 1024;
+
+        assert!(is_checkpoint_free_refine(&p));
+        validate_generation_params(&p).expect("checkpoint-free kandinsky_sr refine validates");
+        let wf = build_workflow(&p, 42, false);
+        let obj = wf.as_object().unwrap();
+        assert!(nodes_of_class(obj, "CheckpointLoaderSimple").is_empty());
+        assert_eq!(nodes_of_class(obj, "KandinskyImageSRScheduler").len(), 1);
+        assert_eq!(
+            nodes_of_class(obj, "KandinskyImageSRScheduler")[0].1["inputs"]["creativity"],
+            4.5
+        );
     }
 }

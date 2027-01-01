@@ -66,7 +66,7 @@ export type NaiImageAction =
  */
 const MIN_MEANINGFUL_MAX_SCALE = 1.05;
 
-export function effectiveLocalRefineMethod(): "model" | "algorithmic" | "seedvr2" {
+export function effectiveLocalRefineMethod(): "model" | "algorithmic" | "seedvr2" | "kandinsky_sr" {
   if (generation.upscaleMethod === NOVELAI_ENHANCE_UPSCALE_METHOD) {
     return generation.upscaleModel ? "model" : "algorithmic";
   }
@@ -75,7 +75,7 @@ export function effectiveLocalRefineMethod(): "model" | "algorithmic" | "seedvr2
 
 export function naiLocalRefineNeedsCheckpoint(): boolean {
   const method = effectiveLocalRefineMethod();
-  if (method === "seedvr2") return false;
+  if (method === "seedvr2" || method === "kandinsky_sr") return false;
   if (
     (method === "model" || method === "algorithmic") &&
     generation.upscaleDenoise <= 0.001

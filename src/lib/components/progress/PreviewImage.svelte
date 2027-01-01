@@ -398,7 +398,9 @@
           generation.novelaiSettings.face_detail.enabled &&
           generation.novelaiSettings.face_detail.detailer_engine === "local"
         ) &&
-        (generation.upscaleMethod === "seedvr2" || generation.upscaleDenoise <= 0.001);
+        (generation.upscaleMethod === "seedvr2" ||
+          generation.upscaleMethod === "kandinsky_sr" ||
+          generation.upscaleDenoise <= 0.001);
       if (
         generation.isNovelAi &&
         !checkpointFreeRefine &&
@@ -431,6 +433,7 @@
       let appliedDefaultUpscaler = false;
       if (
         generation.upscaleMethod !== "seedvr2" &&
+        generation.upscaleMethod !== "kandinsky_sr" &&
         (generation.upscaleMethod !== "model" || !generation.upscaleModel)
       ) {
         if (await ensureDefaultRefineUpscaler()) {
@@ -453,6 +456,7 @@
       // against the original control input, which is rarely what the user
       // wants. Disable it for this pass.
       params.controlnet = null;
+      params.controlnets = [];
 
       const result = await generate(params);
       params.seed = result.seed;

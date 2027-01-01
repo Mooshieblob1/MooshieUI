@@ -17,7 +17,15 @@ export interface MusicReferenceDraft {
   estimates: string[];
 }
 
-export type MusicEngine = "yue2" | "ace_step_15" | "minimax_music_3";
+export type MusicEngine = "yue2" | "ace_music_flash" | "ace_step_15" | "minimax_music_3";
+
+export type AceEditMode = "generate" | "cover" | "repaint" | "extend";
+
+export interface MusicLoraParam {
+  name: string;
+  strength_model: number;
+  strength_clip: number;
+}
 
 export interface MusicParams {
   engine?: MusicEngine;
@@ -43,6 +51,17 @@ export interface MusicParams {
   keyscale?: string;
   generate_audio_codes?: boolean;
   dit_cfg?: number | null;
+  render_with_yue2?: boolean;
+  yue2_checkpoint?: string | null;
+  audio_encoder?: string | null;
+  edit_mode?: AceEditMode;
+  source_audio?: string | null;
+  reference_timbre_audio?: string | null;
+  denoise?: number | null;
+  repaint_start_sec?: number | null;
+  repaint_end_sec?: number | null;
+  extend_seconds?: number | null;
+  loras?: MusicLoraParam[];
 }
 
 export interface MusicSampling {
@@ -123,7 +142,11 @@ export interface MusicWorkerCapabilities {
   extended: boolean;
   cover_missing_nodes: string[];
   audio_encoders: string[];
+  ace_music_flash_missing_nodes?: string[];
+  ace_music_flash_checkpoints?: string[];
+  ace_flash_yue2_bridge_missing_nodes?: string[];
   ace_step_15_missing_nodes?: string[];
+  ace_step_15_edit_missing_nodes?: string[];
   ace_step_15_checkpoints?: string[];
   ace_step_15_diffusion_models?: string[];
   ace_step_15_text_encoders?: string[];
@@ -140,7 +163,11 @@ export interface MusicCapabilities {
   extended?: boolean;
   cover_missing_nodes?: string[];
   audio_encoders?: string[];
+  ace_music_flash_missing_nodes?: string[];
+  ace_music_flash_checkpoints?: string[];
+  ace_flash_yue2_bridge_missing_nodes?: string[];
   ace_step_15_missing_nodes?: string[];
+  ace_step_15_edit_missing_nodes?: string[];
   ace_step_15_checkpoints?: string[];
   ace_step_15_diffusion_models?: string[];
   ace_step_15_text_encoders?: string[];

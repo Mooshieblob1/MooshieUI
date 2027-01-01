@@ -35,6 +35,9 @@ export interface DirectorRefEntry {
   sheet_x?: number | null;
   sheet_y?: number | null;
   sheet_scale?: number | null;
+  stitched_temporary?: boolean;
+  stitched_character_ids?: (string | null)[];
+  stitched_character_labels?: string[];
 }
 
 /** Structural slice of a saved Precise Reference entry on a character card. */
@@ -622,6 +625,10 @@ export function pruneUnrelatedCharacterReferences<T extends DirectorRefEntry>(
   const next: T[] = [];
   const removed: T[] = [];
   for (const r of refs) {
+    if (r.stitched_temporary) {
+      removed.push(r);
+      continue;
+    }
     if (r.source_character_id !== undefined) {
       if (!keepCharacterIds.has(r.source_character_id)) {
         removed.push(r);
@@ -653,6 +660,9 @@ export interface ActivePreciseRefItem {
   strength: number;
   characterId: string | null;
   characterName: string | null;
+  stitchedTemporary?: boolean;
+  stitchedCharacterIds?: (string | null)[];
+  stitchedCharacterLabels?: string[];
 }
 
 /** Active Precise References summary with resolved character names and total Anlas cost. */
@@ -695,8 +705,15 @@ export function describeActiveNovelAiDirectorReferences(
     if (!model.outfitReferences && r.description === NAI_REF_OUTFIT) return;
     const baseType = novelAiReferenceBaseType(r.description);
     const preferSameOutfit = novelAiReferencePreferSameOutfit(r.description);
-    const characterId = r.source_character_id ?? null;
-    const characterName = characterId ? (charNameById.get(characterId) || null) : null;
+    const stitchedTemporary = Boolean(r.stitched_temporary);
+    const stitchedLabels = r.stitched_character_labels?.filter((s) => s.trim() !== "");
+    const stitchedIds = r.stitched_character_ids;
+    const characterId = stitchedTemporary ? null : (r.source_character_id ?? null);
+    const characterName = stitchedTemporary
+      ? (stitchedLabels && stitchedLabels.length > 0 ? stitchedLabels.join(" + ") : null)
+      : characterId
+        ? (charNameById.get(characterId) || null)
+        : null;
     items.push({
       index,
       image: r.image,
@@ -706,14 +723,41 @@ export function describeActiveNovelAiDirectorReferences(
       strength: r.strength,
       characterId,
       characterName,
+      ...(stitchedTemporary
+        ? {
+            stitchedTemporary: true,
+            stitchedCharacterIds: stitchedIds,
+            stitchedCharacterLabels: stitchedLabels,
+          }
+        : {}),
     });
-    if (characterId && !seenCharIds.has(characterId)) {
-      seenCharIds.add(characterId);
-      characterIds.push(characterId);
-    }
-    if (characterName && !seenCharNames.has(characterName)) {
-      seenCharNames.add(characterName);
-      characterNames.push(characterName);
+    if (stitchedTemporary) {
+      for (const sid of stitchedIds ?? []) {
+        if (sid && !seenCharIds.has(sid)) {
+          seenCharIds.add(sid);
+          characterIds.push(sid);
+        }
+        const resolvedName = sid ? charNameById.get(sid) : undefined;
+        if (resolvedName && !seenCharNames.has(resolvedName)) {
+          seenCharNames.add(resolvedName);
+          characterNames.push(resolvedName);
+        }
+      }
+      for (const label of stitchedLabels ?? []) {
+        if (label && !seenCharNames.has(label)) {
+          seenCharNames.add(label);
+          characterNames.push(label);
+        }
+      }
+    } else {
+      if (characterId && !seenCharIds.has(characterId)) {
+        seenCharIds.add(characterId);
+        characterIds.push(characterId);
+      }
+      if (characterName && !seenCharNames.has(characterName)) {
+        seenCharNames.add(characterName);
+        characterNames.push(characterName);
+      }
     }
   });
 
@@ -731,15 +775,22 @@ export function describeActiveNovelAiDirectorReferences(
  * (`detailed`) target labels preserving slot appearance order.
  */
 export function formatActivePreciseRefTargets(
-  items: readonly Pick<ActivePreciseRefItem, "characterId" | "characterName" | "baseType">[],
+  items: readonly Pick<
+    ActivePreciseRefItem,
+    "characterId" | "characterName" | "baseType" | "stitchedTemporary"
+  >[],
   labelForMode: (baseType: string) => string,
 ): { short: string; detailed: string } {
   const groups: { name: string; isCharacter: boolean; count: number; modes: string[] }[] = [];
   const groupByKey = new Map<string, number>();
 
   for (const item of items) {
-    const isCharacter = Boolean(item.characterId && item.characterName);
-    const key = isCharacter ? `char:${item.characterId}` : `mode:${item.baseType}`;
+    const isCharacter = Boolean((item.characterId || item.stitchedTemporary) && item.characterName);
+    const key = item.stitchedTemporary
+      ? `stitch:${item.characterName ?? item.baseType}`
+      : isCharacter
+        ? `char:${item.characterId}`
+        : `mode:${item.baseType}`;
     const modeLabel = labelForMode(item.baseType);
     let idx = groupByKey.get(key);
     if (idx === undefined) {

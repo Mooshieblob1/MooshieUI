@@ -26,6 +26,7 @@
     getH3UpscalerStatus,
     isH3TeacacheInstalled,
     readClipboardImageSafe,
+    uploadAudioBytes,
     uploadImageBytes,
   } from "../../utils/api.js";
   import { ipcListen } from "../../utils/ipc.js";
@@ -53,6 +54,12 @@
     h3UsableVramGb,
     isH3HighVramHarmful,
     isH3Nvfp4Emulated,
+    snapH3ContextLength,
+    snapH3ContextOverlap,
+    snapLtxContextLength,
+    snapLtxContextOverlap,
+    snapWanContextLength,
+    snapWanContextOverlap,
     suggestH3Megapixels,
   } from "../../utils/videoParams.js";
   import {
@@ -86,6 +93,7 @@
     wanDiffusionChoices,
     wanLightX2vLoras,
     wanVideoStackEntries,
+    type WanVideoModelCategory,
     type WanVideoModelFile,
   } from "../../utils/wanVideoModels.js";
   import {
@@ -111,6 +119,7 @@
   } from "../../types/index.js";
   import EditableValue from "../ui/EditableValue.svelte";
   import InfoTip from "../ui/InfoTip.svelte";
+  import Spinner from "../ui/Spinner.svelte";
   import GalleryPickerModal from "../gallery/GalleryPickerModal.svelte";
   import VideoLoraStack from "./VideoLoraStack.svelte";
   import { uploadForVideo, videoReferenceSlotsFree } from "../../utils/galleryActions.js";
@@ -222,6 +231,9 @@
   let uploadingVideoSlot = $state<string | null>(null);
   let dropVideoSlot = $state<string | null>(null);
   let videoUploadError = $state<string | null>(null);
+  let uploadingAudio = $state(false);
+  let audioUploadError = $state<string | null>(null);
+  let dropAudio = $state(false);
   let dropZone = $state<HTMLElement | null>(null);
   /** Frame slot key the single-pick modal is currently targeting, or null. */
   let pickerSlot = $state<string | null>(null);
@@ -236,7 +248,34 @@
   const isWan = $derived(generation.videoEngine === "wan22");
   const isPan2 = $derived(generation.videoEngine === "pan2");
   const isComfyCloud = $derived(isH3 && generation.videoUseComfyCloud);
-  const wanIsDual = $derived(isWan && generation.videoWanDualExpert && generation.videoWanMode !== "ti2v_5b");
+  const isWanS2v = $derived(isWan && generation.videoWanMode === "s2v");
+  const wanIsDual = $derived(
+    isWan &&
+      generation.videoWanDualExpert &&
+      generation.videoWanMode !== "ti2v_5b" &&
+      generation.videoWanMode !== "s2v",
+  );
+  const supportsContextWindows = $derived(!isComfyCloud && (isH3 || isLtx || isWan));
+  const ctxLength = $derived(
+    isLtx
+      ? snapLtxContextLength(generation.videoContextLength)
+      : isWan
+        ? snapWanContextLength(generation.videoContextLength)
+        : snapH3ContextLength(generation.videoContextLength),
+  );
+  const ctxOverlap = $derived(
+    isLtx
+      ? snapLtxContextOverlap(generation.videoContextOverlap, ctxLength)
+      : isWan
+        ? snapWanContextOverlap(generation.videoContextOverlap, ctxLength)
+        : snapH3ContextOverlap(generation.videoContextOverlap, ctxLength),
+  );
+  const ctxMinLength = $derived(isLtx || isWan ? 17 : 22);
+  const ctxMaxLength = $derived(isLtx ? 513 : 241);
+  const ctxStepLength = $derived(isLtx ? 8 : isWan ? 4 : 17);
+  const ctxMinOverlap = $derived(isH3 ? 5 : 0);
+  const ctxMaxOverlap = $derived(isH3 ? Math.max(5, ctxLength - 17) : isLtx ? Math.max(0, (ctxLength - 9) & ~7) : Math.max(0, ctxLength - 1));
+  const ctxStepOverlap = $derived(isLtx ? 8 : isWan ? 1 : 17);
   const comfySpec = $derived(comfyVideoModelSpec(generation.videoComfyModel));
   const showsFrameSlots = $derived(
     isLtx || isPan2 || (isH3 && generation.videoVariant === "fl2va") || (isWan && generation.videoWanMode !== "t2v"),
@@ -297,7 +336,11 @@
         ? [
             {
               key: "first",
-              label: locale.t("generation.video.first_frame"),
+              label: locale.t(
+                isWanS2v
+                  ? "generation.video.wan_s2v_ref_image"
+                  : "generation.video.first_frame",
+              ),
               filename: generation.videoFirstFrame,
               assign: (value) => (generation.videoFirstFrame = value),
               assignAspect: (value) => (generation.videoFirstFrameAspect = value),
@@ -321,11 +364,12 @@
   );
 
   /** The store list ComfyUI scans for a given local video category. */
-  function listFor(category: H3ModelCategory | LtxModelCategory): string[] {
+  function listFor(category: H3ModelCategory | LtxModelCategory | WanVideoModelCategory): string[] {
     if (category === "diffusion_models") return models.diffusionModels;
     if (category === "text_encoders") return models.textEncoders;
     if (category === "loras") return models.loras;
     if (category === "latent_upscale_models") return models.latentUpscaleModels;
+    if (category === "audio_encoders") return models.audioEncoders;
     return models.vaes;
   }
 
@@ -335,7 +379,9 @@
    * the workflow needs that exact string, so match on the basename and return
    * whatever the scan reported.
    */
-  function installedName(file: { filename: string; category: H3ModelCategory | LtxModelCategory }): string | null {
+  function installedName(
+    file: { filename: string; category: H3ModelCategory | LtxModelCategory | WanVideoModelCategory },
+  ): string | null {
     const wanted = file.filename.toLowerCase();
     return (
       listFor(file.category).find((entry) => {
@@ -725,6 +771,7 @@
     const lowEntry = entries.find((e) => e.slot === "low_noise");
     const clipEntry = entries.find((e) => e.slot === "text_encoder");
     const vaeEntry = entries.find((e) => e.slot === "vae");
+    const audioEncEntry = entries.find((e) => e.slot === "audio_encoder");
 
     let diff = diffEntry ? installedName(diffEntry.file) : null;
     if (!diff) {
@@ -735,7 +782,11 @@
     }
 
     let low: string | null = null;
-    if (generation.videoWanDualExpert && generation.videoWanMode !== "ti2v_5b") {
+    if (
+      generation.videoWanDualExpert &&
+      generation.videoWanMode !== "ti2v_5b" &&
+      generation.videoWanMode !== "s2v"
+    ) {
       low =
         (lowEntry ? installedName(lowEntry.file) : null) ??
         findWanVideoLowNoisePartner(diff, models.diffusionModels);
@@ -762,16 +813,29 @@
         }) ?? null;
     }
 
-    const next = {
+    const next: Partial<{
+      videoDiffusionModel: string | null;
+      videoLowNoiseModel: string | null;
+      videoClipModel: string | null;
+      videoVaeModel: string | null;
+      videoAudioEncoder: string | null;
+    }> = {
       videoDiffusionModel: diff,
       videoLowNoiseModel: low,
       videoClipModel: clip,
       videoVaeModel: vae,
     };
+    if (generation.videoWanMode === "s2v") {
+      next.videoAudioEncoder =
+        (audioEncEntry ? installedName(audioEncEntry.file) : null) ??
+        models.audioEncoders.find((a) => a.toLowerCase().includes("wav2vec")) ??
+        models.audioEncoders[0] ??
+        null;
+    }
     let changed = false;
     for (const [key, value] of Object.entries(next) as [keyof typeof next, string | null][]) {
-      if (generation[key] !== value) {
-        generation[key] = value;
+      if (value !== undefined && generation[key] !== value) {
+        (generation[key] as string | null) = value;
         changed = true;
       }
     }
@@ -924,8 +988,18 @@
     void models.textEncoders;
     void models.vaes;
     void models.latentUpscaleModels;
+    void models.audioEncoders;
     if (models.loading || !hardwareProbed) return;
     applyActiveEngineStack();
+  });
+
+  $effect(() => {
+    if (
+      generation.videoFirstFramePreviewUrl &&
+      previews.first !== generation.videoFirstFramePreviewUrl
+    ) {
+      setPreview("first", generation.videoFirstFramePreviewUrl);
+    }
   });
 
   /**
@@ -1252,6 +1326,7 @@
       generation.saveSettings();
     } else if (teacacheReady) {
       generation.videoTeacacheEnabled = true;
+      generation.easycacheEnabled = false;
       generation.saveSettings();
     } else {
       void installTeacache();
@@ -1286,6 +1361,7 @@
 
       teacacheInstalled = true;
       generation.videoTeacacheEnabled = true;
+      generation.easycacheEnabled = false;
       generation.saveSettings();
     } catch (e) {
       teacacheInstallError = String(e);
@@ -1327,13 +1403,13 @@
 
   function setPreview(key: string, url: string | null) {
     const current = previews[key];
-    if (current && current !== url) URL.revokeObjectURL(current);
+    if (current && current !== url && current.startsWith("blob:")) URL.revokeObjectURL(current);
     previews = { ...previews, [key]: url };
   }
 
   function setVideoPreview(key: string, url: string | null) {
     const current = videoPreviews[key];
-    if (current && current !== url) URL.revokeObjectURL(current);
+    if (current && current !== url && current.startsWith("blob:")) URL.revokeObjectURL(current);
     videoPreviews = { ...videoPreviews, [key]: url };
   }
 
@@ -1456,6 +1532,10 @@
       );
       slot.assign(result.name);
       slot.assignAspect?.(aspect);
+      if (key === "first") {
+        generation.videoFirstFramePreviewUrl = null;
+        generation.videoExtendSourceFilename = null;
+      }
       // A frame the user just supplied is a strong statement about the framing
       // they want, so match it. They can still pick a fixed ratio afterwards.
       if (slot.assignAspect && aspect) generation.videoAspectRatio = "auto";
@@ -1492,6 +1572,10 @@
       setPreview(key, previewUrl);
       slot.assign(name);
       slot.assignAspect?.(aspect);
+      if (key === "first") {
+        generation.videoFirstFramePreviewUrl = null;
+        generation.videoExtendSourceFilename = null;
+      }
       if (slot.assignAspect && aspect) generation.videoAspectRatio = "auto";
       generation.saveSettings();
     } catch (e) {
@@ -1532,6 +1616,79 @@
     const slot = findSlot(key);
     slot?.assign(null);
     slot?.assignAspect?.(null);
+    if (key === "first") {
+      generation.videoFirstFramePreviewUrl = null;
+      generation.videoExtendSourceFilename = null;
+    }
+    generation.saveSettings();
+  }
+
+  async function uploadS2vAudio(file: File) {
+    audioUploadError = null;
+    const okExt = /\.(wav|mp3|ogg|flac|m4a|aac|opus|webm)$/i.test(file.name);
+    if (!file.type.startsWith("audio/") && !okExt) {
+      audioUploadError = locale.t("generation.video.wan_s2v_audio_tip");
+      return;
+    }
+    if (file.size > MAX_REF_VIDEO_BYTES) {
+      audioUploadError = locale.t("generation.video.wan_s2v_audio_too_large", { maxMb: 64 });
+      return;
+    }
+    const prevUrl = generation.videoAudioPreviewUrl;
+    const nextUrl = URL.createObjectURL(file);
+    if (prevUrl && prevUrl.startsWith("blob:")) URL.revokeObjectURL(prevUrl);
+    generation.videoAudioPreviewUrl = nextUrl;
+    uploadingAudio = true;
+    try {
+      const buffer = await file.arrayBuffer();
+      const bytes = Array.from(new Uint8Array(buffer));
+      const res = await uploadAudioBytes(bytes, file.name);
+      generation.videoAudioInput = res.name;
+      generation.saveSettings();
+    } catch (e) {
+      console.error("Failed to upload S2V audio:", e);
+      audioUploadError = classifyUploadError(String(e));
+      if (generation.videoAudioPreviewUrl?.startsWith("blob:")) {
+        URL.revokeObjectURL(generation.videoAudioPreviewUrl);
+      }
+      generation.videoAudioPreviewUrl = null;
+      generation.videoAudioInput = null;
+    } finally {
+      uploadingAudio = false;
+    }
+  }
+
+  function clearS2vAudio() {
+    if (generation.videoAudioPreviewUrl?.startsWith("blob:")) {
+      URL.revokeObjectURL(generation.videoAudioPreviewUrl);
+    }
+    generation.videoAudioPreviewUrl = null;
+    generation.videoAudioInput = null;
+    audioUploadError = null;
+    generation.saveSettings();
+  }
+
+  function setContextLength(raw: number) {
+    const snapped = isLtx
+      ? snapLtxContextLength(raw)
+      : isWan
+        ? snapWanContextLength(raw)
+        : snapH3ContextLength(raw);
+    generation.videoContextLength = snapped;
+    generation.videoContextOverlap = isLtx
+      ? snapLtxContextOverlap(generation.videoContextOverlap, snapped)
+      : isWan
+        ? snapWanContextOverlap(generation.videoContextOverlap, snapped)
+        : snapH3ContextOverlap(generation.videoContextOverlap, snapped);
+    generation.saveSettings();
+  }
+
+  function setContextOverlap(raw: number) {
+    generation.videoContextOverlap = isLtx
+      ? snapLtxContextOverlap(raw, ctxLength)
+      : isWan
+        ? snapWanContextOverlap(raw, ctxLength)
+        : snapH3ContextOverlap(raw, ctxLength);
     generation.saveSettings();
   }
 
@@ -1605,11 +1762,12 @@
       {locale.t("generation.video.variant")}
       <InfoTip text={locale.t("generation.video.wan_mode_tip")} />
     </span>
-    <div class="grid grid-cols-3 gap-1.5">
+    <div class="grid grid-cols-2 gap-1.5">
       {#each [
         { id: "t2v", labelKey: "generation.video.wan_mode_t2v" },
         { id: "i2v", labelKey: "generation.video.wan_mode_i2v" },
         { id: "ti2v_5b", labelKey: "generation.video.wan_mode_ti2v_5b" },
+        { id: "s2v", labelKey: "generation.video.wan_mode_s2v" },
       ] as const as wm (wm.id)}
         <button
           type="button"
@@ -1623,7 +1781,7 @@
         </button>
       {/each}
     </div>
-    {#if generation.videoWanMode !== "ti2v_5b"}
+    {#if generation.videoWanMode !== "ti2v_5b" && generation.videoWanMode !== "s2v"}
       <label class="flex items-center gap-2 text-xs text-neutral-300 cursor-pointer select-none">
         <input
           type="checkbox"
@@ -2153,6 +2311,81 @@
   </div>
   {/if}
 
+  {#if isWanS2v}
+  <!-- Wan 2.2 S2V audio input -->
+  <div class="space-y-2">
+    <span class="block text-xs text-neutral-400">
+      {locale.t("generation.video.wan_s2v_audio")}
+      <InfoTip text={locale.t("generation.video.wan_s2v_audio_tip")} />
+    </span>
+    {#if !(generation.videoAudioInput && generation.videoAudioInput.trim())}
+      <p class="text-[11px] text-amber-300">{locale.t("generation.video.wan_s2v_audio_required")}</p>
+    {/if}
+    <!-- svelte-ignore a11y_no_static_element_interactions -->
+    <div
+      class="relative rounded-lg border border-dashed bg-neutral-800/40 min-h-[72px] flex flex-col items-center justify-center p-2.5 transition-colors {dropAudio
+        ? 'border-indigo-500 bg-indigo-500/10'
+        : 'border-neutral-600 hover:border-neutral-500'}"
+      ondragenter={(e) => {
+        e.preventDefault();
+        dropAudio = true;
+      }}
+      ondragover={(e) => e.preventDefault()}
+      ondragleave={() => {
+        dropAudio = false;
+      }}
+      ondrop={async (e) => {
+        e.preventDefault();
+        dropAudio = false;
+        const file = e.dataTransfer?.files?.[0];
+        if (file) await uploadS2vAudio(file);
+      }}
+    >
+      {#if generation.videoAudioInput || generation.videoAudioPreviewUrl}
+        {#if generation.videoAudioPreviewUrl}
+          <audio controls src={generation.videoAudioPreviewUrl} class="w-full h-8 mb-1.5"></audio>
+        {/if}
+        {#if generation.videoAudioInput}
+          <p class="text-[11px] text-neutral-400 mb-1 break-all text-center">
+            {generation.videoAudioInput}
+          </p>
+        {/if}
+        <button
+          type="button"
+          class="text-[11px] text-red-400 hover:text-red-300"
+          onclick={clearS2vAudio}
+        >
+          {locale.t("common.remove")}
+        </button>
+      {:else}
+        <p class="text-[11px] text-neutral-500 text-center">
+          {locale.t("generation.video.wan_s2v_audio_drop")}
+          <label class="text-indigo-400 hover:text-indigo-300 cursor-pointer ml-1">
+            {locale.t("generation.video.wan_s2v_audio_upload")}
+            <input
+              type="file"
+              accept="audio/*,.wav,.mp3,.ogg,.flac,.m4a,.aac,.opus,.webm"
+              class="hidden"
+              onchange={async (e) => {
+                const file = (e.currentTarget as HTMLInputElement).files?.[0];
+                if (file) await uploadS2vAudio(file);
+              }}
+            />
+          </label>
+        </p>
+      {/if}
+      {#if uploadingAudio}
+        <div class="absolute inset-0 flex items-center justify-center bg-neutral-900/70 rounded-lg">
+          <Spinner size="h-5 w-5 text-indigo-400" />
+        </div>
+      {/if}
+    </div>
+    {#if audioUploadError}
+      <p class="text-[11px] text-red-400">{audioUploadError}</p>
+    {/if}
+  </div>
+  {/if}
+
   {#if isH3 && generation.videoVariant === "ref2va" && !isComfyCloud}
   <!-- Reference video slots -->
   <div class="space-y-2">
@@ -2565,6 +2798,93 @@
       </label>
     {/if}
   </div>
+
+  {#if supportsContextWindows}
+    <!-- Native ComfyUI Context Windows -->
+    <div class="space-y-2 pt-1 border-t border-neutral-800">
+      <label class="flex items-center gap-2 text-xs text-neutral-300 pt-1 cursor-pointer select-none">
+        <input
+          type="checkbox"
+          id="video-context-windows"
+          checked={generation.videoContextWindows}
+          onchange={(e) => {
+            generation.videoContextWindows = (e.currentTarget as HTMLInputElement).checked;
+            generation.saveSettings();
+          }}
+          class="h-4 w-4 accent-indigo-500 rounded"
+        />
+        <span>
+          {locale.t("generation.video.context_windows")}
+          <InfoTip text={locale.t("generation.video.context_windows_tip")} />
+        </span>
+      </label>
+
+      {#if generation.videoContextWindows}
+        <div class="grid grid-cols-2 gap-2">
+          <div>
+            <label
+              for="video-context-length"
+              class="flex items-center justify-between text-[11px] text-neutral-400 mb-1"
+            >
+              <span>
+                {locale.t("generation.video.context_length")}
+                <InfoTip text={locale.t("generation.video.context_length_tip")} />
+              </span>
+              <span class="tabular-nums">
+                <EditableValue
+                  value={ctxLength}
+                  min={ctxMinLength}
+                  max={ctxMaxLength}
+                  step={ctxStepLength}
+                  onchange={setContextLength}
+                />
+              </span>
+            </label>
+            <input
+              id="video-context-length"
+              type="range"
+              min={ctxMinLength}
+              max={ctxMaxLength}
+              step={ctxStepLength}
+              value={ctxLength}
+              oninput={(e) => setContextLength(Number((e.currentTarget as HTMLInputElement).value))}
+              class="w-full accent-indigo-500"
+            />
+          </div>
+          <div>
+            <label
+              for="video-context-overlap"
+              class="flex items-center justify-between text-[11px] text-neutral-400 mb-1"
+            >
+              <span>
+                {locale.t("generation.video.context_overlap")}
+                <InfoTip text={locale.t("generation.video.context_overlap_tip")} />
+              </span>
+              <span class="tabular-nums">
+                <EditableValue
+                  value={ctxOverlap}
+                  min={ctxMinOverlap}
+                  max={ctxMaxOverlap}
+                  step={ctxStepOverlap}
+                  onchange={setContextOverlap}
+                />
+              </span>
+            </label>
+            <input
+              id="video-context-overlap"
+              type="range"
+              min={ctxMinOverlap}
+              max={ctxMaxOverlap}
+              step={ctxStepOverlap}
+              value={ctxOverlap}
+              oninput={(e) => setContextOverlap(Number((e.currentTarget as HTMLInputElement).value))}
+              class="w-full accent-indigo-500"
+            />
+          </div>
+        </div>
+      {/if}
+    </div>
+  {/if}
 
   {#if isLtx}
     <!-- LTX-2.5 2-stage latent upscaling & sampling -->
@@ -3034,6 +3354,28 @@
             {/each}
           </select>
         </div>
+
+        {#if isWanS2v}
+          <div>
+            <label for="wan-audio-encoder" class="block text-[11px] text-neutral-400 mb-1">
+              {locale.t("generation.video.wan_s2v_audio_encoder")}
+            </label>
+            <select
+              id="wan-audio-encoder"
+              value={generation.videoAudioEncoder ?? ""}
+              onchange={(e) => {
+                generation.videoAudioEncoder = (e.currentTarget as HTMLSelectElement).value || null;
+                generation.saveSettings();
+              }}
+              class="w-full bg-neutral-800 border border-neutral-700 rounded px-2 py-1.5 text-xs text-neutral-100 focus:outline-none focus:border-indigo-500 transition-colors"
+            >
+              <option value="">{locale.t("common.none")}</option>
+              {#each models.audioEncoders as m (m)}
+                <option value={m}>{m}</option>
+              {/each}
+            </select>
+          </div>
+        {/if}
       </div>
 
       <div class="space-y-1 pt-1">
@@ -3554,6 +3896,57 @@
       <p class="text-[11px] text-red-400">
         {locale.t("generation.video.teacache_install_failed", { error: teacacheInstallError })}
       </p>
+    {/if}
+  </div>
+
+  <!-- EasyCache (ComfyUI v0.50.0) -->
+  <div class="space-y-2">
+    <div class="flex items-center gap-2">
+      <input
+        type="checkbox"
+        id="video-easycache-enabled"
+        bind:checked={generation.easycacheEnabled}
+        onchange={() => {
+          if (generation.easycacheEnabled) generation.videoTeacacheEnabled = false;
+          generation.saveSettings();
+        }}
+        disabled={generation.videoTeacacheEnabled}
+        class="w-4 h-4 accent-indigo-500 rounded disabled:opacity-40 disabled:cursor-not-allowed"
+      />
+      <label
+        for="video-easycache-enabled"
+        class="flex items-center text-xs {generation.videoTeacacheEnabled ? 'text-neutral-600' : 'text-neutral-400'}"
+      >
+        {locale.t("generation.sampler.easycache_label")}<InfoTip
+          text={locale.t("generation.sampler.easycache_tip")}
+        />
+      </label>
+    </div>
+
+    <div class="flex items-center gap-2">
+      <input
+        type="checkbox"
+        id="video-torch-compile-enabled"
+        bind:checked={generation.torchCompileEnabled}
+        onchange={() => generation.saveSettings()}
+        class="w-4 h-4 accent-indigo-500 rounded"
+      />
+      <label for="video-torch-compile-enabled" class="flex items-center text-xs text-neutral-400">
+        {locale.t("generation.sampler.torch_compile_label")}<InfoTip
+          text={locale.t("generation.sampler.torch_compile_tip")}
+        />
+      </label>
+    </div>
+    {#if generation.torchCompileEnabled}
+      <select
+        aria-label={locale.t("generation.sampler.torch_compile_backend")}
+        bind:value={generation.torchCompileBackend}
+        onchange={() => generation.saveSettings()}
+        class="w-full bg-neutral-800 border border-neutral-700 rounded-lg px-2 py-1.5 text-xs text-neutral-100 focus:outline-none focus:border-indigo-500 transition-colors"
+      >
+        <option value="inductor">{locale.t("generation.sampler.torch_compile_inductor")}</option>
+        <option value="cudagraphs">{locale.t("generation.sampler.torch_compile_cudagraphs")}</option>
+      </select>
     {/if}
   </div>
 

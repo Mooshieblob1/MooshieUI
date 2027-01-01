@@ -5,6 +5,7 @@ import {
 import { getAuthUser, isTauri } from "../utils/ipc.js";
 import { locale } from "./locale.svelte.js";
 import { splatLibrary } from "../utils/splatLibrary.js";
+import { BIREFNET_MODEL_SPEC } from "../utils/bgRemoval.js";
 import { parseSplatPly, plyVertexCount, toSplatBytes, type SplatData } from "../utils/splatPly.js";
 import { disposeMesh, glbFaceCount, parseGlb, type MeshData } from "../utils/glb.js";
 import { loadOutputImageForGenerationInput } from "../utils/galleryActions.js";
@@ -20,7 +21,6 @@ import type {
  */
 
 const COMFY_IDOL = "https://huggingface.co/Comfy-Org/Idol/resolve/edb29d75b656a4484306d564aace9a0627f5bab4";
-const COMFY_BIREFNET = "https://huggingface.co/Comfy-Org/BiRefNet/resolve/884af709e9b795d89dafbf97f29c8d6a2386f5c6";
 
 const COMFY_PIXAL3D = "https://huggingface.co/Comfy-Org/Pixal3D/resolve/f37641be376725d324c56626007cc477f1249a69";
 const COMFY_MOGE = "https://huggingface.co/Comfy-Org/MoGe/resolve/1484985258ba7ef45c314144fcf0e90924ffbf44";
@@ -55,7 +55,7 @@ export const IDOL_FILES: Model3DFile[] = [
   { part: "encoder", filename: "dino_v3_vit_h_bf16.safetensors", category: "clip_vision", url: `${COMFY_IDOL}/clip_vision/dino_v3_vit_h_bf16.safetensors`, sizeBytes: 1_681_247_696, sha256: "a29ef35101a16966972a0d50732a6f3a608ff7cfffb2afa9bbe9007cb842cc53" },
   { part: "decoder", filename: "idol_decoder_fp16.safetensors", category: "vae", url: `${COMFY_IDOL}/vae/idol_decoder_fp16.safetensors`, sizeBytes: 576_148_442, sha256: "6a146a1e6b2653f74422f7ea835eb8715c547c7de8fc4545051f15c247ae54a9" },
   { part: "vae", filename: "flux2-vae.safetensors", category: "vae", url: `${COMFY_IDOL}/vae/flux2-vae.safetensors`, sizeBytes: 336_211_292, sha256: "868fe7b343cc8f3a19dbcfcafbc3d5f888802be3f89bd81b65b3621a066ce8f3" },
-  { part: "background", filename: "birefnet.safetensors", category: "background_removal", url: `${COMFY_BIREFNET}/background_removal/birefnet.safetensors`, sizeBytes: 444_473_596, sha256: "9ab37426bf4de0567af6b5d21b16151357149139362e6e8992021b8ce356a154" },
+  BIREFNET_MODEL_SPEC,
 ];
 
 /** Comfy-Org's repackaged Pixal3D (Tencent ARC, MIT), TRELLIS.2 VAEs and MoGe 2, plus BiRefNet. */

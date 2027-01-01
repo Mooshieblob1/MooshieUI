@@ -9,6 +9,68 @@ use crate::comfyui::types::GenerationParams;
 pub const SEEDVR2_UNET_FILE: &str = "seedvr2_3b_int8_convrot.safetensors";
 pub const SEEDVR2_VAE_FILE: &str = "seedvr2_ema_vae_fp16.safetensors";
 
+/// Model files for ComfyUI v0.50.0 Kandinsky ImageSR 2.0 (`utility_kandinsky_imagesr_2_0_upscale_image`).
+pub const KANDINSKY_SR_UNET_FILE: &str = "Kandinsky-ImageSR-2.0-INT8-ConvRot.safetensors";
+pub const KANDINSKY_SR_VAE_FILE: &str = "ae.safetensors";
+pub const KANDINSKY_SR_VAE_SLOT: &str = "kandinsky_sr_vae";
+pub const KANDINSKY_SR_REQUIRED_NODES: &[&str] = &[
+    "KandinskyImageSRScheduler",
+    "SplitImageToTileList",
+    "ImageMergeTileList",
+    "ColorTransfer",
+    "ConditioningEmpty",
+];
+
+pub fn required_upscale_nodes(params: &GenerationParams) -> &'static [&'static str] {
+    if params.upscale_enabled && params.upscale_method == "kandinsky_sr" {
+        KANDINSKY_SR_REQUIRED_NODES
+    } else {
+        &[]
+    }
+}
+
+pub fn is_kandinsky_sr_unet(name: &str) -> bool {
+    let file = name
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or(name)
+        .to_ascii_lowercase();
+    file.contains("kandinsky")
+        && (file.contains("imagesr") || file.contains("-sr") || file.contains("_sr"))
+}
+
+pub fn resolve_kandinsky_sr_unet(candidates: &[String]) -> Option<String> {
+    let target_lower = KANDINSKY_SR_UNET_FILE.to_ascii_lowercase();
+    if let Some(exact) = candidates.iter().find(|c| {
+        let base = c.rsplit(['/', '\\']).next().unwrap_or(c);
+        base.eq_ignore_ascii_case(&target_lower)
+    }) {
+        return Some(exact.clone());
+    }
+    candidates.iter().find(|c| is_kandinsky_sr_unet(c)).cloned()
+}
+
+pub fn resolve_kandinsky_sr_vae(candidates: &[String]) -> Option<String> {
+    if let Some(exact) = candidates.iter().find(|c| {
+        let base = c.rsplit(['/', '\\']).next().unwrap_or(c);
+        base.eq_ignore_ascii_case(KANDINSKY_SR_VAE_FILE)
+    }) {
+        return Some(exact.clone());
+    }
+    candidates
+        .iter()
+        .find(|c| {
+            let base = c
+                .rsplit(['/', '\\'])
+                .next()
+                .unwrap_or(c)
+                .to_ascii_lowercase();
+            (base.starts_with("ae.") || base.starts_with("ae_") || base.contains("flux"))
+                && base.ends_with(".safetensors")
+        })
+        .cloned()
+}
+
 /// True when the upscale pass only resizes in pixel space (`"model"` or
 /// `"algorithmic"`) with effectively zero denoise, needing no latent encode,
 /// checkpoint, or KSampler pass.
@@ -38,6 +100,9 @@ pub fn append_upscale_chain(
 ) -> (String, u32) {
     if params.upscale_method == "seedvr2" {
         return append_seedvr2_chain(result, params, seed);
+    }
+    if params.upscale_method == "kandinsky_sr" {
+        return append_kandinsky_sr_chain(result, params);
     }
 
     let refiner_model = result.refiner_model();
@@ -506,6 +571,244 @@ pub(super) fn seedvr2_restore(
     (postprocess_id, 0)
 }
 
+/// Kandinsky ImageSR 2.0 tiled diffusion restoration chain matching ComfyUI v0.50.0
+/// `utility_kandinsky_imagesr_2_0_upscale_image.json`.
+fn append_kandinsky_sr_chain(
+    result: &mut WorkflowResult,
+    params: &GenerationParams,
+) -> (String, u32) {
+    let scale = if params.upscale_scale.is_finite() {
+        params.upscale_scale.clamp(1.0, 4.0)
+    } else {
+        2.0
+    };
+    let creativity = if params.upscale_creativity.is_finite() {
+        params.upscale_creativity.clamp(0.0, 8.0)
+    } else {
+        4.0
+    };
+    let tile_size = if params.upscale_tile_size == 0 {
+        1024
+    } else {
+        params.upscale_tile_size.clamp(512, 2048)
+    };
+    let overlap = (tile_size / 4).clamp(64, 512);
+    let unet_name = params
+        .upscale_model
+        .as_deref()
+        .filter(|m| is_kandinsky_sr_unet(m))
+        .unwrap_or(KANDINSKY_SR_UNET_FILE);
+    let vae_name = params
+        .architecture_files
+        .get(KANDINSKY_SR_VAE_SLOT)
+        .map(String::as_str)
+        .filter(|v| !v.trim().is_empty())
+        .unwrap_or(KANDINSKY_SR_VAE_FILE);
+
+    let next_id = &mut result.next_id;
+    let workflow = &mut result.workflow;
+
+    let unet_id = next_id.to_string();
+    workflow.insert(
+        unet_id.clone(),
+        json!({
+            "class_type": "UNETLoader",
+            "inputs": {
+                "unet_name": unet_name,
+                "weight_dtype": "default"
+            }
+        }),
+    );
+    *next_id += 1;
+
+    let vae_id = next_id.to_string();
+    workflow.insert(
+        vae_id.clone(),
+        json!({
+            "class_type": "VAELoader",
+            "inputs": {
+                "vae_name": vae_name
+            }
+        }),
+    );
+    *next_id += 1;
+
+    let scale_by_id = next_id.to_string();
+    workflow.insert(
+        scale_by_id.clone(),
+        json!({
+            "class_type": "ImageScaleBy",
+            "inputs": {
+                "image": [result.image_output.0.clone(), result.image_output.1],
+                "upscale_method": "bicubic",
+                "scale_by": scale
+            }
+        }),
+    );
+    *next_id += 1;
+
+    let size_id = next_id.to_string();
+    workflow.insert(
+        size_id.clone(),
+        json!({
+            "class_type": "GetImageSize",
+            "inputs": {
+                "image": [scale_by_id.clone(), 0]
+            }
+        }),
+    );
+    *next_id += 1;
+
+    let split_id = next_id.to_string();
+    workflow.insert(
+        split_id.clone(),
+        json!({
+            "class_type": "SplitImageToTileList",
+            "inputs": {
+                "image": [scale_by_id.clone(), 0],
+                "tile_width": tile_size,
+                "tile_height": tile_size,
+                "overlap": overlap
+            }
+        }),
+    );
+    *next_id += 1;
+
+    let encode_id = next_id.to_string();
+    workflow.insert(
+        encode_id.clone(),
+        json!({
+            "class_type": "VAEEncode",
+            "inputs": {
+                "pixels": [split_id, 0],
+                "vae": [vae_id.clone(), 0]
+            }
+        }),
+    );
+    *next_id += 1;
+
+    let empty_cond_id = next_id.to_string();
+    workflow.insert(
+        empty_cond_id.clone(),
+        json!({
+            "class_type": "ConditioningEmpty",
+            "inputs": {}
+        }),
+    );
+    *next_id += 1;
+
+    let guider_id = next_id.to_string();
+    workflow.insert(
+        guider_id.clone(),
+        json!({
+            "class_type": "BasicGuider",
+            "inputs": {
+                "model": [unet_id, 0],
+                "conditioning": [empty_cond_id, 0]
+            }
+        }),
+    );
+    *next_id += 1;
+
+    let disable_noise_id = next_id.to_string();
+    workflow.insert(
+        disable_noise_id.clone(),
+        json!({
+            "class_type": "DisableNoise",
+            "inputs": {}
+        }),
+    );
+    *next_id += 1;
+
+    let sampler_select_id = next_id.to_string();
+    workflow.insert(
+        sampler_select_id.clone(),
+        json!({
+            "class_type": "KSamplerSelect",
+            "inputs": {
+                "sampler_name": "euler"
+            }
+        }),
+    );
+    *next_id += 1;
+
+    let scheduler_id = next_id.to_string();
+    workflow.insert(
+        scheduler_id.clone(),
+        json!({
+            "class_type": "KandinskyImageSRScheduler",
+            "inputs": {
+                "scale": scale,
+                "creativity": creativity
+            }
+        }),
+    );
+    *next_id += 1;
+
+    let sampler_id = next_id.to_string();
+    workflow.insert(
+        sampler_id.clone(),
+        json!({
+            "class_type": "SamplerCustomAdvanced",
+            "inputs": {
+                "noise": [disable_noise_id, 0],
+                "guider": [guider_id, 0],
+                "sampler": [sampler_select_id, 0],
+                "sigmas": [scheduler_id, 0],
+                "latent_image": [encode_id, 0]
+            }
+        }),
+    );
+    *next_id += 1;
+
+    let decode_id = next_id.to_string();
+    workflow.insert(
+        decode_id.clone(),
+        json!({
+            "class_type": "VAEDecode",
+            "inputs": {
+                "samples": [sampler_id, 0],
+                "vae": [vae_id, 0]
+            }
+        }),
+    );
+    *next_id += 1;
+
+    let merge_id = next_id.to_string();
+    workflow.insert(
+        merge_id.clone(),
+        json!({
+            "class_type": "ImageMergeTileList",
+            "inputs": {
+                "image_list": [decode_id, 0],
+                "final_width": [size_id.clone(), 0],
+                "final_height": [size_id, 1],
+                "overlap": overlap,
+                "blend_mode": "hann"
+            }
+        }),
+    );
+    *next_id += 1;
+
+    let color_transfer_id = next_id.to_string();
+    workflow.insert(
+        color_transfer_id.clone(),
+        json!({
+            "class_type": "ColorTransfer",
+            "inputs": {
+                "image_target": [merge_id, 0],
+                "image_ref": [scale_by_id, 0],
+                "method": "wavelet",
+                "source_stats": "per_frame",
+                "strength": 1.0
+            }
+        }),
+    );
+    *next_id += 1;
+
+    (color_transfer_id, 0)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -664,5 +967,116 @@ mod tests {
                 "unexpected {class}"
             );
         }
+    }
+
+    #[test]
+    fn kandinsky_sr_builds_official_tiled_diffusion_graph_and_clamps_bounds() {
+        let mut params = seedvr2_params();
+        params.upscale_method = "kandinsky_sr".to_string();
+        params.upscale_scale = 6.0;
+        params.upscale_creativity = 12.0;
+        params.upscale_tile_size = 256;
+        params.upscale_model = Some("4x-UltraSharp.pth".to_string());
+
+        let mut result = base_result();
+        let (out_id, out_port) = append_upscale_chain(&mut result, &params, 42);
+        assert_eq!(out_port, 0);
+        assert_eq!(result.workflow[&out_id]["class_type"], "ColorTransfer");
+
+        for class in KANDINSKY_SR_REQUIRED_NODES {
+            assert_eq!(nodes_of_type(&result, class).len(), 1, "missing {class}");
+        }
+        for class in [
+            "UNETLoader",
+            "VAELoader",
+            "ImageScaleBy",
+            "GetImageSize",
+            "VAEEncode",
+            "BasicGuider",
+            "DisableNoise",
+            "KSamplerSelect",
+            "SamplerCustomAdvanced",
+            "VAEDecode",
+        ] {
+            assert_eq!(nodes_of_type(&result, class).len(), 1, "missing {class}");
+        }
+
+        // Non-Kandinsky upscale_model must fall back to KANDINSKY_SR_UNET_FILE.
+        let unet = nodes_of_type(&result, "UNETLoader")[0];
+        assert_eq!(unet["inputs"]["unet_name"], KANDINSKY_SR_UNET_FILE);
+        assert_eq!(unet["inputs"]["weight_dtype"], "default");
+
+        let vae = nodes_of_type(&result, "VAELoader")[0];
+        assert_eq!(vae["inputs"]["vae_name"], KANDINSKY_SR_VAE_FILE);
+
+        let scale_by = nodes_of_type(&result, "ImageScaleBy")[0];
+        assert_eq!(scale_by["inputs"]["upscale_method"], "bicubic");
+        assert_eq!(scale_by["inputs"]["scale_by"], 4.0);
+
+        let split = nodes_of_type(&result, "SplitImageToTileList")[0];
+        assert_eq!(split["inputs"]["tile_width"], 512);
+        assert_eq!(split["inputs"]["tile_height"], 512);
+        assert_eq!(split["inputs"]["overlap"], 128);
+
+        let sched = nodes_of_type(&result, "KandinskyImageSRScheduler")[0];
+        assert_eq!(sched["inputs"]["scale"], 4.0);
+        assert_eq!(sched["inputs"]["creativity"], 8.0);
+
+        let merge = nodes_of_type(&result, "ImageMergeTileList")[0];
+        assert_eq!(merge["inputs"]["blend_mode"], "hann");
+        assert_eq!(merge["inputs"]["overlap"], 128);
+        assert_eq!(merge["inputs"]["final_width"][1], 0);
+        assert_eq!(merge["inputs"]["final_height"][1], 1);
+
+        let color = nodes_of_type(&result, "ColorTransfer")[0];
+        assert_eq!(color["inputs"]["method"], "wavelet");
+        assert_eq!(color["inputs"]["source_stats"], "per_frame");
+        assert_eq!(color["inputs"]["strength"], 1.0);
+        let ref_id = color["inputs"]["image_ref"][0].as_str().unwrap();
+        assert_eq!(result.workflow[ref_id]["class_type"], "ImageScaleBy");
+    }
+
+    #[test]
+    fn kandinsky_sr_resolves_custom_installed_unet_and_vae() {
+        let candidates = vec![
+            "flux1-dev.safetensors".to_string(),
+            "custom/Kandinsky-ImageSR-2.0-BF16.safetensors".to_string(),
+        ];
+        assert_eq!(
+            resolve_kandinsky_sr_unet(&candidates).as_deref(),
+            Some("custom/Kandinsky-ImageSR-2.0-BF16.safetensors")
+        );
+        let vaes = vec![
+            "sdxl_vae.safetensors".to_string(),
+            "flux/ae.safetensors".to_string(),
+        ];
+        assert_eq!(
+            resolve_kandinsky_sr_vae(&vaes).as_deref(),
+            Some("flux/ae.safetensors")
+        );
+
+        let mut params = seedvr2_params();
+        params.upscale_method = "kandinsky_sr".to_string();
+        params.upscale_creativity = 3.5;
+        params.upscale_model = Some("custom/Kandinsky-ImageSR-2.0-BF16.safetensors".to_string());
+        params.architecture_files.insert(
+            KANDINSKY_SR_VAE_SLOT.to_string(),
+            "flux/ae.safetensors".to_string(),
+        );
+
+        let mut result = base_result();
+        append_upscale_chain(&mut result, &params, 42);
+        assert_eq!(
+            nodes_of_type(&result, "UNETLoader")[0]["inputs"]["unet_name"],
+            "custom/Kandinsky-ImageSR-2.0-BF16.safetensors"
+        );
+        assert_eq!(
+            nodes_of_type(&result, "VAELoader")[0]["inputs"]["vae_name"],
+            "flux/ae.safetensors"
+        );
+        assert_eq!(
+            nodes_of_type(&result, "KandinskyImageSRScheduler")[0]["inputs"]["creativity"],
+            3.5
+        );
     }
 }

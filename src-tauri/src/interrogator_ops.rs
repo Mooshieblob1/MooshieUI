@@ -378,6 +378,138 @@ pub fn unload_all_blocking(state: &Arc<AppState>) {
     }
 }
 
+/// Format an [`InterrogationResult`] into a comma-separated prompt string.
+pub fn format_interrogation_tags_text(result: &InterrogationResult) -> String {
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut ordered: Vec<&str> = Vec::new();
+    for tag in result
+        .character_tags
+        .iter()
+        .chain(result.copyright_tags.iter())
+        .chain(result.artist_tags.iter())
+        .chain(result.general_tags.iter())
+    {
+        let trimmed = tag.name.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if seen.insert(trimmed.to_ascii_lowercase()) {
+            ordered.push(trimmed);
+        }
+    }
+    ordered.join(", ")
+}
+
+/// Run local/hybrid tagger interrogation without requiring a Tauri `AppHandle`
+/// (usable in both desktop and headless server builds, e.g. MCP).
+pub async fn interrogate_tags_headless(
+    state: &Arc<AppState>,
+    image_bytes: &[u8],
+    general_threshold: Option<f32>,
+    character_threshold: Option<f32>,
+) -> Result<InterrogationResult, AppError> {
+    let (
+        model_id,
+        venv_path,
+        custom_models,
+        cfg_general_threshold,
+        cfg_character_threshold,
+        artist_threshold,
+    ) = {
+        let cfg = state.config.read().await;
+        (
+            cfg.interrogator_model.clone(),
+            cfg.venv_path.clone(),
+            cfg.interrogator_custom_models.clone(),
+            cfg.interrogator_general_threshold,
+            cfg.interrogator_character_threshold,
+            cfg.interrogator_detect_artists
+                .then_some(cfg.interrogator_artist_threshold),
+        )
+    };
+
+    let root_dir = { state.interrogator.read().await.root_dir() };
+    let model_dir = crate::interrogator::resolve_model_dir(&model_id, &root_dir, &custom_models)?;
+    let is_custom = custom_models.iter().any(|m| m.id == model_id);
+    let needs_ort = artist_threshold.is_some()
+        || is_custom
+        || find_model(&model_id)
+            .map(|m| !m.family.is_python())
+            .unwrap_or(true);
+
+    if !is_custom {
+        if model_id == crate::kaloscope::MODEL_ID {
+            if !crate::kaloscope::is_downloaded_at(&root_dir) {
+                crate::kaloscope::ensure_downloaded_headless_at(&state.http_client, &root_dir)
+                    .await?;
+            }
+        } else if !crate::interrogator::is_model_id_downloaded_at(&model_id, &model_dir) {
+            crate::interrogator::ensure_model_downloaded_headless_at(
+                &state.http_client,
+                &model_dir,
+                &model_id,
+            )
+            .await?;
+        }
+    }
+    if needs_ort && !crate::interrogator::is_ort_library_present_at(&root_dir) {
+        crate::interrogator::ensure_ort_library_headless_at(&state.http_client, &root_dir).await?;
+    }
+    if artist_threshold.is_some() && !crate::kaloscope::is_downloaded_at(&root_dir) {
+        crate::kaloscope::ensure_downloaded_headless_at(&state.http_client, &root_dir).await?;
+    }
+
+    let general = general_threshold
+        .unwrap_or(cfg_general_threshold)
+        .clamp(0.05, 0.99);
+    let character = character_threshold
+        .unwrap_or(cfg_character_threshold)
+        .clamp(0.05, 0.99);
+    let thresholds = CategoryThresholds {
+        general,
+        character,
+        copyright: 0.5,
+        artist: 0.5,
+        meta: general,
+        rating: 0.0,
+    };
+
+    let state_clone = Arc::clone(state);
+    let bytes = image_bytes.to_vec();
+    tokio::task::spawn_blocking(move || {
+        run_hybrid_interrogation_blocking(
+            &state_clone,
+            &venv_path,
+            &model_id,
+            model_dir,
+            &bytes,
+            thresholds,
+            artist_threshold,
+            crate::kaloscope::MAX_ARTISTS,
+        )
+    })
+    .await
+    .map_err(|e| AppError::InterrogatorError(format!("Interrogation task panicked: {e}")))?
+}
+
+/// Describe an image in natural language without requiring a Tauri `AppHandle`
+/// (usable in both desktop and headless server builds, e.g. MCP).
+pub async fn interrogate_describe_headless(
+    state: &Arc<AppState>,
+    image_bytes: &[u8],
+    length: Option<&str>,
+) -> Result<String, AppError> {
+    let frame = crate::prompt_assistant::vision::Frame::Bytes(Arc::new(image_bytes.to_vec()));
+    let vision_image = frame.encode().await?;
+    let parsed_length = crate::prompt_assistant::describe::Length::parse(length);
+    crate::prompt_assistant::describe::describe_image_headless(
+        state,
+        &[vision_image],
+        parsed_length,
+    )
+    .await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

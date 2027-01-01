@@ -92,7 +92,9 @@
     !(
       localUpscaleArmed &&
       !localFacesArmed &&
-      (generation.upscaleMethod === "seedvr2" || generation.upscaleDenoise <= 0.001)
+      (generation.upscaleMethod === "seedvr2" ||
+        generation.upscaleMethod === "kandinsky_sr" ||
+        generation.upscaleDenoise <= 0.001)
     ),
   );
   const bothPassesArmed = $derived(localUpscaleArmed && naiFacesArmed);

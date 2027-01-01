@@ -96,7 +96,7 @@ export type GenerationMode = "txt2img" | "img2img" | "inpainting" | "outpainting
  * reference-image graph. Each variant needs its own diffusion model file.
  */
 export type VideoEngine = "minimax_h3" | "ltx25" | "wan22" | "pan2";
-export type VideoWanMode = "t2v" | "i2v" | "ti2v_5b";
+export type VideoWanMode = "t2v" | "i2v" | "ti2v_5b" | "s2v";
 export type VideoVariant = "fl2va" | "ref2va";
 export type VideoAcceleration = "standard" | "turbo";
 export type VideoTurboPreset =
@@ -138,6 +138,8 @@ export interface NovelAiCharacter {
   /** Normalised 0..1 grid centre. Only sent when `use_coords` is on. */
   center: NovelAiCoord;
   enabled: boolean;
+  /** Frontend-only provenance: saved MooshieUI character id bound to this box. */
+  source_character_id?: string;
 }
 
 export interface NovelAiVibe {
@@ -206,6 +208,52 @@ export interface NovelAiDirectorReference {
   sheet_y?: number | null;
   /** Relative size fraction (`0.20..1.35`) on the combined multi-character sheet. */
   sheet_scale?: number | null;
+  /** Frontend-only: temporary stitched PR generated on Enhance apply. */
+  stitched_temporary?: boolean;
+  /** Frontend-only: ordered saved character ids (or null for unsaved) in a stitched PR. */
+  stitched_character_ids?: (string | null)[];
+  /** Frontend-only: ordered character labels in a stitched PR. */
+  stitched_character_labels?: string[];
+}
+
+export interface StitchCharacterShot {
+  label: string;
+  positive_prompt: string;
+  negative_prompt: string;
+  character_prompt?: string | null;
+  character_negative?: string | null;
+  guide_references: NovelAiDirectorReference[];
+}
+
+export interface StitchCharacterPrRequest {
+  stitch_id: string;
+  model: string;
+  steps: number;
+  cfg: number;
+  sampler: string;
+  noise_schedule: string;
+  cfg_rescale: number;
+  quality_toggle: boolean;
+  quality_preset: number;
+  uc_preset: number;
+  legacy_uc: boolean;
+  shots: StitchCharacterShot[];
+}
+
+export interface StitchPrStatusEvent {
+  stitch_id: string;
+  phase: "generating" | "stitching" | "done" | "cancelled" | "error";
+  current: number;
+  total: number;
+  label: string;
+  error?: string | null;
+}
+
+export interface StitchPrResult {
+  image: string;
+  width: number;
+  height: number;
+  count: number;
 }
 
 /**
@@ -496,6 +544,7 @@ export interface GenerationParams {
   /** Post-model-upscale downscale ratio (<= 1.0) applied when the target-scale cap is
    *  enabled, so the diffusion refine pass never runs at more than the requested scale. */
   upscale_model_downscale_ratio: number;
+  upscale_creativity?: number;
   upscale_denoise: number;
   upscale_steps: number;
   upscale_tile_size: number;
@@ -514,6 +563,13 @@ export interface GenerationParams {
   sparse_attention_keep_percent?: number;
   sparse_attention_tau?: number;
   sparse_attention_ref_only?: boolean;
+  easycache_enabled?: boolean;
+  easycache_threshold?: number;
+  easycache_start?: number;
+  easycache_end?: number;
+  torch_compile_enabled?: boolean;
+  torch_compile_backend?: TorchCompileBackend;
+  seamless_tiling?: SeamlessTilingMode;
   /** FluxGuidance value (Flux Dev / Flux 2 Klein only). Default 3.5. */
   flux_guidance?: number;
   /** "Refine" mode: skip the main img2img sampler and feed the loaded image
@@ -539,6 +595,7 @@ export interface GenerationParams {
   /** Reuse the positive prompt for each detected face instead of a generic prompt. */
   facefix_auto_prompt: boolean;
   controlnet: ControlNetPayload | null;
+  controlnets?: ControlNetPayload[];
   model_architecture: string;
   is_sdxl_like?: boolean;
   is_vpred_model?: boolean;
@@ -711,6 +768,11 @@ export interface GenerationParams {
   video_two_stage_upscale?: boolean;
   video_wan_dual_expert?: boolean;
   video_wan_mode?: VideoWanMode;
+  video_context_windows?: boolean;
+  video_context_length?: number | null;
+  video_context_overlap?: number | null;
+  video_audio_input?: string | null;
+  video_audio_encoder?: string | null;
   /** Comfy Partner image controls (`comfy-partner:*` checkpoints). */
   comfy_partner_quality?: string;
   comfy_partner_resolution?: string;
@@ -1403,6 +1465,8 @@ export interface OpenRouterKeyStatus {
 export type CloudProviderId = "elevenlabs" | "fal" | "segmind" | "comfy";
 
 export type SparseAttentionMode = "" | "spark-attn" | "sol-attn" | "vsa";
+export type TorchCompileBackend = "inductor" | "cudagraphs";
+export type SeamlessTilingMode = "off" | "both" | "x" | "y";
 
 export type ComfyH3Model =
   | "minimax_h3"

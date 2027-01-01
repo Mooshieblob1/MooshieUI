@@ -85,6 +85,7 @@ fn generate_image_schema() -> Value {
                 },
                 "transparent_background": { "type": "boolean", "description": "Ask for a see-through (RGBA) background, for logos, stickers and design assets. Only models that support it (Ming-Image Design) use it. Default: the setup's." },
                 "self_correction": { "type": "boolean", "description": "Enable iterative self-correction review passes (up to 5). Only SenseNova U1.6 uses it. Default: the setup's." },
+                "seamless_tiling": { "type": "string", "enum": ["off", "both", "x", "y"], "description": "Wrap diffusion and VAE layers for seamless tileable textures (`off`, `both`, `x`, or `y`). Requires ComfyUI v0.50.0+. Default: the setup's." },
                 "wait": { "type": "boolean", "description": "Default true." },
                 "include_images": { "type": "boolean", "description": "Return image previews. Default true." }
             }
@@ -139,7 +140,7 @@ pub fn definitions() -> Value {
         json!({
             "name": "list_models",
             "title": "List models",
-            "description": "List installed model files. Checkpoints and diffusion models marked has_setup can be passed to generate_image; LoRAs can be added to any generation. music lists installed local music models, text encoders, and VAEs for YuE2, ACE-Step 1.5, and MiniMax Music 3.",
+            "description": "List installed model files. Checkpoints and diffusion models marked has_setup can be passed to generate_image; LoRAs can be added to any generation. music lists installed local music models, text encoders, and VAEs for YuE2, ACE Music V1 Flash, ACE-Step 1.5, and MiniMax Music 3.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -154,28 +155,43 @@ pub fn definitions() -> Value {
         json!({
             "name": "generate_music",
             "title": "Generate music",
-            "description": "Generate a song locally using YuE2, ACE-Step 1.5, or MiniMax Music 3 (the MooshieUI Music page backend). Describe the style; add lyrics for vocals or leave them out for instrumental music. The FLAC (plus any planned ABC score on YuE2) is saved on the MooshieUI machine and its path returned. Songs take seconds to minutes: this waits up to 10 minutes unless wait is false; then poll get_job.",
+            "description": "Generate a song locally using YuE2, ACE Music V1 Flash, ACE-Step 1.5, or MiniMax Music 3 (the MooshieUI Music page backend). Describe the style; add lyrics for vocals or leave them out for instrumental music. The FLAC (plus any planned ABC score on YuE2 or ACE Music V1 Flash) is saved on the MooshieUI machine and its path returned. Songs take seconds to minutes: this waits up to 10 minutes unless wait is false; then poll get_job.",
             "inputSchema": {
                 "type": "object",
                 "required": ["style"],
                 "properties": {
                     "style": { "type": "string", "description": "Genre, instruments, mood, tempo and vocal type, e.g. \"upbeat synthpop, female vocals, 120 bpm, bright analog synths\"." },
                     "lyrics": { "type": "string", "description": "Song lyrics. Section tags such as [verse] and [chorus] on their own lines help structure. Omit for instrumental music." },
-                    "engine": { "type": "string", "enum": ["yue2", "ace_step_15", "minimax_music_3"], "description": "Local music engine. Defaults to yue2 (or the first installed engine if YuE2 is unavailable)." },
-                    "duration_seconds": { "type": "number", "minimum": 1, "maximum": 1000, "description": "Maximum length in seconds (1-360 for YuE2 and MiniMax Music 3; 1-1000 for ACE-Step 1.5). Default 120." },
+                    "engine": { "type": "string", "enum": ["yue2", "ace_music_flash", "ace_step_15", "minimax_music_3"], "description": "Local music engine. Defaults to yue2 (or the first installed engine if YuE2 is unavailable)." },
+                    "duration_seconds": { "type": "number", "minimum": 1, "maximum": 1000, "description": "Maximum length in seconds (1-360 for YuE2 and MiniMax Music 3; 1-600 for ACE Music V1 Flash; 1-1000 for ACE-Step 1.5). Default 120." },
                     "checkpoint": { "type": "string", "description": "Music checkpoint or diffusion model filename from list_models (category music). Default: auto-picked for the chosen engine." },
                     "text_encoder": { "type": "string", "description": "ACE-Step 1.5 split or MiniMax Music 3 primary text encoder filename (auto-picked when omitted)." },
                     "text_encoder_2": { "type": "string", "description": "Optional ACE-Step 1.5 split secondary LM encoder filename (e.g. qwen_1.7b_ace15.safetensors or qwen_4b_ace15.safetensors; auto-picked when omitted)." },
                     "vae": { "type": "string", "description": "ACE-Step 1.5 split or MiniMax Music 3 VAE filename (auto-picked when omitted)." },
+                    "render_with_yue2": { "type": "boolean", "description": "ACE Music V1 Flash only: convert the planned Flash score/conditioning into audio using YuE2 on the same worker. Default false." },
+                    "yue2_checkpoint": { "type": "string", "description": "ACE Music V1 Flash with render_with_yue2: YuE2 renderer checkpoint filename (auto-picked when omitted)." },
                     "bpm": { "type": "integer", "minimum": 10, "maximum": 300, "description": "ACE-Step 1.5 tempo in BPM. Default 120." },
                     "timesignature": { "type": "string", "enum": ["2", "3", "4", "6"], "description": "ACE-Step 1.5 time signature numerator (2/4, 3/4, 4/4, 6/4). Default 4." },
                     "language": { "type": "string", "description": "ACE-Step 1.5 vocal language code (e.g. en, ja, zh, es, unknown). Default en." },
                     "keyscale": { "type": "string", "description": "ACE-Step 1.5 musical key and mode (e.g. \"C major\", \"E minor\", \"Db major\"). Default \"C major\"." },
                     "generate_audio_codes": { "type": "boolean", "description": "ACE-Step 1.5: enable the LM audio-code generator for higher musical coherence. Default true." },
                     "dit_cfg": { "type": "number", "minimum": 0, "maximum": 30, "description": "DiT sampler CFG override for ACE-Step 1.5 (default 1.0 for turbo) and MiniMax Music 3 (default 1.7)." },
-                    "planning": { "type": "string", "enum": ["full", "melody", "off"], "description": "YuE2 only: full plans melody and chords as an ABC score first (default), melody plans only the melody, off skips planning." },
-                    "score": { "type": "string", "description": "YuE2 only: ABC notation score for the song to follow (needs planning full or melody)." },
-                    "steps": { "type": "integer", "minimum": 1, "maximum": 100, "description": "Sampler steps. Defaults: 32 (YuE2), 8 (ACE-Step 1.5 turbo), 50 (ACE-Step 1.5 base/sft), 30 (MiniMax Music 3)." },
+                    "loras": {
+                        "type": "array",
+                        "maxItems": 10,
+                        "description": "ACE-Step 1.5 only: LoRA models to apply before AuraFlow sampling.",
+                        "items": {
+                            "type": "object",
+                            "required": ["name"],
+                            "properties": {
+                                "name": { "type": "string", "description": "LoRA filename from list_models." },
+                                "strength": { "type": "number", "description": "Default 1." }
+                            }
+                        }
+                    },
+                    "planning": { "type": "string", "enum": ["full", "melody", "off"], "description": "YuE2 and ACE Music V1 Flash: full plans melody and chords as an ABC score first (default), melody plans only the melody, off skips planning." },
+                    "score": { "type": "string", "description": "YuE2 and ACE Music V1 Flash: ABC notation score for the song to follow (needs planning full or melody)." },
+                    "steps": { "type": "integer", "minimum": 1, "maximum": 100, "description": "Sampler steps. Defaults: 32 (YuE2), 15 (ACE Music V1 Flash), 8 (ACE-Step 1.5 turbo), 50 (ACE-Step 1.5 base/sft), 30 (MiniMax Music 3)." },
                     "seed": { "type": "integer", "description": "Omit or -1 for random." },
                     "wait": { "type": "boolean", "description": "Default true." },
                     "include_audio": { "type": "boolean", "description": "Embed the FLAC in the result (up to 16 MB). Default false." }
@@ -420,7 +436,7 @@ pub fn definitions() -> Value {
         json!({
             "name": "upscale_image",
             "title": "Upscale image",
-            "description": "Upscale a gallery image (or a base64 image) and refine it with a local model, SeedVR2 restoration, or pure pixel upscale (`denoise: 0`). Uses the setup of the model that made the image when it has one, else the given or most recent local setup, and the image's own prompt to guide the refine.",
+            "description": "Upscale a gallery image (or a base64 image) and refine it with a local model, SeedVR2 restoration, Kandinsky ImageSR 2.0, or pure pixel upscale (`denoise: 0`). Uses the setup of the model that made the image when it has one, else the given or most recent local setup, and the image's own prompt to guide the refine.",
             "inputSchema": {
                 "type": "object",
                 "required": ["image"],
@@ -428,12 +444,29 @@ pub fn definitions() -> Value {
                     "image": { "type": "string", "description": "Gallery filename, or base64 / data URL." },
                     "scale": { "type": "number", "minimum": 1, "maximum": 4, "description": "Default 2." },
                     "denoise": { "type": "number", "minimum": 0, "maximum": 1, "description": "Refine strength (0 for pure pixel upscale). Default: the setup's upscale denoise." },
-                    "method": { "type": "string", "enum": ["model", "algorithmic", "seedvr2"], "description": "Upscale method. Default: the setup's method (or model when upscale_model is given)." },
+                    "method": { "type": "string", "enum": ["model", "algorithmic", "seedvr2", "kandinsky_sr"], "description": "Upscale method. Default: the setup's method (or model when upscale_model is given)." },
+                    "creativity": { "type": "number", "minimum": 0, "maximum": 8, "description": "Kandinsky ImageSR 2.0 creativity (0 to 8, default 4.0)." },
                     "upscale_model": { "type": "string", "description": "Upscale model file (list_models category upscale_models). Default: the setup's." },
                     "model": { "type": "string", "description": "Local model setup to refine with." },
                     "prompt": { "type": "string", "description": "Replaces the image's own prompt for the refine pass." },
                     "seed": { "type": "integer" },
                     "wait": { "type": "boolean", "description": "Default true." },
+                    "include_images": { "type": "boolean", "description": "Default true." },
+                    "link_hours": { "type": "integer", "minimum": 1, "maximum": 168 }
+                }
+            }
+        }),
+        json!({
+            "name": "remove_background",
+            "title": "Remove background",
+            "description": "Remove the background from a gallery image or base64/data URL locally via ComfyUI v0.50.0 (`LoadBackgroundRemovalModel` / `RemoveBackground` / `BiRefNet`). Saves the transparent RGBA PNG to the MooshieUI gallery and returns a preview and download link.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["image"],
+                "properties": {
+                    "image": { "type": "string", "description": "Gallery filename, or base64 / data URL." },
+                    "resolution": { "type": "integer", "minimum": 256, "maximum": 4096, "description": "Processing resolution (256..4096, rounded to multiple of 32). Default 1024." },
+                    "model": { "type": "string", "description": "Background removal model filename (default auto-picks birefnet.safetensors if installed)." },
                     "include_images": { "type": "boolean", "description": "Default true." },
                     "link_hours": { "type": "integer", "minimum": 1, "maximum": 168 }
                 }
@@ -492,6 +525,41 @@ pub fn definitions() -> Value {
                 }
             }
         }),
+        json!({
+            "name": "semantic_search_gallery",
+            "title": "Semantic gallery search",
+            "description": "Search the owner's gallery semantically by natural-language meaning (query) or visual similarity (image: gallery filename or base64/data URL) using the local CLIP index. Filters by board, favourites_only, and min_rating, returning ranked hits with similarity scores, metadata, and download links.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "query": { "type": "string", "description": "Natural-language text search query (mutually exclusive with image)." },
+                    "image": { "type": "string", "description": "Reference gallery filename, or base64 / data URL to find visually similar gallery images (mutually exclusive with query)." },
+                    "limit": { "type": "integer", "minimum": 1, "maximum": 50, "description": "Maximum results (1 to 50). Default 10." },
+                    "board": { "type": "string", "description": "Gallery board name (or Unsorted for unboarded images)." },
+                    "favourites_only": { "type": "boolean", "description": "Only include favourited images." },
+                    "min_rating": { "type": "integer", "minimum": 0, "maximum": 5, "description": "Minimum star rating (0 to 5)." },
+                    "link_hours": { "type": "integer", "minimum": 1, "maximum": 168 }
+                }
+            },
+            "annotations": { "readOnlyHint": true }
+        }),
+        json!({
+            "name": "interrogate_image",
+            "title": "Interrogate image",
+            "description": "Inspect an image and extract Danbooru/e621 tags (mode \"tags\", default) or a natural-language prompt description (mode \"describe\") using MooshieUI's local tagger or vision assistant.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["image"],
+                "properties": {
+                    "image": { "type": "string", "description": "Gallery filename, or base64 / data URL." },
+                    "mode": { "type": "string", "enum": ["tags", "describe"], "description": "Default \"tags\". \"tags\" runs the tagger (and artist detector when enabled); \"describe\" generates a natural-language description." },
+                    "general_threshold": { "type": "number", "minimum": 0.05, "maximum": 0.99, "description": "Confidence threshold for general/meta tags when mode is \"tags\"." },
+                    "character_threshold": { "type": "number", "minimum": 0.05, "maximum": 0.99, "description": "Confidence threshold for character tags when mode is \"tags\"." },
+                    "length": { "type": "string", "enum": ["short", "detailed"], "description": "Description length when mode is \"describe\". Default \"detailed\"." }
+                }
+            },
+            "annotations": { "readOnlyHint": true }
+        }),
     ])
 }
 
@@ -538,12 +606,15 @@ pub async fn call(
         "generate_image" => generate_image(state, args, ctx).await,
         "edit_image" => edit_image(state, args, ctx).await,
         "upscale_image" => upscale_image(state, args, ctx).await,
+        "remove_background" => remove_background_tool(state, args, ctx).await,
         "generate_music" => generate_music(state, args, max_wait).await,
         "create_comic" => create_comic(state, args, ctx).await,
         "redo_comic_panels" => redo_comic_panels(state, args, ctx).await,
         "get_job" => get_job(args, ctx).await,
         "cancel_generation" => cancel_generation(state, args).await,
         "search_gallery" => search_gallery(args, ctx).await,
+        "semantic_search_gallery" => semantic_search_gallery(state, args, ctx).await,
+        "interrogate_image" => interrogate_image(state, args).await,
         "get_image" => get_image(args, ctx).await,
         "list_boards" => list_boards().await,
         "list_library" => list_library(args).await,
@@ -747,12 +818,18 @@ pub(super) async fn finish_prompt(
 /// Start a job and answer the way every generating tool does.
 async fn run_job(
     state: &Arc<AppState>,
-    params: GenerationParams,
+    mut params: GenerationParams,
     args: &Value,
     ctx: &CallContext,
     added: Vec<String>,
     unknown: Vec<String>,
 ) -> Result<Value, String> {
+    crate::comfyui::nodes::verify_kandinsky_sr_for_generation(
+        state,
+        params.target_worker,
+        &mut params,
+    )
+    .await?;
     let rx = jobs::start(state.clone(), params);
     let job = if args["wait"].as_bool() == Some(false) {
         rx.borrow().clone()
@@ -952,6 +1029,67 @@ async fn edit_image(
     run_job(state, params, args, ctx, added, unknown).await
 }
 
+async fn remove_background_tool(
+    state: &Arc<AppState>,
+    args: &Value,
+    ctx: &CallContext,
+) -> Result<Value, String> {
+    let spec = arg_str(args, "image").ok_or("image is required")?;
+    let src = inputs::load(spec).await?;
+    let resolution = args
+        .get("resolution")
+        .and_then(|v| v.as_u64())
+        .and_then(|n| u32::try_from(n).ok());
+    let model = arg_str(args, "model").map(str::to_string);
+
+    let (gallery_filename, input_base64) = if let Some(fname) = src.filename {
+        (Some(fname), None)
+    } else {
+        let img = src.image;
+        let b64 = tokio::task::spawn_blocking(move || -> Result<String, String> {
+            let mut png = std::io::Cursor::new(Vec::new());
+            img.write_to(&mut png, image::ImageFormat::Png)
+                .map_err(|e| format!("Failed to encode input PNG: {e}"))?;
+            Ok(base64::engine::general_purpose::STANDARD.encode(png.into_inner()))
+        })
+        .await
+        .map_err(|e| e.to_string())??;
+        (None, Some(b64))
+    };
+
+    let result = crate::commands::bg_removal::remove_background(
+        state,
+        gallery_filename,
+        input_base64,
+        model,
+        resolution,
+        true,
+        None,
+    )
+    .await
+    .map_err(|e| e.to_string())?;
+
+    let filename = result
+        .gallery_filename
+        .ok_or_else(|| "Background removal did not save output image".to_string())?;
+    jobs::announce_saved(state, &filename, "bg_removal").await;
+
+    let mut content = vec![text(json!({
+        "filename": filename,
+        "width": result.width,
+        "height": result.height,
+        "model": result.model,
+        "url": link(ctx, links::Kind::Gallery, &filename, link_hours(args)),
+    }))];
+    if args["include_images"].as_bool().unwrap_or(true) {
+        match preview(&filename, PREVIEW_SIZE).await {
+            Ok((data, _, _)) => content.push(image_content(data)),
+            Err(e) => log::warn!("[mcp] preview of {} failed: {e}", filename),
+        }
+    }
+    Ok(ok(content))
+}
+
 async fn upscale_image(
     state: &Arc<AppState>,
     args: &Value,
@@ -970,13 +1108,13 @@ async fn upscale_image(
     }
     let method_arg = arg_str(args, "method");
     if let Some(m) = method_arg {
-        if !matches!(m, "model" | "algorithmic" | "seedvr2") {
-            return Err("method must be model, algorithmic or seedvr2".into());
+        if !matches!(m, "model" | "algorithmic" | "seedvr2" | "kandinsky_sr") {
+            return Err("method must be model, algorithmic, seedvr2 or kandinsky_sr".into());
         }
     }
     let denoise_zero = args["denoise"].as_f64().is_some_and(|d| d <= 0.001);
-    let checkpoint_free_args =
-        method_arg == Some("seedvr2") || (denoise_zero && arg_str(args, "model").is_none());
+    let checkpoint_free_args = matches!(method_arg, Some("seedvr2" | "kandinsky_sr"))
+        || (denoise_zero && arg_str(args, "model").is_none());
 
     let local: Vec<setups::Setup> = all
         .iter()
@@ -994,6 +1132,7 @@ async fn upscale_image(
             None if checkpoint_free_args => GenerationParams {
                 upscale_method: method_arg.unwrap_or("algorithmic").to_string(),
                 upscale_denoise: args["denoise"].as_f64().unwrap_or(0.0),
+                upscale_creativity: args["creativity"].as_f64().unwrap_or(4.0),
                 ..Default::default()
             },
             None => setups::find(&local, None, setups::Purpose::Generate)?.params,
@@ -1008,6 +1147,17 @@ async fn upscale_image(
     if !args["denoise"].is_null() {
         params.upscale_denoise = arg_denoise(args, params.upscale_denoise, true)?;
     }
+    if !args["creativity"].is_null() {
+        let creativity = args["creativity"]
+            .as_f64()
+            .ok_or("creativity must be a number")?;
+        if !(0.0..=8.0).contains(&creativity) {
+            return Err("creativity must be between 0 and 8".into());
+        }
+        params.upscale_creativity = creativity;
+    } else if !params.upscale_creativity.is_finite() {
+        params.upscale_creativity = 4.0;
+    }
     if let Some(m) = method_arg {
         params.upscale_method = m.to_string();
     } else if let Some(m) = arg_str(args, "upscale_model") {
@@ -1019,10 +1169,14 @@ async fn upscale_image(
     } else if let Some(m) = arg_str(args, "upscale_model") {
         params.upscale_model = Some(m.to_string());
     }
-    if params.upscale_method == "seedvr2" || params.upscale_denoise <= 0.001 {
+    if matches!(params.upscale_method.as_str(), "seedvr2" | "kandinsky_sr")
+        || params.upscale_denoise <= 0.001
+    {
         params.facefix_enabled = false;
         params.detail_segments.clear();
     }
+    params.controlnet = None;
+    params.controlnets.clear();
     params.width = w;
     params.height = h;
     params.batch_size = 1;
@@ -1124,6 +1278,10 @@ async fn list_music_models(state: &Arc<AppState>) -> Result<Value, String> {
         .await
         .map_err(|e| format!("Could not check music support (is ComfyUI running?): {e}"))?;
     let yue2_ok = caps.missing_nodes.is_empty() && !caps.checkpoints.is_empty();
+    let flash_ok = caps.ace_music_flash_missing_nodes.is_empty()
+        && !caps.ace_music_flash_checkpoints.is_empty();
+    let flash_yue2_bridge_ok =
+        flash_ok && yue2_ok && caps.ace_flash_yue2_bridge_missing_nodes.is_empty();
     let ace_ok = caps.ace_step_15_missing_nodes.is_empty()
         && (!caps.ace_step_15_checkpoints.is_empty()
             || (!caps.ace_step_15_diffusion_models.is_empty()
@@ -1140,6 +1298,11 @@ async fn list_music_models(state: &Arc<AppState>) -> Result<Value, String> {
         .map(|m| json!({ "name": m, "engine": "yue2", "kind": "checkpoint" }))
         .collect();
     models.extend(
+        caps.ace_music_flash_checkpoints
+            .iter()
+            .map(|m| json!({ "name": m, "engine": "ace_music_flash", "kind": "checkpoint" })),
+    );
+    models.extend(
         caps.ace_step_15_checkpoints
             .iter()
             .map(|m| json!({ "name": m, "engine": "ace_step_15", "kind": "checkpoint" })),
@@ -1155,20 +1318,28 @@ async fn list_music_models(state: &Arc<AppState>) -> Result<Value, String> {
             .map(|m| json!({ "name": m, "engine": "minimax_music_3", "kind": "diffusion_model" })),
     );
 
-    let note = if !(yue2_ok || ace_ok || mm_ok) {
-        "No complete local music engine (YuE2, ACE-Step 1.5, or MiniMax Music 3) is ready yet. Download models from MooshieUI's Music page."
+    let any_ok = yue2_ok || flash_ok || ace_ok || mm_ok;
+    let note = if !any_ok {
+        "No complete local music engine (YuE2, ACE Music V1 Flash, ACE-Step 1.5, or MiniMax Music 3) is ready yet. Download models from MooshieUI's Music page."
     } else {
-        "generate_music can use any ready engine (yue2, ace_step_15, or minimax_music_3)."
+        "generate_music can use any ready engine (yue2, ace_music_flash, ace_step_15, or minimax_music_3)."
     };
     Ok(ok(vec![text(json!({
         "category": "music",
-        "available": yue2_ok || ace_ok || mm_ok,
+        "available": any_ok,
         "models": models,
         "engines": {
             "yue2": {
                 "available": yue2_ok,
                 "missing_nodes": caps.missing_nodes,
                 "checkpoints": caps.checkpoints,
+            },
+            "ace_music_flash": {
+                "available": flash_ok,
+                "missing_nodes": caps.ace_music_flash_missing_nodes,
+                "checkpoints": caps.ace_music_flash_checkpoints,
+                "yue2_bridge_available": flash_yue2_bridge_ok,
+                "yue2_bridge_missing_nodes": caps.ace_flash_yue2_bridge_missing_nodes,
             },
             "ace_step_15": {
                 "available": ace_ok,
@@ -1833,6 +2004,245 @@ async fn list_boards() -> Result<Value, String> {
     }))]))
 }
 
+fn annotate_gallery_entry(
+    mut v: Value,
+    filename: &str,
+    marks: &GalleryMarks,
+    ctx: &CallContext,
+    hours: u64,
+) -> Value {
+    v["url"] = json!(link(ctx, links::Kind::Gallery, filename, hours));
+    if let Some(b) = marks.board_of(filename) {
+        v["board"] = json!(b);
+    }
+    if marks.favourites.contains(filename) {
+        v["favourite"] = json!(true);
+    }
+    if let Some(r) = marks.ratings.get(filename) {
+        v["rating"] = json!(r);
+    }
+    v
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum SemanticSearchInput {
+    Text(String),
+    Image(String),
+}
+
+fn parse_semantic_search_input(args: &Value) -> Result<(SemanticSearchInput, usize), String> {
+    let query = arg_str(args, "query");
+    let image = arg_str(args, "image");
+    let input = match (query, image) {
+        (Some(q), None) => SemanticSearchInput::Text(q.to_string()),
+        (None, Some(img)) => SemanticSearchInput::Image(img.to_string()),
+        (Some(_), Some(_)) => {
+            return Err("Provide either 'query' or 'image', not both.".into());
+        }
+        (None, None) => {
+            return Err(
+                "Provide either 'query' (text) or 'image' (gallery filename or base64 / data URL)."
+                    .into(),
+            );
+        }
+    };
+    let limit = args["limit"].as_u64().unwrap_or(10).clamp(1, 50) as usize;
+    Ok((input, limit))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum InterrogateToolMode {
+    Tags,
+    Describe,
+}
+
+fn parse_interrogate_mode(raw: Option<&str>) -> Result<InterrogateToolMode, String> {
+    match raw {
+        None | Some("tags") => Ok(InterrogateToolMode::Tags),
+        Some("describe") => Ok(InterrogateToolMode::Describe),
+        Some(other) => Err(format!("mode must be 'tags' or 'describe', not '{other}'")),
+    }
+}
+
+fn parse_optional_threshold(args: &Value, key: &str) -> Result<Option<f32>, String> {
+    let Some(val) = args.get(key) else {
+        return Ok(None);
+    };
+    if val.is_null() {
+        return Ok(None);
+    }
+    let Some(num) = val.as_f64() else {
+        return Err(format!("{key} must be a number between 0.05 and 0.99"));
+    };
+    if !num.is_finite() || !(0.05..=0.99).contains(&num) {
+        return Err(format!("{key} must be between 0.05 and 0.99"));
+    }
+    Ok(Some(num as f32))
+}
+
+const MAX_SEMANTIC_INLINE_BYTES: usize = 25 * 1024 * 1024;
+
+fn is_inline_image_spec(spec: &str) -> bool {
+    spec.starts_with("data:") || (spec.len() > 256 && !spec.contains('.'))
+}
+
+async fn semantic_search_gallery(
+    state: &Arc<AppState>,
+    args: &Value,
+    ctx: &CallContext,
+) -> Result<Value, String> {
+    let (input, limit) = parse_semantic_search_input(args)?;
+    let marks = GalleryMarks::load().await;
+    let filter = MarkFilter {
+        board: arg_str(args, "board")
+            .map(|b| marks.resolve_board(b))
+            .transpose()?,
+        favourites_only: args["favourites_only"].as_bool().unwrap_or(false),
+        min_rating: args["min_rating"].as_u64().unwrap_or(0).min(5),
+    };
+    let dir = gallery_dir()?;
+    let hours = link_hours(args);
+    let status = state.semantic.status_for_dir(&dir);
+    if !status.model_installed || !status.ort_ready {
+        return Err("Semantic search is not ready: CLIP model or ONNX Runtime is not downloaded. Open Gallery > Semantic Search in MooshieUI to set it up.".into());
+    }
+    if status.indexed_count == 0 {
+        return Err("Semantic search index is empty (0 indexed images). Index your gallery in MooshieUI Gallery > Semantic Search first.".into());
+    }
+
+    let search_limit = if filter.active() {
+        (limit * 20).clamp(200, 2000) as u32
+    } else {
+        limit as u32
+    };
+
+    let matches = match input {
+        SemanticSearchInput::Text(q) => state
+            .semantic
+            .search_text(&dir, &q, Some(search_limit))
+            .await
+            .map_err(|e| e.to_string())?,
+        SemanticSearchInput::Image(spec) => {
+            if is_inline_image_spec(&spec) {
+                let bytes = crate::semantic_search::decode_base64_image(&spec)
+                    .map_err(|e| e.to_string())?;
+                if bytes.len() > MAX_SEMANTIC_INLINE_BYTES {
+                    return Err("The image exceeds 25 MB".into());
+                }
+                state
+                    .semantic
+                    .search_image(&dir, None, Some(bytes), Some(search_limit))
+                    .await
+                    .map_err(|e| e.to_string())?
+            } else {
+                let path = gallery_image_path(&dir, &spec)?;
+                state
+                    .semantic
+                    .search_image(&dir, Some(path), None, Some(search_limit))
+                    .await
+                    .map_err(|e| e.to_string())?
+            }
+        }
+    };
+
+    let filtered: Vec<_> = matches
+        .into_iter()
+        .filter(|m| marks.keeps(&m.path, &filter))
+        .take(limit)
+        .collect();
+    let paths: Vec<PathBuf> = filtered.iter().map(|m| dir.join(&m.path)).collect();
+    let ctx_clone = ctx.clone();
+    let hits = tokio::task::spawn_blocking(move || {
+        let rows = crate::gallery_index::rows_for(&paths);
+        filtered
+            .into_iter()
+            .zip(paths.iter())
+            .map(|(m, path)| {
+                let key = path.to_string_lossy();
+                let mut v = match rows.get(key.as_ref()) {
+                    Some(row) => json!(row),
+                    None => json!({ "filename": m.path }),
+                };
+                v["score"] = json!(m.score);
+                annotate_gallery_entry(v, &m.path, &marks, &ctx_clone, hours)
+            })
+            .collect::<Vec<_>>()
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+
+    Ok(ok(vec![text(json!({
+        "indexed_count": status.indexed_count,
+        "total_count": status.total_count,
+        "indexing": status.indexing,
+        "images": hits,
+    }))]))
+}
+
+async fn interrogate_image(state: &Arc<AppState>, args: &Value) -> Result<Value, String> {
+    let spec = arg_str(args, "image")
+        .ok_or("image is required")?
+        .to_string();
+    let mode = parse_interrogate_mode(arg_str(args, "mode"))?;
+    let general_threshold = parse_optional_threshold(args, "general_threshold")?;
+    let character_threshold = parse_optional_threshold(args, "character_threshold")?;
+    let length = arg_str(args, "length").map(str::to_string);
+
+    let src = inputs::load(&spec).await?;
+    let (width, height) = (src.width(), src.height());
+    let png_bytes = tokio::task::spawn_blocking(move || {
+        let mut buf = Vec::new();
+        let mut cursor = std::io::Cursor::new(&mut buf);
+        src.image
+            .write_to(&mut cursor, image::ImageFormat::Png)
+            .map_err(|e| format!("Failed to encode image as PNG: {e}"))?;
+        Ok::<Vec<u8>, String>(buf)
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+
+    match mode {
+        InterrogateToolMode::Describe => {
+            let description = crate::interrogator_ops::interrogate_describe_headless(
+                state,
+                &png_bytes,
+                length.as_deref(),
+            )
+            .await
+            .map_err(|e| e.to_string())?;
+            Ok(ok(vec![text(json!({
+                "mode": "describe",
+                "width": width,
+                "height": height,
+                "description": description,
+            }))]))
+        }
+        InterrogateToolMode::Tags => {
+            let result = crate::interrogator_ops::interrogate_tags_headless(
+                state,
+                &png_bytes,
+                general_threshold,
+                character_threshold,
+            )
+            .await
+            .map_err(|e| e.to_string())?;
+            let tags_text = crate::interrogator_ops::format_interrogation_tags_text(&result);
+            Ok(ok(vec![text(json!({
+                "mode": "tags",
+                "width": width,
+                "height": height,
+                "tags_text": tags_text,
+                "general": result.general_tags,
+                "character": result.character_tags,
+                "copyright": result.copyright_tags,
+                "artist": result.artist_tags,
+                "meta": result.meta_tags,
+                "rating": result.rating_tags,
+            }))]))
+        }
+    }
+}
+
 async fn search_gallery(args: &Value, ctx: &CallContext) -> Result<Value, String> {
     let query = arg_str(args, "query").unwrap_or("").to_string();
     let limit = args["limit"].as_u64().unwrap_or(20).clamp(1, 100) as usize;
@@ -1855,19 +2265,8 @@ async fn search_gallery(args: &Value, ctx: &CallContext) -> Result<Value, String
         };
         let files = gallery_images(&dir);
         let total = files.len();
-        let annotate = |mut v: Value, filename: &str| {
-            v["url"] = json!(link(&ctx, links::Kind::Gallery, filename, hours));
-            if let Some(b) = marks.board_of(filename) {
-                v["board"] = json!(b);
-            }
-            if marks.favourites.contains(filename) {
-                v["favourite"] = json!(true);
-            }
-            if let Some(r) = marks.ratings.get(filename) {
-                v["rating"] = json!(r);
-            }
-            v
-        };
+        let annotate =
+            |v: Value, filename: &str| annotate_gallery_entry(v, filename, &marks, &ctx, hours);
         if query.is_empty() {
             let newest: Vec<PathBuf> = files
                 .into_iter()
@@ -2109,5 +2508,123 @@ mod tests {
             ..Default::default()
         };
         assert!(marks.keeps("a.png", &rated) && !marks.keeps("b.png", &rated));
+    }
+
+    #[test]
+    fn list_tools_exposes_seamless_tiling_and_remove_background() {
+        let defs = definitions();
+        let tools = defs.as_array().unwrap();
+        let gen = tools
+            .iter()
+            .find(|t| t["name"] == "generate_image")
+            .expect("generate_image schema");
+        let tiling = &gen["inputSchema"]["properties"]["seamless_tiling"];
+        assert_eq!(tiling["type"], "string");
+        assert_eq!(tiling["enum"], json!(["off", "both", "x", "y"]));
+
+        let rmbg = tools
+            .iter()
+            .find(|t| t["name"] == "remove_background")
+            .expect("remove_background schema");
+        assert_eq!(rmbg["inputSchema"]["required"], json!(["image"]));
+        assert!(rmbg["inputSchema"]["properties"]
+            .get("resolution")
+            .is_some());
+        assert!(rmbg["inputSchema"]["properties"].get("model").is_some());
+        assert!(rmbg["inputSchema"]["properties"]
+            .get("link_hours")
+            .is_some());
+
+        let sem = tools
+            .iter()
+            .find(|t| t["name"] == "semantic_search_gallery")
+            .expect("semantic_search_gallery schema");
+        assert_eq!(sem["annotations"]["readOnlyHint"], json!(true));
+        for prop in [
+            "query",
+            "image",
+            "limit",
+            "board",
+            "favourites_only",
+            "min_rating",
+            "link_hours",
+        ] {
+            assert!(
+                sem["inputSchema"]["properties"].get(prop).is_some(),
+                "missing semantic_search_gallery prop {prop}"
+            );
+        }
+
+        let interr = tools
+            .iter()
+            .find(|t| t["name"] == "interrogate_image")
+            .expect("interrogate_image schema");
+        assert_eq!(interr["inputSchema"]["required"], json!(["image"]));
+        assert_eq!(
+            interr["inputSchema"]["properties"]["mode"]["enum"],
+            json!(["tags", "describe"])
+        );
+        assert_eq!(interr["annotations"]["readOnlyHint"], json!(true));
+
+        let up = tools
+            .iter()
+            .find(|t| t["name"] == "upscale_image")
+            .expect("upscale_image schema");
+        assert_eq!(
+            up["inputSchema"]["properties"]["method"]["enum"],
+            json!(["model", "algorithmic", "seedvr2", "kandinsky_sr"])
+        );
+        let creativity = &up["inputSchema"]["properties"]["creativity"];
+        assert_eq!(creativity["type"], "number");
+        assert_eq!(creativity["minimum"], 0);
+        assert_eq!(creativity["maximum"], 8);
+    }
+
+    #[test]
+    fn parse_semantic_search_input_enforces_xor_and_bounds() {
+        assert!(parse_semantic_search_input(&json!({})).is_err());
+        assert!(parse_semantic_search_input(&json!({ "query": "cat", "image": "a.png" })).is_err());
+        assert_eq!(
+            parse_semantic_search_input(&json!({ "query": "  moonlight girl  ", "limit": 999 }))
+                .unwrap(),
+            (SemanticSearchInput::Text("moonlight girl".into()), 50)
+        );
+        assert_eq!(
+            parse_semantic_search_input(&json!({ "image": "out_01.png", "limit": 0 })).unwrap(),
+            (SemanticSearchInput::Image("out_01.png".into()), 1)
+        );
+    }
+
+    #[test]
+    fn parse_interrogate_args_validates_mode_and_thresholds() {
+        assert_eq!(
+            parse_interrogate_mode(None).unwrap(),
+            InterrogateToolMode::Tags
+        );
+        assert_eq!(
+            parse_interrogate_mode(Some("describe")).unwrap(),
+            InterrogateToolMode::Describe
+        );
+        assert!(parse_interrogate_mode(Some("invalid")).is_err());
+
+        assert_eq!(
+            parse_optional_threshold(&json!({}), "general_threshold").unwrap(),
+            None
+        );
+        assert_eq!(
+            parse_optional_threshold(&json!({ "general_threshold": 0.42 }), "general_threshold")
+                .unwrap(),
+            Some(0.42)
+        );
+        assert!(parse_optional_threshold(
+            &json!({ "general_threshold": 0.01 }),
+            "general_threshold"
+        )
+        .is_err());
+        assert!(parse_optional_threshold(
+            &json!({ "character_threshold": 1.2 }),
+            "character_threshold"
+        )
+        .is_err());
     }
 }

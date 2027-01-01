@@ -211,6 +211,43 @@ pub async fn novelai_cutout_reference(
     novelai::char_pr::cutout_reference_bg(state.inner(), &image, detector).await
 }
 
+/// Generate sequential neutral full-body shots and stitch them into a single
+/// temporary white-background Character Precise Reference image.
+#[tauri::command]
+pub async fn novelai_stitch_character_prs(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    request: novelai::stitch_pr::StitchCharacterPrRequest,
+) -> Result<novelai::stitch_pr::StitchPrStartResponse, AppError> {
+    let model = novelai::stitch_pr::validate_request(&request)?;
+    let credential = novelai::resolve_credential(state.inner(), None).await?;
+    let stitch_id = request.stitch_id.trim().to_string();
+
+    let bg_state = Arc::clone(state.inner());
+    tokio::spawn(async move {
+        let sink = novelai::EventSink::new(Arc::clone(&bg_state), Some(app));
+        novelai::stitch_pr::run_stitch(bg_state, sink, request, model, credential).await;
+    });
+
+    Ok(novelai::stitch_pr::StitchPrStartResponse { stitch_id })
+}
+
+/// Cancel an active Stitch PR background job by `stitch_id`.
+#[tauri::command]
+pub async fn novelai_cancel_stitch_pr(stitch_id: String) -> Result<(), AppError> {
+    novelai::stitch_pr::cancel(&stitch_id);
+    Ok(())
+}
+
+/// Retrieve and consume a completed temporary stitched Precise Reference image.
+#[tauri::command]
+pub async fn novelai_take_stitch_pr_result(
+    stitch_id: String,
+) -> Result<novelai::stitch_pr::StitchPrResult, AppError> {
+    novelai::stitch_pr::take_result(stitch_id.trim())
+        .ok_or_else(|| AppError::Other("Stitched Precise Reference result was not found.".into()))
+}
+
 /// Switch to a saved key.
 #[tauri::command]
 pub async fn use_novelai_key(

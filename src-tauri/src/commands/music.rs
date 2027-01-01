@@ -20,7 +20,11 @@ pub struct MusicCapabilities {
     extended: bool,
     cover_missing_nodes: Vec<String>,
     audio_encoders: Vec<String>,
+    pub(crate) ace_music_flash_missing_nodes: Vec<String>,
+    pub(crate) ace_music_flash_checkpoints: Vec<String>,
+    pub(crate) ace_flash_yue2_bridge_missing_nodes: Vec<String>,
     pub(crate) ace_step_15_missing_nodes: Vec<String>,
+    pub(crate) ace_step_15_edit_missing_nodes: Vec<String>,
     pub(crate) ace_step_15_checkpoints: Vec<String>,
     pub(crate) ace_step_15_diffusion_models: Vec<String>,
     pub(crate) ace_step_15_text_encoders: Vec<String>,
@@ -40,7 +44,11 @@ pub struct MusicWorkerCapabilities {
     extended: bool,
     cover_missing_nodes: Vec<String>,
     audio_encoders: Vec<String>,
+    ace_music_flash_missing_nodes: Vec<String>,
+    ace_music_flash_checkpoints: Vec<String>,
+    ace_flash_yue2_bridge_missing_nodes: Vec<String>,
     ace_step_15_missing_nodes: Vec<String>,
+    ace_step_15_edit_missing_nodes: Vec<String>,
     ace_step_15_checkpoints: Vec<String>,
     ace_step_15_diffusion_models: Vec<String>,
     ace_step_15_text_encoders: Vec<String>,
@@ -67,6 +75,12 @@ pub(crate) fn model_names(info: &Value, node: &str, field: &str) -> Vec<String> 
         .filter_map(Value::as_str)
         .map(str::to_string)
         .collect()
+}
+
+fn is_ace_music_flash_model(name: &str) -> bool {
+    let lower = name.to_lowercase();
+    (lower.contains("ace_music") || lower.contains("ace-music") || lower.contains("acemusic"))
+        && lower.contains("flash")
 }
 
 fn is_ace_step_15_model(name: &str) -> bool {
@@ -135,7 +149,21 @@ pub(crate) fn capabilities_from_info(info: &Value) -> MusicCapabilities {
             .into_iter()
             .filter(|name| name.to_lowercase().contains("sheetsage2"))
             .collect(),
+        ace_music_flash_missing_nodes: missing_nodes_from(
+            info,
+            music::ACE_MUSIC_FLASH_REQUIRED_NODES,
+        ),
+        ace_music_flash_checkpoints: all_checkpoints
+            .iter()
+            .filter(|name| is_ace_music_flash_model(name))
+            .cloned()
+            .collect(),
+        ace_flash_yue2_bridge_missing_nodes: missing_nodes_from(
+            info,
+            music::ACE_FLASH_YUE2_BRIDGE_NODES,
+        ),
         ace_step_15_missing_nodes: missing_nodes_from(info, music::ACE_STEP_15_REQUIRED_NODES),
+        ace_step_15_edit_missing_nodes: missing_nodes_from(info, music::ACE_STEP_15_EDIT_NODES),
         ace_step_15_checkpoints: all_checkpoints
             .into_iter()
             .filter(|name| is_ace_step_15_model(name))
@@ -225,7 +253,11 @@ pub(crate) async fn capabilities(state: &AppState) -> Result<MusicCapabilities, 
                 extended: caps.extended,
                 cover_missing_nodes: caps.cover_missing_nodes,
                 audio_encoders: caps.audio_encoders,
+                ace_music_flash_missing_nodes: caps.ace_music_flash_missing_nodes,
+                ace_music_flash_checkpoints: caps.ace_music_flash_checkpoints,
+                ace_flash_yue2_bridge_missing_nodes: caps.ace_flash_yue2_bridge_missing_nodes,
                 ace_step_15_missing_nodes: caps.ace_step_15_missing_nodes,
+                ace_step_15_edit_missing_nodes: caps.ace_step_15_edit_missing_nodes,
                 ace_step_15_checkpoints: caps.ace_step_15_checkpoints,
                 ace_step_15_diffusion_models: caps.ace_step_15_diffusion_models,
                 ace_step_15_text_encoders: caps.ace_step_15_text_encoders,
@@ -277,11 +309,45 @@ pub(crate) async fn capabilities(state: &AppState) -> Result<MusicCapabilities, 
     if caps
         .workers
         .iter()
+        .any(|w| w.ace_music_flash_missing_nodes.is_empty())
+    {
+        caps.ace_music_flash_missing_nodes.clear();
+    } else if let Some(first) = caps.workers.first() {
+        caps.ace_music_flash_missing_nodes = first.ace_music_flash_missing_nodes.clone();
+    }
+    if caps
+        .workers
+        .iter()
+        .any(|w| w.ace_flash_yue2_bridge_missing_nodes.is_empty())
+    {
+        caps.ace_flash_yue2_bridge_missing_nodes.clear();
+    } else if let Some(first) = caps.workers.first() {
+        caps.ace_flash_yue2_bridge_missing_nodes =
+            first.ace_flash_yue2_bridge_missing_nodes.clone();
+    }
+    caps.ace_music_flash_checkpoints = collect_sorted_dedup(
+        &caps.workers,
+        |w| w.ace_music_flash_missing_nodes.is_empty(),
+        |w| &w.ace_music_flash_checkpoints,
+    );
+
+    if caps
+        .workers
+        .iter()
         .any(|w| w.ace_step_15_missing_nodes.is_empty())
     {
         caps.ace_step_15_missing_nodes.clear();
     } else if let Some(first) = caps.workers.first() {
         caps.ace_step_15_missing_nodes = first.ace_step_15_missing_nodes.clone();
+    }
+    if caps
+        .workers
+        .iter()
+        .any(|w| w.ace_step_15_edit_missing_nodes.is_empty())
+    {
+        caps.ace_step_15_edit_missing_nodes.clear();
+    } else if let Some(first) = caps.workers.first() {
+        caps.ace_step_15_edit_missing_nodes = first.ace_step_15_edit_missing_nodes.clone();
     }
     caps.ace_step_15_checkpoints = collect_sorted_dedup(
         &caps.workers,
@@ -348,11 +414,114 @@ pub(crate) async fn submit(
     };
 
     let (target_worker_id, graph, backend) = match params.engine.as_str() {
+        music::ENGINE_ACE_MUSIC_FLASH => {
+            if !caps.ace_music_flash_missing_nodes.is_empty() {
+                return Err(AppError::InvalidWorkflow(format!(
+                    "ACE Music V1 Flash support is missing from the running ComfyUI server: {}. Update ComfyUI (v0.50.0+) and restart it.",
+                    caps.ace_music_flash_missing_nodes.join(", ")
+                )));
+            }
+            if !caps
+                .ace_music_flash_checkpoints
+                .contains(&params.checkpoint)
+            {
+                return Err(AppError::InvalidWorkflow(
+                    "The selected ACE Music V1 Flash checkpoint is no longer available. Refresh the model list."
+                        .into(),
+                ));
+            }
+            let needs_yue2 = params.task == music::MusicTask::Audio && params.render_with_yue2;
+            let needs_transcribe = params.task == music::MusicTask::Audio
+                && params.cover
+                && params
+                    .source_audio
+                    .as_deref()
+                    .is_some_and(|s| !s.trim().is_empty());
+            if needs_yue2 && !caps.ace_flash_yue2_bridge_missing_nodes.is_empty() {
+                return Err(AppError::InvalidWorkflow(format!(
+                    "ACE Music Flash to YuE2 bridge nodes are missing from the running ComfyUI server: {}. Update ComfyUI (v0.50.0+) and restart it.",
+                    caps.ace_flash_yue2_bridge_missing_nodes.join(", ")
+                )));
+            }
+            let yue2_ckpt = params
+                .yue2_checkpoint
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            if needs_yue2 && !yue2_ckpt.is_some_and(|c| caps.checkpoints.iter().any(|k| k == c)) {
+                return Err(AppError::InvalidWorkflow(
+                    "The selected YuE2 renderer checkpoint is no longer available. Refresh the model list."
+                        .into(),
+                ));
+            }
+            let requested_encoder = params
+                .audio_encoder
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            if needs_transcribe && !caps.cover_missing_nodes.is_empty() {
+                return Err(AppError::InvalidWorkflow(format!(
+                    "Cover transcription nodes are missing from the running ComfyUI server: {}.",
+                    caps.cover_missing_nodes.join(", ")
+                )));
+            }
+            let worker = caps
+                .workers
+                .iter()
+                .find(|w| {
+                    w.ace_music_flash_missing_nodes.is_empty()
+                        && w.ace_music_flash_checkpoints.contains(&params.checkpoint)
+                        && (!needs_yue2
+                            || (w.ace_flash_yue2_bridge_missing_nodes.is_empty()
+                                && yue2_ckpt.is_some_and(|c| w.checkpoints.iter().any(|k| k == c))))
+                        && (!needs_transcribe
+                            || (w.cover_missing_nodes.is_empty()
+                                && !w.audio_encoders.is_empty()
+                                && requested_encoder
+                                    .is_none_or(|enc| w.audio_encoders.iter().any(|e| e == enc))))
+                })
+                .ok_or_else(|| {
+                    AppError::InvalidWorkflow(if needs_transcribe {
+                        "No worker has ACE Music V1 Flash, the SheetSage2 audio encoder, and any selected YuE2 checkpoint together."
+                    } else if needs_yue2 {
+                        "No worker has both the ACE Music V1 Flash and YuE2 checkpoints installed together."
+                    } else {
+                        "No worker has the selected ACE Music V1 Flash checkpoint installed."
+                    }
+                    .into())
+                })?;
+            let mut build_params = params.clone();
+            if needs_transcribe && requested_encoder.is_none() {
+                build_params.audio_encoder = worker.audio_encoders.first().cloned();
+            }
+            let backend = if needs_yue2 {
+                "native-acemusicflash-yue2"
+            } else {
+                "native-acemusicflash"
+            };
+            (
+                worker.worker_id,
+                music::build_ace_music_flash(&build_params, seed),
+                backend,
+            )
+        }
         music::ENGINE_ACE_STEP_15 => {
             if !caps.ace_step_15_missing_nodes.is_empty() {
                 return Err(AppError::InvalidWorkflow(format!(
                     "ACE-Step 1.5 support is missing from the running ComfyUI server: {}. Update ComfyUI (v0.46.2+) and restart it.",
                     caps.ace_step_15_missing_nodes.join(", ")
+                )));
+            }
+            let needs_edit_nodes = music::effective_edit_mode(&params) != "generate"
+                || params
+                    .reference_timbre_audio
+                    .as_deref()
+                    .is_some_and(|s| !s.trim().is_empty())
+                || params.loras.iter().any(|l| !l.name.trim().is_empty());
+            if needs_edit_nodes && !caps.ace_step_15_edit_missing_nodes.is_empty() {
+                return Err(AppError::InvalidWorkflow(format!(
+                    "ACE-Step 1.5 edit/timbre/LoRA nodes are missing from the running ComfyUI server: {}. Update MooshieUI custom nodes and ComfyUI, then restart.",
+                    caps.ace_step_15_edit_missing_nodes.join(", ")
                 )));
             }
             let te1 = params
@@ -373,6 +542,7 @@ pub(crate) async fn submit(
 
             if let Some(worker) = caps.workers.iter().find(|w| {
                 w.ace_step_15_missing_nodes.is_empty()
+                    && (!needs_edit_nodes || w.ace_step_15_edit_missing_nodes.is_empty())
                     && w.ace_step_15_checkpoints.contains(&params.checkpoint)
             }) {
                 (
@@ -395,6 +565,7 @@ pub(crate) async fn submit(
                     .iter()
                     .find(|w| {
                         w.ace_step_15_missing_nodes.is_empty()
+                            && (!needs_edit_nodes || w.ace_step_15_edit_missing_nodes.is_empty())
                             && w.ace_step_15_diffusion_models.contains(&params.checkpoint)
                             && w.ace_step_15_text_encoders.iter().any(|e| e == te1)
                             && te2.is_none_or(|t| {
@@ -533,6 +704,144 @@ pub(crate) async fn submit(
     )
 }
 
+fn audio_mime(extension: &str) -> &'static str {
+    match extension {
+        "wav" => "audio/wav",
+        "mp3" => "audio/mpeg",
+        "flac" => "audio/flac",
+        "m4a" => "audio/mp4",
+        "aif" | "aiff" => "audio/aiff",
+        _ => "audio/ogg",
+    }
+}
+
+async fn upload_audio_to_worker(
+    state: &AppState,
+    worker_id: u32,
+    bytes: Vec<u8>,
+    filename: &str,
+    mime: &str,
+    error_context: &str,
+) -> Result<(), AppError> {
+    let worker_handle = state
+        .gpu_manager
+        .worker(worker_id)
+        .ok_or_else(|| AppError::ConnectionFailed(error_context.into()))?;
+    let base = worker_handle.base_url();
+    let endpoint = base.trim_end_matches('/');
+    let part = reqwest::multipart::Part::bytes(bytes)
+        .file_name(filename.to_string())
+        .mime_str(mime)?;
+    let form = reqwest::multipart::Form::new()
+        .part("image", part)
+        .text("type", "input")
+        .text("overwrite", "false");
+    let uploaded: Value = worker_handle
+        .apply_auth(
+            state
+                .http_client
+                .post(format!("{endpoint}/upload/image"))
+                .multipart(form)
+                .timeout(Duration::from_secs(120)),
+        )
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    if uploaded["name"] != filename
+        || !uploaded["subfolder"].as_str().unwrap_or("").is_empty()
+        || uploaded["type"] != "input"
+    {
+        return Err(AppError::Other(
+            "Unexpected source recording upload path.".into(),
+        ));
+    }
+    Ok(())
+}
+
+pub(crate) async fn upload_audio(
+    state: &AppState,
+    audio_base64: &str,
+    filename: &str,
+    worker_id: Option<u32>,
+) -> Result<Value, AppError> {
+    use crate::comfyui::gpu_manager::WorkerStatus;
+    const MUSIC_AUDIO_MAX_BYTES: usize = 128 * 1024 * 1024;
+    let (bytes, extension) =
+        super::music_cover::decode_audio_with_limit(audio_base64, filename, MUSIC_AUDIO_MAX_BYTES)?;
+    let stored_name = format!("mooshie_music_{}.{}", uuid::Uuid::new_v4(), extension);
+    let mime = audio_mime(&extension);
+
+    if let Some(id) = worker_id {
+        upload_audio_to_worker(
+            state,
+            id,
+            bytes,
+            &stored_name,
+            mime,
+            "Music worker is unavailable.",
+        )
+        .await?;
+        return Ok(json!({"filename": stored_name, "worker_id": id}));
+    }
+
+    let workers = state.gpu_manager.workers_snapshot();
+    let mut target_ids = Vec::new();
+    for worker in workers {
+        if worker.is_on_demand() {
+            continue;
+        }
+        let status = *worker.status.read().await;
+        if matches!(status, WorkerStatus::Idle | WorkerStatus::Running) {
+            target_ids.push(worker.id);
+        }
+    }
+    if target_ids.is_empty() {
+        return Err(AppError::ConnectionFailed(
+            "No music GPU worker is reachable.".into(),
+        ));
+    }
+
+    let mut primary_worker_id = None;
+    let mut last_error = None;
+    let total = target_ids.len();
+    let mut remaining = Some(bytes);
+    for (idx, id) in target_ids.into_iter().enumerate() {
+        let payload = if idx + 1 == total {
+            remaining.take().unwrap_or_default()
+        } else {
+            remaining.as_deref().unwrap_or(&[]).to_vec()
+        };
+        match upload_audio_to_worker(
+            state,
+            id,
+            payload,
+            &stored_name,
+            mime,
+            "Music worker is unavailable.",
+        )
+        .await
+        {
+            Ok(()) => {
+                if primary_worker_id.is_none() {
+                    primary_worker_id = Some(id);
+                }
+            }
+            Err(err) => {
+                last_error = Some(err);
+            }
+        }
+    }
+    if let Some(id) = primary_worker_id {
+        Ok(json!({"filename": stored_name, "worker_id": id}))
+    } else {
+        Err(last_error.unwrap_or_else(|| {
+            AppError::ConnectionFailed("No music GPU worker is reachable.".into())
+        }))
+    }
+}
+
 #[derive(Deserialize)]
 pub struct NativeCoverRequest {
     pub audio_base64: String,
@@ -556,48 +865,16 @@ pub(crate) async fn transcribe_native(
     let caps = capabilities(state).await?;
     let worker = caps.workers.iter().find(|w| w.cover_missing_nodes.is_empty() && w.audio_encoders.contains(&request.encoder))
         .ok_or_else(|| AppError::InvalidWorkflow("Install the SheetSage2 audio encoder and current MooshieUI nodes on the same ComfyUI worker, then refresh.".into()))?;
-    let worker_handle = state
-        .gpu_manager
-        .worker(worker.worker_id)
-        .ok_or_else(|| AppError::ConnectionFailed("Cover worker is unavailable.".into()))?;
-    let endpoint = worker_handle.base_url();
     let filename = format!("mooshie_cover_{}.{}", uuid::Uuid::new_v4(), extension);
-    let mime = match extension.as_str() {
-        "wav" => "audio/wav",
-        "mp3" => "audio/mpeg",
-        "flac" => "audio/flac",
-        "m4a" => "audio/mp4",
-        "aif" | "aiff" => "audio/aiff",
-        _ => "audio/ogg",
-    };
-    let part = reqwest::multipart::Part::bytes(bytes)
-        .file_name(filename.clone())
-        .mime_str(mime)?;
-    let form = reqwest::multipart::Form::new()
-        .part("image", part)
-        .text("type", "input")
-        .text("overwrite", "false");
-    let uploaded: Value = worker_handle
-        .apply_auth(
-            state
-                .http_client
-                .post(format!("{endpoint}/upload/image"))
-                .multipart(form)
-                .timeout(Duration::from_secs(120)),
-        )
-        .send()
-        .await?
-        .error_for_status()?
-        .json()
-        .await?;
-    if uploaded["name"] != filename
-        || uploaded["subfolder"].as_str().unwrap_or("") != ""
-        || uploaded["type"] != "input"
-    {
-        return Err(AppError::Other(
-            "Unexpected source recording upload path.".into(),
-        ));
-    }
+    upload_audio_to_worker(
+        state,
+        worker.worker_id,
+        bytes,
+        &filename,
+        audio_mime(&extension),
+        "Cover worker is unavailable.",
+    )
+    .await?;
     state.free_llm_vram_for_generation().await;
     let (worker_id, response) = state
         .gpu_manager
@@ -663,7 +940,12 @@ async fn history(
     .await?)
 }
 
-const VALID_AUDIO_PREFIXES: &[&str] = &["mooshie_yue2_", "mooshie_acestep15_", "mooshie_mm3_"];
+const VALID_AUDIO_PREFIXES: &[&str] = &[
+    "mooshie_yue2_",
+    "mooshie_acemusicflash_",
+    "mooshie_acestep15_",
+    "mooshie_mm3_",
+];
 
 fn audio_output(entry: &Value) -> Result<Option<&Value>, AppError> {
     let Some(output) = entry["outputs"]["8"]["audio"]
@@ -870,6 +1152,16 @@ pub async fn load_music_audio(
     worker_id: u32,
 ) -> Result<String, AppError> {
     audio(&state, &prompt_id, worker_id).await
+}
+#[cfg(feature = "desktop")]
+#[tauri::command]
+pub async fn upload_music_audio(
+    state: State<'_, Arc<AppState>>,
+    audio_base64: String,
+    filename: String,
+    worker_id: Option<u32>,
+) -> Result<Value, AppError> {
+    upload_audio(&state, &audio_base64, &filename, worker_id).await
 }
 
 // Desktop saves the already-loaded original, so exports also work after a
@@ -1211,6 +1503,7 @@ mod tests {
                 "sdxl.safetensors",
                 "ace_step_v1_3.5b.safetensors",
                 "ace_step_1.5_turbo_aio.safetensors",
+                "ace_music_v1_flash_int8_convrot.safetensors",
                 "yue2_3b_bf16.safetensors"
             ], {}]}}},
             "UNETLoader": {"input": {"required": {"unet_name": ["COMBO", {"options": [
@@ -1231,8 +1524,11 @@ mod tests {
                 "minimax_music3_dav.safetensors"
             ]}]}}}
         });
-        for node in music::ACE_STEP_15_REQUIRED_NODES
+        for node in music::ACE_MUSIC_FLASH_REQUIRED_NODES
             .iter()
+            .chain(music::ACE_FLASH_YUE2_BRIDGE_NODES.iter())
+            .chain(music::ACE_STEP_15_REQUIRED_NODES.iter())
+            .chain(music::ACE_STEP_15_EDIT_NODES.iter())
             .chain(music::MINIMAX_MUSIC_3_REQUIRED_NODES.iter())
         {
             if info[*node].is_null() {
@@ -1240,9 +1536,16 @@ mod tests {
             }
         }
         let caps = capabilities_from_info(&info);
+        assert!(caps.ace_music_flash_missing_nodes.is_empty());
+        assert!(caps.ace_flash_yue2_bridge_missing_nodes.is_empty());
         assert!(caps.ace_step_15_missing_nodes.is_empty());
+        assert!(caps.ace_step_15_edit_missing_nodes.is_empty());
         assert!(caps.minimax_music_3_missing_nodes.is_empty());
         assert_eq!(caps.checkpoints, vec!["yue2_3b_bf16.safetensors"]);
+        assert_eq!(
+            caps.ace_music_flash_checkpoints,
+            vec!["ace_music_v1_flash_int8_convrot.safetensors"]
+        );
         assert_eq!(
             caps.ace_step_15_checkpoints,
             vec!["ace_step_1.5_turbo_aio.safetensors"]
@@ -1273,7 +1576,12 @@ mod tests {
             vec!["minimax_music3_dav.safetensors"]
         );
 
-        for prefix in ["mooshie_yue2_", "mooshie_acestep15_", "mooshie_mm3_"] {
+        for prefix in [
+            "mooshie_yue2_",
+            "mooshie_acemusicflash_",
+            "mooshie_acestep15_",
+            "mooshie_mm3_",
+        ] {
             let entry = json!({
                 "status": {"status_str": "success"},
                 "outputs": {

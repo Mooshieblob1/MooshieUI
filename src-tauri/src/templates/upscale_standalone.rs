@@ -39,7 +39,8 @@ pub fn needs_local_checkpoint(params: &GenerationParams) -> bool {
     };
     !(local_upscale_enabled(params)
         && !nai.face_detail.uses_local_engine()
-        && (params.upscale_method == "seedvr2" || super::upscale::is_pure_pixel_upscale(params)))
+        && (matches!(params.upscale_method.as_str(), "seedvr2" | "kandinsky_sr")
+            || super::upscale::is_pure_pixel_upscale(params)))
 }
 
 /// Is a local pass possible at all, whether or not one was asked for?
@@ -211,6 +212,7 @@ pub fn build_params(params: &GenerationParams, input_filename: &str) -> Option<G
         Vec::new()
     };
     out.controlnet = None;
+    out.controlnets.clear();
     out.style_transfer_enabled = false;
     // The Style Reference panel is hidden in NovelAI mode, so a reference left
     // on in local mode would otherwise steer the refine unseen.
@@ -224,6 +226,9 @@ pub fn build_params(params: &GenerationParams, input_filename: &str) -> Option<G
     out.apg_enabled = false;
     out.vpred_rescale_cfg = false;
     out.anima_teacache_enabled = false;
+    out.easycache_enabled = false;
+    out.torch_compile_enabled = false;
+    out.seamless_tiling = "off".to_string();
     out.sparse_attention = String::new();
     out.sparse_attention_ref_only = false;
     out.moody_moss_hd = false;
@@ -1088,5 +1093,31 @@ mod tests {
         let out = build_params(&p, "enhanced.png").expect("derived facefix only");
         assert!(!out.upscale_enabled);
         assert!(out.facefix_enabled);
+    }
+
+    #[test]
+    fn kandinsky_sr_standalone_refine_is_checkpoint_free() {
+        let mut p = base();
+        p.upscale_enabled = true;
+        p.upscale_method = "kandinsky_sr".into();
+        p.upscale_scale = 2.0;
+        p.upscale_creativity = 4.0;
+        p.upscale_tile_size = 1024;
+        let mut nai = local_nai();
+        nai.local_checkpoint = None;
+        nai.face_detail.enabled = false;
+        p.novelai = Some(nai);
+
+        assert!(!needs_local_checkpoint(&p));
+        let out = build_params(&p, "nai.png").expect("kandinsky_sr builds without checkpoint");
+        assert!(crate::templates::is_checkpoint_free_refine(&out));
+        let wf = crate::templates::build_workflow(&out, 42, false);
+        let nodes: Vec<_> = wf.as_object().unwrap().values().collect();
+        assert!(nodes
+            .iter()
+            .any(|n| n["class_type"] == "KandinskyImageSRScheduler"));
+        assert!(!nodes
+            .iter()
+            .any(|n| n["class_type"] == "CheckpointLoaderSimple"));
     }
 }

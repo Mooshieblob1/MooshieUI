@@ -26,6 +26,7 @@ pub mod presets;
 pub mod prompt_syntax;
 pub mod reference_canvas;
 pub mod response;
+pub mod stitch_pr;
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
@@ -794,7 +795,7 @@ fn local_refine_preflight(params: &GenerationParams) -> Result<(), AppError> {
     let probe = normalize_local_refine_params(params);
     if !crate::templates::upscale_standalone::can_run(&probe) {
         return Err(AppError::Other(
-            "Local refine requires a local checkpoint unless using SeedVR2 or pure pixel upscale (denoise = 0)."
+            "Local refine requires a local checkpoint unless using SeedVR2, Kandinsky ImageSR 2.0, or pure pixel upscale (denoise = 0)."
                 .into(),
         ));
     }
@@ -2368,6 +2369,9 @@ async fn prepare_local_post_process_workflow(
             )));
         }
     }
+    crate::comfyui::nodes::verify_kandinsky_sr_for_generation(state, None, &mut derived)
+        .await
+        .map_err(AppError::Other)?;
     crate::templates::validate_generation_params(&derived).map_err(AppError::Other)?;
     populate_local_facefix_per_face(state, prompt_id, params, &mut derived, png).await?;
     // What the pass will actually load. The failure modes here are all "the
@@ -3516,9 +3520,11 @@ mod tests {
         p.novelai.as_mut().unwrap().local_checkpoint = Some("illustrious.safetensors".into());
         assert!(preflight(&p).is_ok());
 
-        // SeedVR2 is checkpoint-free too.
+        // SeedVR2 and Kandinsky ImageSR 2.0 are checkpoint-free too.
         p.novelai.as_mut().unwrap().local_checkpoint = None;
         p.upscale_method = "seedvr2".into();
+        assert!(preflight(&p).is_ok());
+        p.upscale_method = "kandinsky_sr".into();
         assert!(preflight(&p).is_ok());
 
         // Face detail with local engine needs no NovelAI API key, needs local_checkpoint.

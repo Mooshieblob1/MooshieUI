@@ -1,6 +1,7 @@
 <script lang="ts">
   import { portal } from "./lib/utils/portal.js";
   import Spinner from "./lib/components/ui/Spinner.svelte";
+  import BgRemovalBanner from "./lib/components/ui/BgRemovalBanner.svelte";
   import { onMount, onDestroy, untrack } from "svelte";
   import { SvelteSet } from "svelte/reactivity";
   import {
@@ -36,6 +37,7 @@
   import { idle } from "./lib/stores/idle.svelte.js";
   import { gallery, isVideoImage, GALLERY_MAX_RATING } from "./lib/stores/gallery.svelte.js";
   import { semantic } from "./lib/stores/semantic.svelte.js";
+  import { bgRemoval } from "./lib/stores/bgRemoval.svelte.js";
   import { directorTools, directorToolsAvailable } from "./lib/stores/directorTools.svelte.js";
   import {
     naiImageEnhance,
@@ -125,6 +127,8 @@
   import PhotopeaEditor from "./lib/components/PhotopeaEditor.svelte";
   import ImageEditor from "./lib/components/editor/ImageEditor.svelte";
   import { imageEditor } from "./lib/stores/imageEditor.svelte.js";
+  import { errorModal } from "./lib/stores/errorModal.svelte.js";
+  import CommandPaletteModal from "./lib/components/ui/CommandPaletteModal.svelte";
   import GlobalErrorModal from "./lib/components/errors/GlobalErrorModal.svelte";
   import EnhanceChatModal from "./lib/components/generation/EnhanceChatModal.svelte";
   import PromptAssistantSetupModal from "./lib/components/generation/PromptAssistantSetupModal.svelte";
@@ -150,6 +154,7 @@
     saveModelSidecarThumbnail,
     installCustomNode,
     loadGalleryImageDisplay,
+    concatGalleryVideos,
   } from "./lib/utils/api.js";
   import {
     ARTIST_PREVIEW_RECIPE,
@@ -621,8 +626,99 @@
     currentPage = "settings";
   }
 
+  function closeAllOverlaysForPalette() {
+    if (gallery.lightboxOpen) gallery.closeLightbox();
+    if (gallery.compareOpen) gallery.closeCompare();
+    shortcuts.closeCheatSheet();
+    terminalLog.close();
+    semantic.closeImageMap();
+    promptAssistant.closeSetupModal();
+    artistInsert.dismiss();
+    characterInsert.dismiss();
+    modelCategories.closeModal();
+    styleEditors.closeStyle();
+    styleEditors.closePreset();
+    imageEditor.close();
+    enhanceChat.close();
+    directorTools.dismiss();
+    naiImageEnhance.dismiss();
+    styleCreator.closeViewer();
+    errorModal.close();
+    if (whatsNew.open) whatsNew.dismiss(appVersion);
+    externalComfyOpen = false;
+    photopeaOpen = false;
+    showInterrogateQuickModal = false;
+    if (showInterrogateModal) {
+      showInterrogateModal = false;
+      interrogateResult = null;
+      interrogateSourceImage = null;
+      setInterrogatePreview(null);
+      interrogateError = null;
+    }
+    showBugReport = false;
+    dirPickerImage = null;
+    closeExtensionPicker();
+  }
+
+  function openCommandPalette() {
+    closeAllOverlaysForPalette();
+    shortcuts.openCommandPalette();
+  }
+
+  async function toggleThemeFromPalette() {
+    try {
+      const cfg = await getConfig();
+      const nextTheme = cfg.theme === "light" ? "dark" : "light";
+      const updated = { ...cfg, theme: nextTheme };
+      applyTheme(updated);
+      await updateConfig(updated);
+    } catch (e) {
+      console.warn("Failed to toggle theme:", e);
+    }
+  }
+
+  function handlePaletteNavigate(page: string, workspace?: "image" | "video") {
+    if (page === "generate" && workspace) {
+      openGenerationWorkspace(workspace);
+      return;
+    }
+    currentPage = page as PrimaryPage;
+  }
+
+  $effect(() => {
+    return generation.onModelMemoryRestored(({ modelName, prunedLoras }) => {
+      const shortName = modelName.split(/[\\/]/).pop() || modelName;
+      const msg =
+        prunedLoras.length > 0
+          ? locale.t("generation.model.memory_restored_pruned", {
+              model: shortName,
+              count: String(prunedLoras.length),
+            })
+          : locale.t("generation.model.memory_restored", { model: shortName });
+      gallery.showToast(msg, "info", {
+        durationMs: 6000,
+        actionLabel: locale.t("generation.model.memory_reset"),
+        onAction: () => generation.resetCurrentModelMemory(),
+      });
+    });
+  });
+
   function handleGlobalShortcutKeydown(e: KeyboardEvent) {
     if (e.defaultPrevented) return;
+    if (
+      setupComplete === true &&
+      !authRequired &&
+      !mustChangePassword &&
+      shortcuts.matches("global.command_palette", e)
+    ) {
+      e.preventDefault();
+      if (shortcuts.commandPaletteOpen) {
+        shortcuts.closeCommandPalette();
+      } else {
+        openCommandPalette();
+      }
+      return;
+    }
     if (document.querySelector("[data-modal-open]")) return;
     if (isTypingTarget(e.target)) return;
     if (shortcuts.matches("global.cheat_sheet", e)) {
@@ -1411,6 +1507,7 @@
       batch_size: 1,
       loras: [],
       controlnet: null,
+      controlnets: [],
       upscale_enabled: false,
       save_pre_upscale_image: false,
       facefix_enabled: false,
@@ -1675,7 +1772,10 @@
           ]
         : []),
       ...(!isVideoImage(image)
-        ? [{ label: locale.t("gallery.edit"), action: () => imageEditor.open(image, image.url ?? null) }]
+        ? [
+            { label: locale.t("gallery.edit"), action: () => imageEditor.open(image, image.url ?? null) },
+            { label: locale.t("gallery.remove_bg"), action: () => void bgRemoval.runForGalleryImage(image, { openInLightbox: true }) },
+          ]
         : []),
       ...(!image.is_upscaled ? [{ label: locale.t("gallery.upscale"), action: () => upscaleImage(image) }] : []),
       ...(directorToolsAvailable() && !isVideoImage(image)
@@ -2250,6 +2350,8 @@
       } else {
         if (params.upscale_method === "seedvr2") {
           metadata.upscale_model = "SeedVR2";
+        } else if (params.upscale_method === "kandinsky_sr") {
+          metadata.upscale_model = "Kandinsky ImageSR 2.0";
         } else if (params.upscale_denoise <= 0.001) {
           metadata.upscale_model = params.upscale_model
             ? `${params.upscale_model} (Pure Pixel)`
@@ -2287,14 +2389,28 @@
       metadata.mooshie_differential_diffusion = "true";
     }
 
-    if (params.controlnet?.enabled) {
-      if (params.controlnet.preset) {
-        metadata.mooshie_controlnet_preset = params.controlnet.preset;
+    const cns =
+      params.controlnets && params.controlnets.length > 0
+        ? params.controlnets.filter((c) => c.enabled)
+        : params.controlnet?.enabled
+          ? [params.controlnet]
+          : [];
+    if (cns.length > 0) {
+      const primary = cns[0];
+      if (primary.preset) {
+        metadata.mooshie_controlnet_preset = primary.preset;
       }
-      if (params.controlnet.controlnet_model) {
-        metadata.mooshie_controlnet_model = params.controlnet.controlnet_model;
+      const modelsList = cns
+        .map((c) => c.controlnet_model)
+        .filter((m): m is string => Boolean(m));
+      if (modelsList.length > 0) {
+        metadata.mooshie_controlnet_model =
+          modelsList.length === 1 ? modelsList[0] : modelsList.join(", ");
       }
-      metadata.mooshie_controlnet_strength = String(params.controlnet.strength);
+      metadata.mooshie_controlnet_strength =
+        cns.length === 1
+          ? String(primary.strength)
+          : cns.map((c) => String(c.strength)).join(", ");
     }
 
     // Prompt scheduling — store as a separate metadata field, not inline in prompts
@@ -2485,10 +2601,13 @@
         generation.controlnetPreset = metadata.mooshie_controlnet_preset;
       }
       if (metadata.mooshie_controlnet_model !== undefined) {
-        generation.controlnetModel = metadata.mooshie_controlnet_model;
+        generation.controlnetModel = metadata.mooshie_controlnet_model.split(",")[0]?.trim() || null;
       }
       if (metadata.mooshie_controlnet_strength !== undefined) {
-        generation.controlnetStrength = Number(metadata.mooshie_controlnet_strength) || generation.controlnetStrength;
+        const firstStrength = Number(metadata.mooshie_controlnet_strength.split(",")[0]?.trim());
+        generation.controlnetStrength = Number.isFinite(firstStrength) && firstStrength > 0
+          ? firstStrength
+          : generation.controlnetStrength;
       }
 
       if (mode === "remix") {
@@ -3884,6 +4003,28 @@
         progress.lastOutputVideo = await gallery.loadFullImage(videoFilename);
         progress.lastOutputVideoFps = videoFps ?? null;
         progress.lastOutputVideoFilename = videoFilename;
+        const extendPrev =
+          typeof data.prompt_id === "string"
+            ? generation.consumeExtendSource(data.prompt_id)
+            : null;
+        if (extendPrev) {
+          gallery.showToast(locale.t("gallery.toast.extend_ready"), "success", {
+            durationMs: 15000,
+            actionLabel: locale.t("gallery.toast.merge_previous_clip"),
+            onAction: () => {
+              void concatGalleryVideos([extendPrev, videoFilename])
+                .then((merged) => {
+                  gallery.showToast(
+                    locale.t("gallery.toast.merged_clips", { filename: merged.filename }),
+                    "success",
+                  );
+                })
+                .catch((err) => {
+                  gallery.showToast(String(err), "error");
+                });
+            },
+          });
+        }
         void maybeOsNotify(
           locale.t("notifications.os.video_done.title"),
           locale.t("notifications.os.video_done.body"),
@@ -4927,7 +5068,10 @@
     {:else if currentPage === "model3d" && model3d.enabled}
       <Model3DPage {userRole} />
     {:else if currentPage === "scene"}
-      <ScenePage onOpenSettings={() => (currentPage = "settings")} />
+      <ScenePage
+        onOpenSettings={() => (currentPage = "settings")}
+        onSwitchToGenerate={() => openGenerationWorkspace("video")}
+      />
     {:else if currentPage === "comic"}
       <ComicPage />
     {:else if currentPage === "gallery"}
@@ -5041,6 +5185,7 @@
   }}
 />
 <ImageEditor onSwitchToGenerate={() => (currentPage = "generate")} />
+<BgRemovalBanner />
 <PhotopeaEditor
   open={photopeaOpen}
   image={photopeaImage}
@@ -5437,6 +5582,21 @@
         >
           <svg xmlns="http://www.w3.org/2000/svg" class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 2v14a2 2 0 0 0 2 2h14"/><path d="M18 22V8a2 2 0 0 0-2-2H2"/></svg>
         </button>
+        {#if gallery.selectedImage && !isVideoImage(gallery.selectedImage)}
+          <button
+            title={locale.t("gallery.remove_bg")}
+            aria-label={locale.t("gallery.remove_bg")}
+            disabled={bgRemoval.busy}
+            class="flex items-center justify-center w-8 h-8 rounded-lg bg-neutral-800/80 hover:bg-neutral-700 text-neutral-300 hover:text-neutral-100 disabled:opacity-40 transition-colors"
+            onclick={() => gallery.selectedImage && void bgRemoval.runForGalleryImage(gallery.selectedImage, { openInLightbox: true })}
+          >
+            {#if bgRemoval.running}
+              <Spinner size="h-4 w-4" />
+            {:else}
+              <svg xmlns="http://www.w3.org/2000/svg" class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><line x1="20" y1="4" x2="8.12" y2="15.88"/><line x1="14.47" y1="14.48" x2="20" y2="20"/><line x1="8.12" y1="8.12" x2="12" y2="12"/></svg>
+            {/if}
+          </button>
+        {/if}
         {#if !generation.isNovelAi && !generation.isComfyPartner && (!gallery.selectedImage || !isVideoImage(gallery.selectedImage))}
           <button
             title={locale.t("gallery.use_as_control")}
@@ -5765,6 +5925,10 @@
           density="full"
           filename={gallery.selectedImage?.gallery_filename}
           onContextMenu={openLightboxContextMenu}
+          onExtend={() => {
+            gallery.closeLightbox();
+            openGenerationWorkspace("video");
+          }}
         />
       {:else if gallery.lightboxUrl}
         <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
@@ -5955,6 +6119,16 @@
 <GlobalErrorModal />
 <WhatsNewModal />
 <ShortcutCheatSheetModal onCustomize={openShortcutsSettings} />
+<CommandPaletteModal
+  {currentPage}
+  {canUseModelhub}
+  model3dEnabled={model3d.enabled}
+  onNavigate={handlePaletteNavigate}
+  onToggleTheme={() => {
+    void toggleThemeFromPalette();
+  }}
+  onOpenShortcuts={() => shortcuts.openCheatSheet()}
+/>
 
 {#if showBugReport}
   <ReportErrorModal error={userInitiatedReport} generic onclose={() => (showBugReport = false)} />

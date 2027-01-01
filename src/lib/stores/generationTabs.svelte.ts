@@ -38,6 +38,7 @@ const SHARED_KEYS = new Set([
   "manualSaveMode",
   "advancedMode",
   "resolutionLocked",
+  "rememberModelParams",
   "autoSaveDirs",
 ]);
 

@@ -65,6 +65,14 @@ pub(crate) async fn capabilities(state: &AppState, owner: Option<&str>) -> Value
 }
 
 pub(crate) fn decode_audio(encoded: &str, filename: &str) -> Result<(Vec<u8>, String), AppError> {
+    decode_audio_with_limit(encoded, filename, AUDIO_LIMIT)
+}
+
+pub(crate) fn decode_audio_with_limit(
+    encoded: &str,
+    filename: &str,
+    limit: usize,
+) -> Result<(Vec<u8>, String), AppError> {
     let extension = filename
         .rsplit('.')
         .next()
@@ -78,16 +86,17 @@ pub(crate) fn decode_audio(encoded: &str, filename: &str) -> Result<(Vec<u8>, St
             "Choose a WAV, MP3, FLAC, M4A, OGG, Opus or AIFF recording.".into(),
         ));
     }
-    if encoded.len() > AUDIO_LIMIT.div_ceil(3) * 4 {
-        return Err(AppError::Other("Cover source audio exceeds 64 MiB.".into()));
+    let mib = limit / (1024 * 1024);
+    if encoded.len() > limit.div_ceil(3) * 4 {
+        return Err(AppError::Other(format!("Source audio exceeds {mib} MiB.")));
     }
     let bytes = STANDARD
         .decode(encoded)
         .map_err(|_| AppError::Other("Invalid encoded source recording.".into()))?;
-    if bytes.is_empty() || bytes.len() > AUDIO_LIMIT {
-        return Err(AppError::Other(
-            "Choose a non-empty recording up to 64 MiB.".into(),
-        ));
+    if bytes.is_empty() || bytes.len() > limit {
+        return Err(AppError::Other(format!(
+            "Choose a non-empty recording up to {mib} MiB."
+        )));
     }
     Ok((bytes, extension))
 }

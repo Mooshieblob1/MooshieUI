@@ -132,6 +132,7 @@ pub fn snapshot(params: &GenerationParams) -> Option<GenerationParams> {
     p.input_image = None;
     p.mask_image = None;
     p.controlnet = None;
+    p.controlnets.clear();
     p.style_transfer_enabled = false;
     p.style_reference_image = None;
     p.style_ref_enabled = false;
@@ -152,6 +153,7 @@ pub fn snapshot(params: &GenerationParams) -> Option<GenerationParams> {
     p.video_ref_images.clear();
     p.video_ref_videos.clear();
     p.video_low_noise_loras.clear();
+    p.video_audio_input = None;
     p.video_comfy_cloud_enabled = false;
     p.comfy_partner_quality.clear();
     p.comfy_partner_resolution.clear();
@@ -338,6 +340,8 @@ pub struct Overrides {
     pub transparent_background: Option<bool>,
     /// Enable iterative self-correction review passes (SenseNova U1.6; ignored by others).
     pub self_correction: Option<bool>,
+    /// Native ComfyUI v0.50.0 seamless tiling mode (`"off"`, `"both"`, `"x"`, `"y"`).
+    pub seamless_tiling: Option<String>,
     pub outpaint_top: Option<u32>,
     pub outpaint_bottom: Option<u32>,
     pub outpaint_left: Option<u32>,
@@ -490,6 +494,15 @@ pub fn apply(base: &GenerationParams, o: &Overrides) -> Result<GenerationParams,
     }
     if let Some(sc) = o.self_correction {
         p.self_correction = sc;
+    }
+    if let Some(ref tiling) = o.seamless_tiling {
+        let norm = tiling.trim().to_ascii_lowercase();
+        if !matches!(norm.as_str(), "off" | "both" | "x" | "y") {
+            return Err(format!(
+                "invalid seamless_tiling \"{tiling}\": expected \"off\", \"both\", \"x\", or \"y\""
+            ));
+        }
+        p.seamless_tiling = norm;
     }
     for (name, val, target) in [
         ("outpaint_top", o.outpaint_top, &mut p.outpaint_top),
@@ -762,6 +775,32 @@ mod tests {
     }
 
     #[test]
+    fn seamless_tiling_is_validated_and_applied_or_kept() {
+        let mut base = GenerationParams {
+            model_architecture: "flux".into(),
+            ..Default::default()
+        };
+        let o = |tiling: Option<&str>| Overrides {
+            prompt: "tileable brick texture".into(),
+            seamless_tiling: tiling.map(str::to_string),
+            ..Default::default()
+        };
+        assert_eq!(
+            apply(&base, &o(Some("Both"))).unwrap().seamless_tiling,
+            "both"
+        );
+        assert_eq!(apply(&base, &o(Some("x"))).unwrap().seamless_tiling, "x");
+        assert_eq!(apply(&base, &o(Some("y"))).unwrap().seamless_tiling, "y");
+        base.seamless_tiling = "both".into();
+        assert_eq!(apply(&base, &o(None)).unwrap().seamless_tiling, "both");
+        assert_eq!(
+            apply(&base, &o(Some("off"))).unwrap().seamless_tiling,
+            "off"
+        );
+        assert!(apply(&base, &o(Some("radial"))).is_err());
+    }
+
+    #[test]
     fn novelai_stays_inside_the_free_window() {
         let ok = |o: Overrides| apply(&nai_base(), &o);
         let p = || Overrides {
@@ -1019,13 +1058,26 @@ mod tests {
     }
 
     #[test]
-    fn snapshot_clears_video_ref_videos() {
+    fn snapshot_clears_video_ref_videos_and_controlnets() {
         let mut p = base();
         p.video_ref_images = vec!["char.png".into()];
         p.video_ref_videos = vec!["source.mp4".into()];
+        p.video_audio_input = Some("voice.wav".into());
+        p.controlnets = vec![crate::comfyui::types::ControlNetParam {
+            enabled: true,
+            preset: Some("canny".into()),
+            controlnet_model: Some("canny.safetensors".into()),
+            image: Some("edge.png".into()),
+            preprocessor: None,
+            strength: 0.8,
+            start_percent: 0.0,
+            end_percent: 1.0,
+        }];
         let snap = snapshot(&p).expect("txt2img snapshot");
         assert!(snap.video_ref_images.is_empty());
         assert!(snap.video_ref_videos.is_empty());
+        assert!(snap.video_audio_input.is_none());
+        assert!(snap.controlnets.is_empty());
     }
 
     #[test]
