@@ -1940,7 +1940,7 @@ class MooshieYuE2Music:
 
 
 class MooshieMusicLoadAudio:
-    """Load one app-owned source recording and remove that temporary upload."""
+    """Load an app-owned music recording and enforce temporary upload bounds."""
 
     @classmethod
     def INPUT_TYPES(cls):
@@ -1959,27 +1959,33 @@ class MooshieMusicLoadAudio:
         from comfy.model_management import throw_exception_if_processing_interrupted
         from pathlib import Path
         import time
-        pattern = r"mooshie_cover_[0-9a-f-]{36}\.(wav|mp3|flac|m4a|ogg|opus|aiff|aif)"
-        if not re.fullmatch(pattern, audio):
-            raise ValueError("Invalid temporary cover recording name.")
+        cover_pattern = r"mooshie_cover_[0-9a-f-]{36}\.(wav|mp3|flac|m4a|ogg|opus|aiff|aif)"
+        music_pattern = r"mooshie_music_[0-9a-f-]{36}\.(wav|mp3|flac|m4a|ogg|opus|aiff|aif)"
+        is_cover = bool(re.fullmatch(cover_pattern, audio))
+        is_music = bool(re.fullmatch(music_pattern, audio))
+        if not is_cover and not is_music:
+            raise ValueError("Invalid temporary music recording name.")
         root = Path(folder_paths.get_input_directory()).resolve()
         source = root / audio
         if source.is_symlink() or source.resolve().parent != root:
-            raise ValueError("Cover recording must be a regular file in the input folder.")
-        # Cancelled queues can leave an upload unconsumed. Only this namespaced,
-        # bounded-lifetime class of files is eligible for later cleanup.
-        for old in root.glob("mooshie_cover_*"):
-            try:
-                if re.fullmatch(pattern, old.name) and not old.is_symlink() and time.time() - old.stat().st_mtime > 86400:
-                    old.unlink()
-            except OSError:
-                pass
+            raise ValueError("Music recording must be a regular file in the input folder.")
+        # Cancelled queues or reusable music inputs can leave temporary uploads behind.
+        # Only these namespaced, bounded-lifetime files are eligible for cleanup.
+        for glob_pattern, rx in (("mooshie_cover_*", cover_pattern), ("mooshie_music_*", music_pattern)):
+            for old in root.glob(glob_pattern):
+                try:
+                    if re.fullmatch(rx, old.name) and not old.is_symlink() and time.time() - old.stat().st_mtime > 86400:
+                        old.unlink()
+                except OSError:
+                    pass
         try:
-            if not source.is_file() or source.stat().st_size > 64 * 1024 * 1024:
-                raise ValueError("Missing cover recording or source exceeds 64 MiB.")
+            max_bytes = 64 * 1024 * 1024 if is_cover else 128 * 1024 * 1024
+            if not source.is_file() or source.stat().st_size > max_bytes:
+                raise ValueError("Missing music recording or source exceeds size limit.")
             # Decode incrementally with a hard duration bound. Container metadata
             # can be absent or wrong; never accumulate hours from a small MP3.
-            sample_rate = 44100
+            sample_rate = 44100 if is_cover else 48000
+            max_seconds = 360 if is_cover else 1000
             frames, samples = [], 0
             with av.open(str(source)) as container:
                 if not container.streams.audio:
@@ -1989,8 +1995,8 @@ class MooshieMusicLoadAudio:
                 def append(frame):
                     nonlocal samples
                     samples += frame.samples
-                    if samples > 360 * sample_rate:
-                        raise ValueError("Cover source exceeds 360 seconds. Trim it before transcription.")
+                    if samples > max_seconds * sample_rate:
+                        raise ValueError(f"Audio source exceeds {max_seconds} seconds. Trim it first.")
                     frames.append(torch.from_numpy(frame.to_ndarray()))
                 for frame in container.decode(streams=stream.index):
                     throw_exception_if_processing_interrupted()
@@ -2003,16 +2009,102 @@ class MooshieMusicLoadAudio:
             waveform = torch.cat(frames, dim=1)
             return ({"waveform": waveform.unsqueeze(0), "sample_rate": sample_rate},)
         finally:
-            try:
-                source.unlink(missing_ok=True)
-            except OSError:
-                pass
+            if is_cover:
+                try:
+                    source.unlink(missing_ok=True)
+                except OSError:
+                    pass
+
+
+class MooshieAudioLatentMask:
+    """Attach a 3D [B, 1, T] noise_mask to an ACE-Step 1.5 audio latent for repaint."""
+
+    AUDIO_FPS = 48000.0 / 1920.0
+
+    @classmethod
+    def INPUT_TYPES(cls):
+        return {
+            "required": {
+                "latent": ("LATENT",),
+                "start_seconds": ("FLOAT", {"default": 0.0, "min": 0.0, "max": 1000.0, "step": 0.1}),
+                "end_seconds": ("FLOAT", {"default": 10.0, "min": 0.0, "max": 1000.0, "step": 0.1}),
+            }
+        }
+
+    RETURN_TYPES = ("LATENT",)
+    FUNCTION = "mask"
+    CATEGORY = "mooshie/music"
+
+    def mask(self, latent, start_seconds, end_seconds):
+        samples = latent.get("samples") if isinstance(latent, dict) else None
+        if not torch.is_tensor(samples) or samples.ndim != 3:
+            raise ValueError("MooshieAudioLatentMask requires a 3D [B, C, T] audio latent.")
+        start_s = float(start_seconds)
+        end_s = float(end_seconds)
+        if start_s < 0.0 or end_s <= start_s:
+            raise ValueError("MooshieAudioLatentMask: end_seconds must be greater than start_seconds.")
+        batch_size, _, total_frames = samples.shape
+        start_frame = max(0, int(round(start_s * self.AUDIO_FPS)))
+        end_frame = min(total_frames, int(round(end_s * self.AUDIO_FPS)))
+        if start_frame >= total_frames or end_frame <= start_frame:
+            raise ValueError(
+                f"MooshieAudioLatentMask: range {start_s:.2f}s-{end_s:.2f}s is outside audio duration ({total_frames / self.AUDIO_FPS:.2f}s)."
+            )
+        noise_mask = torch.zeros((batch_size, 1, total_frames), dtype=torch.float32, device=samples.device)
+        noise_mask[:, :, start_frame:end_frame] = 1.0
+        out = latent.copy()
+        out["noise_mask"] = noise_mask
+        return (out,)
+
+
+class MooshieAudioLatentExtend:
+    """Concatenate a 3D audio latent with an extension latent along time (dim=-1) and mask the tail."""
+
+    @classmethod
+    def INPUT_TYPES(cls):
+        return {
+            "required": {
+                "source_latent": ("LATENT",),
+                "extend_latent": ("LATENT",),
+            }
+        }
+
+    RETURN_TYPES = ("LATENT",)
+    FUNCTION = "extend"
+    CATEGORY = "mooshie/music"
+
+    def extend(self, source_latent, extend_latent):
+        src = source_latent.get("samples") if isinstance(source_latent, dict) else None
+        ext = extend_latent.get("samples") if isinstance(extend_latent, dict) else None
+        if not torch.is_tensor(src) or src.ndim != 3 or not torch.is_tensor(ext) or ext.ndim != 3:
+            raise ValueError("MooshieAudioLatentExtend requires 3D [B, C, T] audio latents.")
+        ext = ext.to(device=src.device, dtype=src.dtype)
+        if ext.shape[0] != src.shape[0]:
+            ext = comfy.utils.repeat_to_batch_size(ext, src.shape[0])
+        if ext.shape[1] < src.shape[1]:
+            pad = torch.zeros(
+                (ext.shape[0], src.shape[1] - ext.shape[1], ext.shape[2]),
+                dtype=src.dtype,
+                device=src.device,
+            )
+            ext = torch.cat((ext, pad), dim=1)
+        elif ext.shape[1] > src.shape[1]:
+            ext = ext[:, : src.shape[1], :]
+        combined = torch.cat((src, ext), dim=-1)
+        mask_src = torch.zeros((combined.shape[0], 1, src.shape[-1]), dtype=torch.float32, device=combined.device)
+        mask_ext = torch.ones((combined.shape[0], 1, ext.shape[-1]), dtype=torch.float32, device=combined.device)
+        out = source_latent.copy()
+        out["samples"] = combined
+        out["noise_mask"] = torch.cat((mask_src, mask_ext), dim=-1)
+        return (out,)
 
 
 NODE_CLASS_MAPPINGS = {
     "MooshieYuE2Plan": MooshieYuE2Plan,
     "MooshieYuE2Music": MooshieYuE2Music,
     "MooshieMusicLoadAudio": MooshieMusicLoadAudio,
+    "MooshieAudioLatentMask": MooshieAudioLatentMask,
+    "MooshieAudioLatentExtend": MooshieAudioLatentExtend,
     "MooshieSigmaTail": MooshieSigmaTail,
     "MooshieResumeEdit": MooshieResumeEdit,
     "MooshieFaceDetailer": MooshieFaceDetailer,
@@ -2053,6 +2145,8 @@ NODE_DISPLAY_NAME_MAPPINGS = {
     "MooshieYuE2Plan": "Mooshie YuE2 Score and Status",
     "MooshieYuE2Music": "Mooshie YuE2 Music and Status",
     "MooshieMusicLoadAudio": "Mooshie Temporary Cover Audio",
+    "MooshieAudioLatentMask": "Mooshie Audio Latent Mask",
+    "MooshieAudioLatentExtend": "Mooshie Audio Latent Extend",
     "MooshieSigmaTail": "Mooshie Sigma Tail (resume)",
     "MooshieResumeEdit": "Mooshie Resume Edit (paused latent)",
     "MooshieFaceDetailer": "Mooshie Face Detailer",

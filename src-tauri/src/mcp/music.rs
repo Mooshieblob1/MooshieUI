@@ -1,5 +1,5 @@
-//! MCP music jobs: local YuE2, ACE-Step 1.5, and MiniMax Music 3 songs
-//! through the same backend the Music page uses.
+//! MCP music jobs: local YuE2, ACE Music V1 Flash, ACE-Step 1.5, and
+//! MiniMax Music 3 songs through the same backend the Music page uses.
 //!
 //! Unlike images, music graphs are built in Rust from a few fields, so there
 //! is no setup to reuse. Finished songs are copied out of ComfyUI into
@@ -16,6 +16,7 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
 
 use super::jobs::{JobStatus, Store, Tracked};
+use crate::comfyui::types::LoraParam;
 use crate::commands::music as music_cmd;
 use crate::state::AppState;
 use crate::templates::music::{self, MusicParams, MusicSampling, MusicTask};
@@ -28,9 +29,18 @@ const MAX_MISSING_POLLS: u32 = 5;
 const MAX_FAILED_POLLS: u32 = 10;
 pub const DEFAULT_DURATION: f64 = 120.0;
 pub const DEFAULT_STEPS: u32 = 32;
+pub const DEFAULT_ACE_MUSIC_FLASH_STEPS: u32 = 15;
 pub const DEFAULT_ACE_STEP_15_TURBO_STEPS: u32 = 8;
 pub const DEFAULT_ACE_STEP_15_FULL_STEPS: u32 = 50;
 pub const DEFAULT_MINIMAX_MUSIC_3_STEPS: u32 = 30;
+
+#[derive(Debug, Default, Deserialize)]
+pub struct MusicLoraInput {
+    pub name: String,
+    #[serde(alias = "strength_model")]
+    pub strength: Option<f64>,
+    pub strength_clip: Option<f64>,
+}
 
 #[derive(Debug, Default, Deserialize)]
 pub struct MusicRequest {
@@ -47,14 +57,19 @@ pub struct MusicRequest {
     pub steps: Option<u32>,
     pub seed: Option<i64>,
     pub planning: Option<String>,
-    /// ABC score for the song to follow (YuE2 only).
+    /// ABC score for the song to follow (YuE2 and ACE Music V1 Flash).
     pub score: Option<String>,
+    /// Render ACE Music V1 Flash conditioning/score via YuE2 on the same worker.
+    pub render_with_yue2: Option<bool>,
+    pub yue2_checkpoint: Option<String>,
     pub bpm: Option<u32>,
     pub timesignature: Option<String>,
     pub language: Option<String>,
     pub keyscale: Option<String>,
     pub generate_audio_codes: Option<bool>,
     pub dit_cfg: Option<f64>,
+    #[serde(default)]
+    pub loras: Vec<MusicLoraInput>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -201,12 +216,15 @@ fn resolve_engine(
         let norm = engine.trim().to_lowercase();
         if matches!(
             norm.as_str(),
-            music::ENGINE_YUE2 | music::ENGINE_ACE_STEP_15 | music::ENGINE_MINIMAX_MUSIC_3
+            music::ENGINE_YUE2
+                | music::ENGINE_ACE_MUSIC_FLASH
+                | music::ENGINE_ACE_STEP_15
+                | music::ENGINE_MINIMAX_MUSIC_3
         ) {
             return Ok(norm);
         }
         return Err(format!(
-            "Unsupported music engine '{engine}'. Choose yue2, ace_step_15, or minimax_music_3."
+            "Unsupported music engine '{engine}'. Choose yue2, ace_music_flash, ace_step_15, or minimax_music_3."
         ));
     }
     if let Some(ckpt) = req
@@ -216,6 +234,10 @@ fn resolve_engine(
         .filter(|s| !s.is_empty())
     {
         let lower = ckpt.to_lowercase();
+        let in_flash = caps
+            .ace_music_flash_checkpoints
+            .iter()
+            .any(|m| m.to_lowercase().contains(&lower));
         let in_ace = caps
             .ace_step_15_checkpoints
             .iter()
@@ -229,6 +251,9 @@ fn resolve_engine(
             .checkpoints
             .iter()
             .any(|m| m.to_lowercase().contains(&lower));
+        if in_flash && !in_yue && !in_ace && !in_mm {
+            return Ok(music::ENGINE_ACE_MUSIC_FLASH.into());
+        }
         if in_ace && !in_yue {
             return Ok(music::ENGINE_ACE_STEP_15.into());
         }
@@ -238,6 +263,10 @@ fn resolve_engine(
     }
     if caps.missing_nodes.is_empty() && !caps.checkpoints.is_empty() {
         return Ok(music::ENGINE_YUE2.into());
+    }
+    if caps.ace_music_flash_missing_nodes.is_empty() && !caps.ace_music_flash_checkpoints.is_empty()
+    {
+        return Ok(music::ENGINE_ACE_MUSIC_FLASH.into());
     }
     if caps.ace_step_15_missing_nodes.is_empty()
         && (!caps.ace_step_15_checkpoints.is_empty()
@@ -260,6 +289,25 @@ pub fn to_params_for_capabilities(
     caps: &music_cmd::MusicCapabilities,
 ) -> Result<MusicParams, String> {
     let engine = resolve_engine(req, caps)?;
+    if req.render_with_yue2 == Some(true) && engine != music::ENGINE_ACE_MUSIC_FLASH {
+        return Err("render_with_yue2 is only supported on ace_music_flash.".into());
+    }
+    let loras: Vec<LoraParam> = req
+        .loras
+        .iter()
+        .filter(|l| !l.name.trim().is_empty())
+        .map(|l| {
+            let strength = l.strength.unwrap_or(1.0);
+            LoraParam {
+                name: l.name.trim().to_string(),
+                strength_model: strength,
+                strength_clip: l.strength_clip.unwrap_or(strength),
+            }
+        })
+        .collect();
+    if !loras.is_empty() && engine != music::ENGINE_ACE_STEP_15 {
+        return Err("loras are only supported on ace_step_15.".into());
+    }
     match engine.as_str() {
         music::ENGINE_YUE2 => {
             if !caps.missing_nodes.is_empty() {
@@ -269,6 +317,59 @@ pub fn to_params_for_capabilities(
                 ));
             }
             to_params(req, &caps.checkpoints)
+        }
+        music::ENGINE_ACE_MUSIC_FLASH => {
+            if !caps.ace_music_flash_missing_nodes.is_empty() {
+                return Err(format!(
+                    "ACE Music V1 Flash nodes are missing from ComfyUI: {}. Update ComfyUI to v0.50.0+.",
+                    caps.ace_music_flash_missing_nodes.join(", ")
+                ));
+            }
+            let checkpoint = pick_installed(
+                req.checkpoint.as_deref(),
+                &caps.ace_music_flash_checkpoints,
+                "ACE Music V1 Flash checkpoint",
+                "No ACE Music V1 Flash checkpoint is installed. Download one from MooshieUI's Music page.",
+            )?;
+            let render_with_yue2 = req.render_with_yue2.unwrap_or(false);
+            let yue2_checkpoint = if render_with_yue2 {
+                if !caps.ace_flash_yue2_bridge_missing_nodes.is_empty() {
+                    return Err(format!(
+                        "ACE Music Flash to YuE2 bridge nodes are missing from ComfyUI: {}. Update ComfyUI to v0.50.0+.",
+                        caps.ace_flash_yue2_bridge_missing_nodes.join(", ")
+                    ));
+                }
+                Some(pick_installed(
+                    req.yue2_checkpoint.as_deref(),
+                    &caps.checkpoints,
+                    "YuE2 renderer checkpoint",
+                    "render_with_yue2 requires a YuE2 checkpoint installed on the same worker.",
+                )?)
+            } else {
+                None
+            };
+            let score = req.score.as_deref().unwrap_or("").trim().to_string();
+            let planning = match req.planning.as_deref().map(str::trim) {
+                None | Some("") => "full".to_string(),
+                Some(p) => p.to_lowercase(),
+            };
+            let params = MusicParams {
+                engine,
+                checkpoint,
+                style: req.style.trim().to_string(),
+                lyrics: req.lyrics.trim().to_string(),
+                planning,
+                abc: score,
+                max_duration: req.duration_seconds.unwrap_or(DEFAULT_DURATION),
+                steps: req.steps.unwrap_or(DEFAULT_ACE_MUSIC_FLASH_STEPS),
+                seed: req.seed.unwrap_or(-1),
+                task: MusicTask::Audio,
+                render_with_yue2,
+                yue2_checkpoint,
+                ..Default::default()
+            };
+            music::validate(&params)?;
+            Ok(params)
         }
         music::ENGINE_ACE_STEP_15 => {
             if !caps.ace_step_15_missing_nodes.is_empty() {
@@ -361,6 +462,12 @@ pub fn to_params_for_capabilities(
             } else {
                 DEFAULT_ACE_STEP_15_TURBO_STEPS
             };
+            if !loras.is_empty() && !caps.ace_step_15_edit_missing_nodes.is_empty() {
+                return Err(format!(
+                    "ACE-Step 1.5 LoRA nodes are missing from ComfyUI: {}. Update MooshieUI custom nodes and ComfyUI.",
+                    caps.ace_step_15_edit_missing_nodes.join(", ")
+                ));
+            }
             let params = MusicParams {
                 engine,
                 checkpoint,
@@ -396,6 +503,7 @@ pub fn to_params_for_capabilities(
                     .or_else(|| Some("C major".into())),
                 generate_audio_codes: Some(req.generate_audio_codes.unwrap_or(true)),
                 dit_cfg: req.dit_cfg,
+                loras,
                 ..Default::default()
             };
             music::validate(&params)?;
@@ -783,6 +891,7 @@ mod tests {
         let mut info = serde_json::json!({
             "CheckpointLoaderSimple": {"input": {"required": {"ckpt_name": [[
                 "yue2_3b_bf16.safetensors",
+                "ace_music_v1_flash_int8_convrot.safetensors",
                 "ace_step_1.5_turbo_aio.safetensors"
             ], {}]}}},
             "UNETLoader": {"input": {"required": {"unet_name": [[
@@ -801,7 +910,10 @@ mod tests {
         });
         for node in music::REQUIRED_NODES
             .iter()
+            .chain(music::ACE_MUSIC_FLASH_REQUIRED_NODES.iter())
+            .chain(music::ACE_FLASH_YUE2_BRIDGE_NODES.iter())
             .chain(music::ACE_STEP_15_REQUIRED_NODES.iter())
+            .chain(music::ACE_STEP_15_EDIT_NODES.iter())
             .chain(music::MINIMAX_MUSIC_3_REQUIRED_NODES.iter())
         {
             if info[*node].is_null() {
@@ -815,7 +927,43 @@ mod tests {
     fn ace_step_15_and_minimax_music_3_auto_pick_assets_and_validate() {
         let caps = full_caps();
 
-        // Explicit ACE-Step 1.5 AIO auto-pick
+        // ACE Music V1 Flash native + YuE2 bridge + checkpoint inference
+        let flash = to_params_for_capabilities(
+            &MusicRequest {
+                engine: Some("ace_music_flash".into()),
+                style: "indie folk, acoustic guitar".into(),
+                duration_seconds: Some(420.0),
+                ..Default::default()
+            },
+            &caps,
+        )
+        .unwrap();
+        assert_eq!(flash.engine, music::ENGINE_ACE_MUSIC_FLASH);
+        assert_eq!(
+            flash.checkpoint,
+            "ace_music_v1_flash_int8_convrot.safetensors"
+        );
+        assert_eq!(flash.steps, DEFAULT_ACE_MUSIC_FLASH_STEPS);
+        assert!(!flash.render_with_yue2);
+
+        let flash_bridge = to_params_for_capabilities(
+            &MusicRequest {
+                checkpoint: Some("ace_music_v1_flash".into()),
+                style: "orchestral score".into(),
+                render_with_yue2: Some(true),
+                ..Default::default()
+            },
+            &caps,
+        )
+        .unwrap();
+        assert_eq!(flash_bridge.engine, music::ENGINE_ACE_MUSIC_FLASH);
+        assert!(flash_bridge.render_with_yue2);
+        assert_eq!(
+            flash_bridge.yue2_checkpoint.as_deref(),
+            Some("yue2_3b_bf16.safetensors")
+        );
+
+        // Explicit ACE-Step 1.5 AIO auto-pick + LoRAs
         let ace_aio = to_params_for_capabilities(
             &MusicRequest {
                 engine: Some("ace_step_15".into()),
@@ -825,6 +973,11 @@ mod tests {
                 timesignature: Some("4".into()),
                 language: Some("en".into()),
                 generate_audio_codes: Some(false),
+                loras: vec![MusicLoraInput {
+                    name: "synth_style.safetensors".into(),
+                    strength: Some(0.8),
+                    strength_clip: None,
+                }],
                 ..Default::default()
             },
             &caps,
@@ -835,6 +988,9 @@ mod tests {
         assert_eq!(ace_aio.steps, DEFAULT_ACE_STEP_15_TURBO_STEPS);
         assert!(ace_aio.text_encoder.is_none());
         assert_eq!(ace_aio.generate_audio_codes, Some(false));
+        assert_eq!(ace_aio.loras.len(), 1);
+        assert_eq!(ace_aio.loras[0].name, "synth_style.safetensors");
+        assert_eq!(ace_aio.loras[0].strength_model, 0.8);
 
         // Explicit split ACE-Step 1.5 auto-picks 0.6b + 1.7b encoders + ace_1.5_vae
         let ace_split = to_params_for_capabilities(
