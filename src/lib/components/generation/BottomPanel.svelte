@@ -1,5 +1,6 @@
 <script lang="ts">
   import { portal } from "../../utils/portal.js";
+  import { computePromptDiff, type PromptDiffResult } from "../../utils/promptDiff.js";
   import { generation } from "../../stores/generation.svelte.js";
   import { gallery, isVideoImage } from "../../stores/gallery.svelte.js";
   import { locale } from "../../stores/locale.svelte.js";
@@ -165,6 +166,41 @@
 
   let imageSearch = $state("");
   let promptSearch = $state("");
+  let promptDiffEnabled = $state(false);
+
+  const promptDiffByEntryId = $derived.by(() => {
+    const map = new Map<string, { pos: PromptDiffResult; neg: PromptDiffResult | null; hasPrev: boolean }>();
+    if (!promptDiffEnabled) return map;
+    const chrono = [...generation.promptHistory].sort((a, b) => a.createdAt - b.createdAt);
+    for (let i = 0; i < chrono.length; i++) {
+      const entry = chrono[i];
+      let prev: (typeof chrono)[number] | undefined;
+      for (let j = i - 1; j >= 0; j--) {
+        if (chrono[j].mode === entry.mode) {
+          prev = chrono[j];
+          break;
+        }
+      }
+      if (!prev && i > 0) prev = chrono[i - 1];
+      if (!prev) {
+        map.set(entry.id, {
+          pos: computePromptDiff(entry.positivePrompt || "", entry.positivePrompt || ""),
+          neg: entry.negativePrompt
+            ? computePromptDiff(entry.negativePrompt, entry.negativePrompt)
+            : null,
+          hasPrev: false,
+        });
+      } else {
+        const pos = computePromptDiff(prev.positivePrompt || "", entry.positivePrompt || "");
+        const neg =
+          entry.negativePrompt || prev.negativePrompt
+            ? computePromptDiff(prev.negativePrompt || "", entry.negativePrompt || "")
+            : null;
+        map.set(entry.id, { pos, neg, hasPrev: true });
+      }
+    }
+    return map;
+  });
 
   const filteredSessionImages = $derived.by(() => {
     const q = imageSearch.toLowerCase().trim();
@@ -759,13 +795,24 @@
         </div>
       {:else}
         <div class="flex flex-col h-full">
-          <div class="px-2 pt-1.5 pb-1 shrink-0">
+          <div class="px-2 pt-1.5 pb-1 shrink-0 flex items-center gap-1.5">
             <input
               type="text"
               bind:value={promptSearch}
               placeholder={locale.t('bottom_panel.prompt_search_placeholder')}
-              class="w-full bg-neutral-800 border border-neutral-700 rounded px-2.5 py-1 text-xs text-neutral-100 placeholder-neutral-500 focus:outline-none focus:border-indigo-500 transition-colors"
+              class="flex-1 min-w-0 bg-neutral-800 border border-neutral-700 rounded px-2.5 py-1 text-xs text-neutral-100 placeholder-neutral-500 focus:outline-none focus:border-indigo-500 transition-colors"
             />
+            <button
+              type="button"
+              aria-pressed={promptDiffEnabled}
+              title={locale.t('bottom_panel.prompt_diff_tip')}
+              onclick={() => (promptDiffEnabled = !promptDiffEnabled)}
+              class="shrink-0 rounded border px-2 py-1 text-[11px] font-medium transition-colors {promptDiffEnabled
+                ? 'border-indigo-500 bg-indigo-600/20 text-indigo-200'
+                : 'border-neutral-700 bg-neutral-800 text-neutral-300 hover:border-neutral-500 hover:text-neutral-100'}"
+            >
+              {locale.t('bottom_panel.prompt_diff')}
+            </button>
           </div>
           {#if filteredPromptHistory.length === 0}
             <div class="flex items-center justify-center flex-1 text-neutral-500 text-xs">
@@ -773,15 +820,35 @@
             </div>
           {:else}
             <div class="flex flex-col gap-2 flex-1 min-h-0 overflow-y-auto [scrollbar-gutter:stable] px-2 py-2">
-              {#each filteredPromptHistory as entry}
+              {#each filteredPromptHistory as entry (entry.id)}
+                {@const diff = promptDiffEnabled ? promptDiffByEntryId.get(entry.id) : undefined}
                 <div class="shrink-0 rounded-lg border bg-neutral-900/60 overflow-hidden {entry.favorite ? 'border-amber-500/40' : 'border-neutral-800 hover:border-neutral-700'} transition-colors">
               <button
                 class="w-full text-left p-2.5"
                 onclick={() => generation.applyPromptHistoryEntry(entry.id)}
                 title={locale.t('bottom_panel.load_prompt')}
               >
-                <p class="text-[11px] text-neutral-200 leading-relaxed line-clamp-4">{entry.positivePrompt || locale.t('bottom_panel.empty_prompt')}</p>
-                {#if entry.negativePrompt}
+                {#if diff?.hasPrev && diff.pos.tokens.length > 0}
+                  <p class="text-[11px] leading-relaxed line-clamp-5">
+                    {#each diff.pos.tokens as tok, idx (idx)}{#if idx > 0}{#if diff.pos.mode === "tags"}<span class="text-neutral-600">, </span>{:else}{" "}{/if}{/if}<span class={tok.kind === "add"
+                      ? "rounded bg-emerald-500/15 px-0.5 text-emerald-300"
+                      : tok.kind === "remove"
+                        ? "rounded bg-rose-500/15 px-0.5 text-rose-300 line-through"
+                        : "text-neutral-200"}>{tok.text}</span>{/each}
+                  </p>
+                {:else}
+                  <p class="text-[11px] text-neutral-200 leading-relaxed line-clamp-4">{entry.positivePrompt || locale.t('bottom_panel.empty_prompt')}</p>
+                {/if}
+                {#if diff?.hasPrev && diff.neg?.changed}
+                  <p class="text-[10px] mt-1 line-clamp-2">
+                    <span class="text-neutral-500 mr-1">{locale.t('bottom_panel.neg_prefix')}</span>
+                    {#each diff.neg.tokens as tok, idx (idx)}{#if idx > 0}{#if diff.neg.mode === "tags"}<span class="text-neutral-600">, </span>{:else}{" "}{/if}{/if}<span class={tok.kind === "add"
+                      ? "rounded bg-emerald-500/15 px-0.5 text-emerald-300"
+                      : tok.kind === "remove"
+                        ? "rounded bg-rose-500/15 px-0.5 text-rose-300 line-through"
+                        : "text-neutral-400"}>{tok.text}</span>{/each}
+                  </p>
+                {:else if entry.negativePrompt}
                   <p class="text-[10px] text-neutral-500 mt-1 line-clamp-1">{locale.t('bottom_panel.neg_prefix')} {entry.negativePrompt}</p>
                 {/if}
               </button>

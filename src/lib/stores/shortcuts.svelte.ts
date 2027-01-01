@@ -14,6 +14,7 @@ const SHORTCUTS_SETTINGS_KEY = "mooshieui.shortcuts.v1";
 class ShortcutsStore {
   customBindings = $state<Record<string, string>>({});
   cheatSheetOpen = $state(false);
+  commandPaletteOpen = $state(false);
 
   constructor() {
     this.loadSettings();
@@ -131,6 +132,18 @@ class ShortcutsStore {
 
   toggleCheatSheet(): void {
     this.cheatSheetOpen = !this.cheatSheetOpen;
+  }
+
+  openCommandPalette(): void {
+    this.commandPaletteOpen = true;
+  }
+
+  closeCommandPalette(): void {
+    this.commandPaletteOpen = false;
+  }
+
+  toggleCommandPalette(): void {
+    this.commandPaletteOpen = !this.commandPaletteOpen;
   }
 
   collectPrefs(): unknown {

@@ -123,6 +123,8 @@
   import PhotopeaEditor from "./lib/components/PhotopeaEditor.svelte";
   import ImageEditor from "./lib/components/editor/ImageEditor.svelte";
   import { imageEditor } from "./lib/stores/imageEditor.svelte.js";
+  import { errorModal } from "./lib/stores/errorModal.svelte.js";
+  import CommandPaletteModal from "./lib/components/ui/CommandPaletteModal.svelte";
   import GlobalErrorModal from "./lib/components/errors/GlobalErrorModal.svelte";
   import EnhanceChatModal from "./lib/components/generation/EnhanceChatModal.svelte";
   import PromptAssistantSetupModal from "./lib/components/generation/PromptAssistantSetupModal.svelte";
@@ -616,8 +618,99 @@
     currentPage = "settings";
   }
 
+  function closeAllOverlaysForPalette() {
+    if (gallery.lightboxOpen) gallery.closeLightbox();
+    if (gallery.compareOpen) gallery.closeCompare();
+    shortcuts.closeCheatSheet();
+    terminalLog.close();
+    semantic.closeImageMap();
+    promptAssistant.closeSetupModal();
+    artistInsert.dismiss();
+    characterInsert.dismiss();
+    modelCategories.closeModal();
+    styleEditors.closeStyle();
+    styleEditors.closePreset();
+    imageEditor.close();
+    enhanceChat.close();
+    directorTools.dismiss();
+    naiImageEnhance.dismiss();
+    styleCreator.closeViewer();
+    errorModal.close();
+    if (whatsNew.open) whatsNew.dismiss(appVersion);
+    externalComfyOpen = false;
+    photopeaOpen = false;
+    showInterrogateQuickModal = false;
+    if (showInterrogateModal) {
+      showInterrogateModal = false;
+      interrogateResult = null;
+      interrogateSourceImage = null;
+      setInterrogatePreview(null);
+      interrogateError = null;
+    }
+    showBugReport = false;
+    dirPickerImage = null;
+    closeExtensionPicker();
+  }
+
+  function openCommandPalette() {
+    closeAllOverlaysForPalette();
+    shortcuts.openCommandPalette();
+  }
+
+  async function toggleThemeFromPalette() {
+    try {
+      const cfg = await getConfig();
+      const nextTheme = cfg.theme === "light" ? "dark" : "light";
+      const updated = { ...cfg, theme: nextTheme };
+      applyTheme(updated);
+      await updateConfig(updated);
+    } catch (e) {
+      console.warn("Failed to toggle theme:", e);
+    }
+  }
+
+  function handlePaletteNavigate(page: string, workspace?: "image" | "video") {
+    if (page === "generate" && workspace) {
+      openGenerationWorkspace(workspace);
+      return;
+    }
+    currentPage = page as PrimaryPage;
+  }
+
+  $effect(() => {
+    return generation.onModelMemoryRestored(({ modelName, prunedLoras }) => {
+      const shortName = modelName.split(/[\\/]/).pop() || modelName;
+      const msg =
+        prunedLoras.length > 0
+          ? locale.t("generation.model.memory_restored_pruned", {
+              model: shortName,
+              count: String(prunedLoras.length),
+            })
+          : locale.t("generation.model.memory_restored", { model: shortName });
+      gallery.showToast(msg, "info", {
+        durationMs: 6000,
+        actionLabel: locale.t("generation.model.memory_reset"),
+        onAction: () => generation.resetCurrentModelMemory(),
+      });
+    });
+  });
+
   function handleGlobalShortcutKeydown(e: KeyboardEvent) {
     if (e.defaultPrevented) return;
+    if (
+      setupComplete === true &&
+      !authRequired &&
+      !mustChangePassword &&
+      shortcuts.matches("global.command_palette", e)
+    ) {
+      e.preventDefault();
+      if (shortcuts.commandPaletteOpen) {
+        shortcuts.closeCommandPalette();
+      } else {
+        openCommandPalette();
+      }
+      return;
+    }
     if (document.querySelector("[data-modal-open]")) return;
     if (isTypingTarget(e.target)) return;
     if (shortcuts.matches("global.cheat_sheet", e)) {
@@ -5994,6 +6087,16 @@
 <GlobalErrorModal />
 <WhatsNewModal />
 <ShortcutCheatSheetModal onCustomize={openShortcutsSettings} />
+<CommandPaletteModal
+  {currentPage}
+  {canUseModelhub}
+  model3dEnabled={model3d.enabled}
+  onNavigate={handlePaletteNavigate}
+  onToggleTheme={() => {
+    void toggleThemeFromPalette();
+  }}
+  onOpenShortcuts={() => shortcuts.openCheatSheet()}
+/>
 
 {#if showBugReport}
   <ReportErrorModal error={userInitiatedReport} generic onclose={() => (showBugReport = false)} />
