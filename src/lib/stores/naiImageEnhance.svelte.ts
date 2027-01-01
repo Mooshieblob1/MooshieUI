@@ -67,7 +67,7 @@ const MIN_MEANINGFUL_MAX_SCALE = 1.05;
 
 export function naiLocalRefineNeedsCheckpoint(): boolean {
   const method = generation.upscaleMethod;
-  if (method === "seedvr2") return false;
+  if (method === "seedvr2" || method === "kandinsky_sr") return false;
   if (
     (method === "model" || method === "algorithmic") &&
     generation.upscaleDenoise <= 0.001

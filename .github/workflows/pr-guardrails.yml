@@ -402,6 +402,16 @@ jobs:
           npx esbuild scripts/tests/controlnetIntents.test.ts --bundle --platform=node --format=esm --outfile="$RUNNER_TEMP/controlnetIntents.test.mjs" --log-level=warning
           node --test "$RUNNER_TEMP/controlnetIntents.test.mjs"
 
+      - name: ControlNet slot normalization tests
+        run: |
+          npx esbuild scripts/tests/controlnetSlots.test.ts --bundle --platform=node --format=esm --outfile="$RUNNER_TEMP/controlnetSlots.test.mjs" --log-level=warning
+          node --test "$RUNNER_TEMP/controlnetSlots.test.mjs"
+
+      - name: Gallery batch helper tests
+        run: |
+          npx esbuild scripts/tests/galleryBatch.test.ts --bundle --platform=node --format=esm --outfile="$RUNNER_TEMP/galleryBatch.test.mjs" --log-level=warning
+          node --test "$RUNNER_TEMP/galleryBatch.test.mjs"
+
       - name: SAM3 mask utility tests
         run: |
           npx esbuild scripts/tests/sam3.test.ts --bundle --platform=node --format=esm --outfile="$RUNNER_TEMP/sam3.test.mjs" --log-level=warning

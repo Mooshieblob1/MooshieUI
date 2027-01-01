@@ -43,7 +43,8 @@ pub fn is_checkpoint_free_refine(params: &GenerationParams) -> bool {
         && params.upscale_enabled
         && !params.facefix_enabled
         && params.detail_segments.is_empty()
-        && (params.upscale_method == "seedvr2" || upscale::is_pure_pixel_upscale(params))
+        && (matches!(params.upscale_method.as_str(), "seedvr2" | "kandinsky_sr")
+            || upscale::is_pure_pixel_upscale(params))
 }
 
 /// Validate generation parameters before workflow construction.
@@ -334,26 +335,31 @@ pub fn validate_generation_params(params: &GenerationParams) -> Result<(), Strin
         ));
     }
 
-    if let Some(cn) = params.controlnet.as_ref() {
-        if cn.enabled && cn.image.as_deref().map(str::trim).unwrap_or("").is_empty() {
+    if controlnet::raw_enabled_controlnet_count(params) > controlnet::MAX_CONTROLNET_SLOTS {
+        return Err(format!(
+            "At most {} ControlNet layers can be stacked at once.",
+            controlnet::MAX_CONTROLNET_SLOTS
+        ));
+    }
+
+    for cn in controlnet::active_controlnets(params) {
+        if cn.image.as_deref().map(str::trim).unwrap_or("").is_empty() {
             return Err(
                 "ControlNet is enabled but no reference image was provided — please upload one or disable ControlNet.".into(),
             );
         }
-        if cn.enabled
-            && cn
-                .controlnet_model
-                .as_deref()
-                .map(str::trim)
-                .unwrap_or("")
-                .is_empty()
+        if cn
+            .controlnet_model
+            .as_deref()
+            .map(str::trim)
+            .unwrap_or("")
+            .is_empty()
         {
             return Err(
                 "ControlNet is enabled but no ControlNet model is selected — please pick one or disable ControlNet.".into(),
             );
         }
-        if cn.enabled
-            && cn.preset.as_deref().is_some_and(|p| p == "inpainting")
+        if cn.preset.as_deref().is_some_and(|p| p == "inpainting")
             && params
                 .mask_image
                 .as_deref()
@@ -389,7 +395,7 @@ pub fn validate_generation_params(params: &GenerationParams) -> Result<(), Strin
                 "Style transfer is enabled but no style reference image was provided — please upload one.".into(),
             );
         }
-        if params.controlnet.as_ref().is_some_and(|cn| cn.enabled) {
+        if !controlnet::active_controlnets(params).is_empty() {
             return Err(
                 "Style transfer cannot be used with ControlNet enabled — disable one of them."
                     .into(),
@@ -1210,16 +1216,36 @@ fn build_image_stage(params: &GenerationParams, seed: i64) -> WorkflowResult {
     // BlockSparseAttention (ComfyUI v0.48+ built-in Spark/Sol sparse attention)
     inject_sparse_attention(&mut result, params);
 
-    // Inject ControlNet if enabled
-    if let Some(ref cn) = params.controlnet {
-        if cn.enabled && cn.controlnet_model.is_some() && cn.image.is_some() {
-            if params.model_architecture == "anima" {
-                let mask = params.mask_image.as_deref();
-                controlnet::inject_anima_lllite(&mut result, cn, mask);
-            } else {
-                controlnet::inject_controlnet(&mut result, cn);
-
-                // Rewire the primary KSampler to use ControlNet-conditioned positive/negative
+    // Inject enabled ControlNet stack (up to MAX_CONTROLNET_SLOTS)
+    let active_cns = controlnet::active_controlnets(params);
+    if !active_cns.is_empty() {
+        if params.model_architecture == "anima" {
+            let mask = params.mask_image.as_deref();
+            for cn in &active_cns {
+                if cn
+                    .controlnet_model
+                    .as_deref()
+                    .is_some_and(|m| !m.trim().is_empty())
+                    && cn.image.as_deref().is_some_and(|i| !i.trim().is_empty())
+                {
+                    controlnet::inject_anima_lllite(&mut result, cn, mask);
+                }
+            }
+        } else {
+            let mut injected_any = false;
+            for cn in &active_cns {
+                if cn
+                    .controlnet_model
+                    .as_deref()
+                    .is_some_and(|m| !m.trim().is_empty())
+                    && cn.image.as_deref().is_some_and(|i| !i.trim().is_empty())
+                {
+                    controlnet::inject_controlnet(&mut result, cn);
+                    injected_any = true;
+                }
+            }
+            if injected_any {
+                // Rewire the primary KSampler once after chaining all ControlNet layers
                 if let Some(sampler_node) = result.workflow.get_mut(&result.sampler_id) {
                     if let Some(inputs) = sampler_node.get_mut("inputs") {
                         inputs["positive"] =
@@ -4164,5 +4190,150 @@ mod tests {
         let mut bad = p.clone();
         bad.torch_compile_backend = "tvm".into();
         assert!(validate_generation_params(&bad).is_err());
+    }
+
+    fn cn_slot(model: &str, image: &str, enabled: bool) -> crate::comfyui::types::ControlNetParam {
+        crate::comfyui::types::ControlNetParam {
+            enabled,
+            preset: None,
+            controlnet_model: Some(model.into()),
+            image: Some(image.into()),
+            preprocessor: None,
+            strength: 0.75,
+            start_percent: 0.0,
+            end_percent: 1.0,
+        }
+    }
+
+    #[test]
+    fn multi_controlnet_chains_two_and_three_slots_into_ksampler() {
+        let mut p = pausable_params();
+        p.controlnets = vec![
+            cn_slot("pose.safetensors", "pose.png", true),
+            cn_slot("depth.safetensors", "depth.png", true),
+            cn_slot("skipped.safetensors", "skip.png", false),
+            cn_slot("canny.safetensors", "canny.png", true),
+        ];
+        validate_generation_params(&p).expect("three enabled slots validate");
+
+        let wf = build_workflow(&p, 42, false);
+        let obj = wf.as_object().unwrap();
+        let applies = nodes_of_class(obj, "ControlNetApplyAdvanced");
+        assert_eq!(applies.len(), 3);
+        let loaders = nodes_of_class(obj, "ControlNetLoader");
+        assert_eq!(loaders.len(), 3);
+
+        // Identify the ordered chain from raw CLIPTextEncode into KSampler.
+        let sampler = nodes_of_class(obj, "KSampler")[0].1;
+        let tail_id = sampler["inputs"]["positive"][0].as_str().unwrap();
+        assert_eq!(sampler["inputs"]["negative"][0].as_str().unwrap(), tail_id);
+
+        let third = &obj[tail_id]["inputs"];
+        let mid_id = third["positive"][0].as_str().unwrap();
+        assert_eq!(third["negative"][0].as_str().unwrap(), mid_id);
+        assert_eq!(obj[mid_id]["class_type"], "ControlNetApplyAdvanced");
+
+        let second = &obj[mid_id]["inputs"];
+        let head_id = second["positive"][0].as_str().unwrap();
+        assert_eq!(second["negative"][0].as_str().unwrap(), head_id);
+        assert_eq!(obj[head_id]["class_type"], "ControlNetApplyAdvanced");
+
+        let first = &obj[head_id]["inputs"];
+        let raw_pos_id = first["positive"][0].as_str().unwrap();
+        assert_eq!(obj[raw_pos_id]["class_type"], "CLIPTextEncode");
+        assert_ne!(head_id, mid_id);
+        assert_ne!(mid_id, tail_id);
+
+        // Confirm loaded model order matches pose -> depth -> canny.
+        let cn_name = |apply_id: &str| {
+            let loader_id = obj[apply_id]["inputs"]["control_net"][0].as_str().unwrap();
+            obj[loader_id]["inputs"]["control_net_name"]
+                .as_str()
+                .unwrap()
+                .to_string()
+        };
+        assert_eq!(cn_name(head_id), "pose.safetensors");
+        assert_eq!(cn_name(mid_id), "depth.safetensors");
+        assert_eq!(cn_name(tail_id), "canny.safetensors");
+    }
+
+    #[test]
+    fn multi_controlnet_stacks_anima_lllite_and_unwraps_for_facefix() {
+        let mut p = pausable_params();
+        p.model_architecture = "anima".into();
+        p.is_sdxl_like = false;
+        p.facefix_enabled = true;
+        p.facefix_detector = Some("face_yolov8m.pt".into());
+        p.controlnets = vec![
+            cn_slot("anima-lllite-depth.safetensors", "depth.png", true),
+            cn_slot("anima-lllite-canny.safetensors", "canny.png", true),
+        ];
+
+        let wf = build_workflow(&p, 42, false);
+        let obj = wf.as_object().unwrap();
+        let applies = nodes_of_class(obj, "AnimaLLLiteApply");
+        assert_eq!(applies.len(), 2);
+
+        let sampler = nodes_of_class(obj, "KSampler")[0].1;
+        let tail_id = sampler["inputs"]["model"][0].as_str().unwrap();
+        assert_eq!(obj[tail_id]["class_type"], "AnimaLLLiteApply");
+        let head_id = obj[tail_id]["inputs"]["model"][0].as_str().unwrap();
+        assert_eq!(obj[head_id]["class_type"], "AnimaLLLiteApply");
+        let base_model_id = obj[head_id]["inputs"]["model"][0].as_str().unwrap();
+        assert_ne!(obj[base_model_id]["class_type"], "AnimaLLLiteApply");
+
+        // MooshieFaceDetailer must unwrap ALL stacked AnimaLLLiteApply patches back to the base model.
+        let detailer = nodes_of_class(obj, "MooshieFaceDetailer")[0].1;
+        assert_eq!(
+            detailer["inputs"]["model"][0].as_str().unwrap(),
+            base_model_id
+        );
+    }
+
+    #[test]
+    fn multi_controlnet_validates_every_enabled_slot_and_max_limit() {
+        let mut p = pausable_params();
+        p.controlnets = vec![
+            cn_slot("pose.safetensors", "pose.png", true),
+            cn_slot("", "depth.png", true),
+        ];
+        assert!(validate_generation_params(&p).is_err());
+
+        p.controlnets = vec![
+            cn_slot("m1.safetensors", "i1.png", true),
+            cn_slot("m2.safetensors", "i2.png", true),
+            cn_slot("m3.safetensors", "i3.png", true),
+            cn_slot("m4.safetensors", "i4.png", true),
+            cn_slot("m5.safetensors", "i5.png", true),
+        ];
+        assert!(validate_generation_params(&p).is_err());
+
+        p.controlnets[4].enabled = false;
+        assert!(validate_generation_params(&p).is_ok());
+    }
+
+    #[test]
+    fn kandinsky_sr_refine_only_is_checkpoint_free_and_builds_workflow() {
+        let mut p = pausable_params();
+        p.mode = "img2img".into();
+        p.checkpoint.clear();
+        p.input_image = Some("photo.png".into());
+        p.refine_only = true;
+        p.upscale_enabled = true;
+        p.upscale_method = "kandinsky_sr".into();
+        p.upscale_scale = 2.0;
+        p.upscale_creativity = 4.5;
+        p.upscale_tile_size = 1024;
+
+        assert!(is_checkpoint_free_refine(&p));
+        validate_generation_params(&p).expect("checkpoint-free kandinsky_sr refine validates");
+        let wf = build_workflow(&p, 42, false);
+        let obj = wf.as_object().unwrap();
+        assert!(nodes_of_class(obj, "CheckpointLoaderSimple").is_empty());
+        assert_eq!(nodes_of_class(obj, "KandinskyImageSRScheduler").len(), 1);
+        assert_eq!(
+            nodes_of_class(obj, "KandinskyImageSRScheduler")[0].1["inputs"]["creativity"],
+            4.5
+        );
     }
 }

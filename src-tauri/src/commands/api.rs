@@ -410,6 +410,88 @@ pub async fn upload_image_bytes(
         .await
 }
 
+const MAX_AUDIO_UPLOAD_BYTES: usize = 64 * 1024 * 1024;
+const ALLOWED_AUDIO_EXTENSIONS: &[&str] =
+    &["wav", "mp3", "ogg", "flac", "m4a", "aac", "opus", "webm"];
+
+fn sanitize_audio_upload_name(raw: &str) -> Result<String, AppError> {
+    let trimmed = raw.trim();
+    if trimmed.contains("..") || trimmed.contains('/') || trimmed.contains('\\') {
+        let leaf = std::path::Path::new(trimmed)
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("");
+        if leaf.is_empty() || trimmed.contains("..") {
+            return Err(AppError::Other("Invalid audio filename".into()));
+        }
+        return sanitize_audio_upload_name(leaf);
+    }
+    let ext = std::path::Path::new(trimmed)
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.to_ascii_lowercase())
+        .ok_or_else(|| AppError::Other("Audio file must have an extension".into()))?;
+    if !ALLOWED_AUDIO_EXTENSIONS.contains(&ext.as_str()) {
+        return Err(AppError::Other(format!(
+            "Unsupported audio format '.{}'. Supported formats: {}",
+            ext,
+            ALLOWED_AUDIO_EXTENSIONS.join(", ")
+        )));
+    }
+    let stem = std::path::Path::new(trimmed)
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("audio");
+    let clean_stem: String = stem
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let final_stem = if clean_stem.trim_matches('_').is_empty() {
+        "audio"
+    } else {
+        clean_stem.as_str()
+    };
+    Ok(format!("{}.{}", final_stem, ext))
+}
+
+pub(crate) async fn upload_audio_bytes_for_worker(
+    state: &AppState,
+    audio_bytes: Vec<u8>,
+    filename: String,
+    worker_id: Option<u32>,
+) -> Result<UploadResponse, AppError> {
+    if audio_bytes.is_empty() {
+        return Err(AppError::Other("Audio file is empty".into()));
+    }
+    if audio_bytes.len() > MAX_AUDIO_UPLOAD_BYTES {
+        return Err(AppError::Other(format!(
+            "Audio file exceeds maximum size of {} MiB",
+            MAX_AUDIO_UPLOAD_BYTES / (1024 * 1024)
+        )));
+    }
+    let safe_name = sanitize_audio_upload_name(&filename)?;
+    state
+        .upload_image_from_bytes_for_worker(audio_bytes, safe_name, worker_id)
+        .await
+}
+
+#[cfg(feature = "desktop")]
+#[tauri::command]
+pub async fn upload_audio_bytes(
+    state: State<'_, Arc<AppState>>,
+    audio_bytes: Vec<u8>,
+    filename: String,
+    worker_id: Option<u32>,
+) -> Result<UploadResponse, AppError> {
+    upload_audio_bytes_for_worker(&state, audio_bytes, filename, worker_id).await
+}
+
 #[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn get_output_image(
@@ -513,6 +595,7 @@ fn known_model_subdirs() -> Vec<&'static str> {
         "vae",
         "upscale_models",
         "latent_upscale_models",
+        "audio_encoders",
         "embeddings",
         "controlnet",
         "clip",
@@ -589,6 +672,8 @@ fn classify_flat_model_dir(path: &std::path::Path) -> &'static str {
         "diffusion_models"
     } else if name.contains("optical_flow") || name.contains("opticalflow") {
         "optical_flow"
+    } else if name.contains("audio_encoder") || name.contains("audioencoder") {
+        "audio_encoders"
     } else {
         "loras"
     }
@@ -8628,6 +8713,12 @@ pub(crate) fn category_subdirs(category: &str) -> &'static [&'static str] {
             "models/clip_vision",
             "Models/clip_vision",
         ],
+        "audio_encoders" => &[
+            "audio_encoders",
+            "AudioEncoders",
+            "models/audio_encoders",
+            "Models/audio_encoders",
+        ],
         _ => &[],
     }
 }
@@ -9623,6 +9714,7 @@ fn append_models_section(output: &mut String, comfyui_path: &str, extra_model_pa
         "vae",
         "upscale_models",
         "latent_upscale_models",
+        "audio_encoders",
         "embeddings",
         "controlnet",
         "clip",
@@ -9632,7 +9724,7 @@ fn append_models_section(output: &mut String, comfyui_path: &str, extra_model_pa
         "ultralytics",
         "model_patches",
         "optical_flow",
-        "latent_upscale_models",
+        "audio_encoders",
     ];
     const MAX_FILES_PER_CATEGORY: usize = 200;
 

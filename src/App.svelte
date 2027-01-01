@@ -150,6 +150,7 @@
     saveModelSidecarThumbnail,
     installCustomNode,
     loadGalleryImageDisplay,
+    concatGalleryVideos,
   } from "./lib/utils/api.js";
   import {
     ARTIST_PREVIEW_RECIPE,
@@ -1497,6 +1498,7 @@
       batch_size: 1,
       loras: [],
       controlnet: null,
+      controlnets: [],
       upscale_enabled: false,
       save_pre_upscale_image: false,
       facefix_enabled: false,
@@ -2326,6 +2328,8 @@
     if (params.upscale_enabled) {
       if (params.upscale_method === "seedvr2") {
         metadata.upscale_model = "SeedVR2";
+      } else if (params.upscale_method === "kandinsky_sr") {
+        metadata.upscale_model = "Kandinsky ImageSR 2.0";
       } else if (params.upscale_denoise <= 0.001) {
         metadata.upscale_model = params.upscale_model
           ? `${params.upscale_model} (Pure Pixel)`
@@ -2362,14 +2366,28 @@
       metadata.mooshie_differential_diffusion = "true";
     }
 
-    if (params.controlnet?.enabled) {
-      if (params.controlnet.preset) {
-        metadata.mooshie_controlnet_preset = params.controlnet.preset;
+    const cns =
+      params.controlnets && params.controlnets.length > 0
+        ? params.controlnets.filter((c) => c.enabled)
+        : params.controlnet?.enabled
+          ? [params.controlnet]
+          : [];
+    if (cns.length > 0) {
+      const primary = cns[0];
+      if (primary.preset) {
+        metadata.mooshie_controlnet_preset = primary.preset;
       }
-      if (params.controlnet.controlnet_model) {
-        metadata.mooshie_controlnet_model = params.controlnet.controlnet_model;
+      const modelsList = cns
+        .map((c) => c.controlnet_model)
+        .filter((m): m is string => Boolean(m));
+      if (modelsList.length > 0) {
+        metadata.mooshie_controlnet_model =
+          modelsList.length === 1 ? modelsList[0] : modelsList.join(", ");
       }
-      metadata.mooshie_controlnet_strength = String(params.controlnet.strength);
+      metadata.mooshie_controlnet_strength =
+        cns.length === 1
+          ? String(primary.strength)
+          : cns.map((c) => String(c.strength)).join(", ");
     }
 
     // Prompt scheduling — store as a separate metadata field, not inline in prompts
@@ -2560,10 +2578,13 @@
         generation.controlnetPreset = metadata.mooshie_controlnet_preset;
       }
       if (metadata.mooshie_controlnet_model !== undefined) {
-        generation.controlnetModel = metadata.mooshie_controlnet_model;
+        generation.controlnetModel = metadata.mooshie_controlnet_model.split(",")[0]?.trim() || null;
       }
       if (metadata.mooshie_controlnet_strength !== undefined) {
-        generation.controlnetStrength = Number(metadata.mooshie_controlnet_strength) || generation.controlnetStrength;
+        const firstStrength = Number(metadata.mooshie_controlnet_strength.split(",")[0]?.trim());
+        generation.controlnetStrength = Number.isFinite(firstStrength) && firstStrength > 0
+          ? firstStrength
+          : generation.controlnetStrength;
       }
 
       if (mode === "remix") {
@@ -3950,6 +3971,28 @@
         progress.lastOutputVideo = await gallery.loadFullImage(videoFilename);
         progress.lastOutputVideoFps = videoFps ?? null;
         progress.lastOutputVideoFilename = videoFilename;
+        const extendPrev =
+          typeof data.prompt_id === "string"
+            ? generation.consumeExtendSource(data.prompt_id)
+            : null;
+        if (extendPrev) {
+          gallery.showToast(locale.t("gallery.toast.extend_ready"), "success", {
+            durationMs: 15000,
+            actionLabel: locale.t("gallery.toast.merge_previous_clip"),
+            onAction: () => {
+              void concatGalleryVideos([extendPrev, videoFilename])
+                .then((merged) => {
+                  gallery.showToast(
+                    locale.t("gallery.toast.merged_clips", { filename: merged.filename }),
+                    "success",
+                  );
+                })
+                .catch((err) => {
+                  gallery.showToast(String(err), "error");
+                });
+            },
+          });
+        }
         void maybeOsNotify(
           locale.t("notifications.os.video_done.title"),
           locale.t("notifications.os.video_done.body"),
@@ -4993,7 +5036,10 @@
     {:else if currentPage === "model3d" && model3d.enabled}
       <Model3DPage {userRole} />
     {:else if currentPage === "scene"}
-      <ScenePage onOpenSettings={() => (currentPage = "settings")} />
+      <ScenePage
+        onOpenSettings={() => (currentPage = "settings")}
+        onSwitchToGenerate={() => openGenerationWorkspace("video")}
+      />
     {:else if currentPage === "comic"}
       <ComicPage />
     {:else if currentPage === "gallery"}
@@ -5847,6 +5893,10 @@
           density="full"
           filename={gallery.selectedImage?.gallery_filename}
           onContextMenu={openLightboxContextMenu}
+          onExtend={() => {
+            gallery.closeLightbox();
+            openGenerationWorkspace("video");
+          }}
         />
       {:else if gallery.lightboxUrl}
         <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->

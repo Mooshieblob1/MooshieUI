@@ -52,7 +52,7 @@ class BgRemovalStore {
     this.error = "";
   }
 
-  private async ensureReady(runAction: () => Promise<void>): Promise<boolean> {
+  async ensureReady(runAction: () => Promise<void>): Promise<boolean> {
     this.error = "";
     try {
       const st = await getBgRemovalStatus();

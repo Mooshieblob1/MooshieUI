@@ -421,7 +421,9 @@
       return `${steps} ${locale.t('generation.sampler.steps').toLowerCase()} · ${locale.formatDecimal(generation.cfg, 1)}`;
     }
     if (section === "controlnet") {
-      return generation.controlnetEnabled ? locale.t('common.on') : locale.t('common.off');
+      if (!generation.controlnetEnabled) return locale.t('common.off');
+      const count = generation.controlnetSlots.filter((s) => s.enabled).length;
+      return count > 1 ? `${count} · ${locale.t('common.on')}` : locale.t('common.on');
     }
     if (section === "styleTransfer") {
       return generation.styleTransferEnabled ? locale.t('common.on') : locale.t('common.off');

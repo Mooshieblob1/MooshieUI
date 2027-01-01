@@ -30,6 +30,8 @@ class ModelsStore {
   opticalFlowModels = $state<string[]>([]);
   /** Spatial latent upscalers (`models/latent_upscale_models/`), e.g. LTX-2.5 x2 upscaler. */
   latentUpscaleModels = $state<string[]>([]);
+  /** Audio encoders (`models/audio_encoders/`), e.g. wav2vec2 for Wan 2.2 S2V. */
+  audioEncoders = $state<string[]>([]);
   loading = $state(false);
   remote = $state(false);
   serverUrl = $state("");
@@ -66,6 +68,7 @@ class ModelsStore {
     this.modelPatches = [];
     this.opticalFlowModels = [];
     this.latentUpscaleModels = [];
+    this.audioEncoders = [];
     this.samplers = [];
     this.schedulers = [];
   }
@@ -191,7 +194,7 @@ class ModelsStore {
       // files are invisible under `diffusion_models`/`text_encoders`. The
       // ComfyUI-GGUF pack exposes them as `unet_gguf`/`clip_gguf` (same folders,
       // same relative names); those categories 404 when the pack is missing.
-      const [checkpoints, vaes, loras, samplerInfo, embeddings, upscaleModels, diffusionModels, unetModels, ggufDiffusionModels, textEncoders, clipEncoders, ggufEncoders, controlnetModels, ultralyticsModels, modelPatches, opticalFlowModels, latentUpscaleModels] =
+      const [checkpoints, vaes, loras, samplerInfo, embeddings, upscaleModels, diffusionModels, unetModels, ggufDiffusionModels, textEncoders, clipEncoders, ggufEncoders, controlnetModels, ultralyticsModels, modelPatches, opticalFlowModels, latentUpscaleModels, audioEncoders] =
         await Promise.all([
           getModels("checkpoints", targetWorkerId),
           getModels("vae", targetWorkerId),
@@ -210,6 +213,7 @@ class ModelsStore {
           getModels("model_patches", targetWorkerId).catch(() => [] as string[]),
           getModels("optical_flow", targetWorkerId).catch(() => [] as string[]),
           getModels("latent_upscale_models", targetWorkerId).catch(() => [] as string[]),
+          getModels("audio_encoders", targetWorkerId).catch(() => [] as string[]),
         ]);
 
       console.log("ModelsStore: got checkpoints:", checkpoints);
@@ -226,6 +230,7 @@ class ModelsStore {
         model_patches: modelPatches ?? [],
         optical_flow: opticalFlowModels ?? [],
         latent_upscale_models: latentUpscaleModels ?? [],
+        audio_encoders: audioEncoders ?? [],
       };
       const localOnly = this.remote
         ? {}
@@ -251,6 +256,7 @@ class ModelsStore {
       this.modelPatches = inventory.model_patches;
       this.opticalFlowModels = inventory.optical_flow;
       this.latentUpscaleModels = inventory.latent_upscale_models;
+      this.audioEncoders = inventory.audio_encoders;
       this.samplers = samplerInfo.samplers;
       this.schedulers = samplerInfo.schedulers;
       this.reachable = true;

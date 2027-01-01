@@ -42,7 +42,7 @@
     <p class="text-xs text-neutral-500">{locale.t("music.plan_help")}</p>
     <label class="block space-y-2 text-xs text-neutral-400"><span>{locale.t("music.abc")}</span><textarea class={`${input} font-mono text-xs`} rows="5" maxlength="128000" bind:value={music.params.abc} disabled={locked} placeholder={locale.t("music.abc_help")}></textarea></label>
   {/if}
-  <MusicNotation abc={music.params.abc} ceiling={music.params.max_duration} />
+  <MusicNotation abc={music.params.abc} ceiling={music.params.max_duration} allowRaw={music.activeEngine === "ace_music_flash"} />
   {#if inspection.score}
     <div class="flex flex-wrap items-center gap-2">
       <label class="flex items-center gap-2 text-xs text-neutral-400">{locale.t("music.score_tempo")}<input class={`${input} max-w-24`} type="number" min="20" max="400" step="1" bind:value={tempo} disabled={locked} /></label>
@@ -58,9 +58,9 @@
     <div class="space-y-2 rounded-md border border-indigo-500/40 p-3">
       <h3 class="text-sm text-indigo-300">{locale.t("music.plan_candidate")}</h3>
       {#if plan.metadata?.abc_truncated}<p class="text-xs text-amber-300">{locale.t("music.truncated_score")}</p>{/if}
-      <MusicNotation abc={plan.abc} ceiling={plan.params.max_duration} />
+      <MusicNotation abc={plan.abc} ceiling={plan.params.max_duration} allowRaw={plan.params.engine === "ace_music_flash"} />
       <details><summary class="touch-target cursor-pointer content-center text-xs text-neutral-400">{locale.t("music.plan_context")}</summary><pre class="max-h-60 overflow-auto whitespace-pre-wrap text-xs text-neutral-400">{plan.params.style}{"\n\n"}{plan.params.lyrics}{"\n\n"}{plan.abc}</pre></details>
-      <button type="button" class={button} disabled={locked || !inspectMusicScore(plan.abc).score} onclick={() => music.applyPlan(plan)}>{locale.t("music.plan_apply")}</button>
+      <button type="button" class={button} disabled={locked || (plan.params.engine !== "ace_music_flash" && !inspectMusicScore(plan.abc).score)} onclick={() => music.applyPlan(plan)}>{locale.t("music.plan_apply")}</button>
       <button type="button" class={button} onclick={() => music.planCandidate = null}>{locale.t("common.close")}</button>
     </div>
   {/if}

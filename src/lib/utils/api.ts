@@ -110,6 +110,18 @@ export async function loadMusicAudio(job: MusicJob): Promise<string> {
   return ipcInvoke("load_music_audio", { promptId: job.prompt_id, workerId: job.worker_id });
 }
 
+export async function uploadMusicAudio(
+  audioBase64: string,
+  filename: string,
+  workerId?: number | null,
+): Promise<{ filename: string; worker_id: number }> {
+  return ipcInvoke("upload_music_audio", {
+    audioBase64,
+    filename,
+    ...(workerId != null ? { workerId } : {}),
+  });
+}
+
 /** Desktop only: the path comes from the native Save dialog. */
 export async function saveMusicAudio(audioBase64: string, path: string): Promise<void> {
   return ipcInvoke("save_music_audio", { audioBase64, path });
@@ -606,6 +618,19 @@ export async function uploadImageBytes(
     imageBytes,
     filename,
     allowLocalFallback,
+    ...(wid != null ? { workerId: wid } : {}),
+  });
+}
+
+export async function uploadAudioBytes(
+  audioBytes: number[],
+  filename: string,
+  workerId?: number | null,
+): Promise<{ name: string; subfolder: string; type: string }> {
+  const wid = resolveWorkerArg(workerId);
+  return ipcInvoke("upload_audio_bytes", {
+    audioBytes,
+    filename,
     ...(wid != null ? { workerId: wid } : {}),
   });
 }
@@ -1876,6 +1901,30 @@ export async function exportVideoAnimation(args: {
 
 export async function probeVideoExport(): Promise<ExportCapability> {
   return ipcInvoke("probe_video_export", {});
+}
+
+export interface ExtractedVideoFrame {
+  comfy_filename: string;
+  preview_base64: string;
+  width: number;
+  height: number;
+}
+
+export interface ConcatVideosResult {
+  filename: string;
+}
+
+export async function extractVideoFrame(
+  filename: string,
+  position: "first" | "last",
+): Promise<ExtractedVideoFrame> {
+  return ipcInvoke("extract_video_frame", { filename, position });
+}
+
+export async function concatGalleryVideos(
+  filenames: string[],
+): Promise<ConcatVideosResult> {
+  return ipcInvoke("concat_gallery_videos", { filenames });
 }
 
 /**

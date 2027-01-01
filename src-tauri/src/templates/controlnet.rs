@@ -1,7 +1,33 @@
 use serde_json::{json, Map, Value};
 
 use super::WorkflowResult;
-use crate::comfyui::types::ControlNetParam;
+use crate::comfyui::types::{ControlNetParam, GenerationParams};
+
+pub const MAX_CONTROLNET_SLOTS: usize = 4;
+
+/// Count enabled ControlNet slots before capping, so validation can reject > MAX_CONTROLNET_SLOTS.
+pub fn raw_enabled_controlnet_count(params: &GenerationParams) -> usize {
+    if !params.controlnets.is_empty() {
+        params.controlnets.iter().filter(|cn| cn.enabled).count()
+    } else {
+        usize::from(params.controlnet.as_ref().is_some_and(|cn| cn.enabled))
+    }
+}
+
+/// Return enabled ControlNet parameters (up to 4 layers).
+/// Uses `params.controlnets` when non-empty, otherwise falls back to legacy `params.controlnet`.
+pub fn active_controlnets(params: &GenerationParams) -> Vec<&ControlNetParam> {
+    if !params.controlnets.is_empty() {
+        params
+            .controlnets
+            .iter()
+            .filter(|cn| cn.enabled)
+            .take(MAX_CONTROLNET_SLOTS)
+            .collect()
+    } else {
+        params.controlnet.iter().filter(|cn| cn.enabled).collect()
+    }
+}
 
 /// Inject ControlNet nodes into an existing workflow.
 /// Rewires positive_source and negative_source so downstream nodes
@@ -432,6 +458,79 @@ mod tests {
                 .and_then(|node| node.get("class_type"))
                 .unwrap(),
             &json!("LoadImageMask")
+        );
+    }
+
+    #[test]
+    fn active_controlnets_uses_controlnets_or_falls_back_to_legacy() {
+        let mut p = GenerationParams::default();
+        assert!(active_controlnets(&p).is_empty());
+
+        let legacy = ControlNetParam {
+            controlnet_model: Some("legacy.safetensors".into()),
+            ..sample_controlnet()
+        };
+        p.controlnet = Some(legacy);
+        let active = active_controlnets(&p);
+        assert_eq!(active.len(), 1);
+        assert_eq!(
+            active[0].controlnet_model.as_deref(),
+            Some("legacy.safetensors")
+        );
+
+        let slot0 = ControlNetParam {
+            enabled: false,
+            controlnet_model: Some("disabled.safetensors".into()),
+            ..sample_controlnet()
+        };
+        let slot1 = ControlNetParam {
+            enabled: true,
+            controlnet_model: Some("depth.safetensors".into()),
+            ..sample_controlnet()
+        };
+        p.controlnets = vec![slot0, slot1];
+        let active = active_controlnets(&p);
+        assert_eq!(active.len(), 1);
+        assert_eq!(
+            active[0].controlnet_model.as_deref(),
+            Some("depth.safetensors")
+        );
+
+        // An explicit disabled controlnets list suppresses stale legacy `controlnet`.
+        p.controlnets = vec![ControlNetParam {
+            enabled: false,
+            ..sample_controlnet()
+        }];
+        assert!(active_controlnets(&p).is_empty());
+    }
+
+    #[test]
+    fn inject_anima_lllite_chains_multiple_patches_sequentially() {
+        let mut result = sample_workflow_result();
+        let cn1 = ControlNetParam {
+            controlnet_model: Some("anima-lllite-depth.safetensors".into()),
+            image: Some("depth.png".into()),
+            ..sample_controlnet()
+        };
+        let cn2 = ControlNetParam {
+            controlnet_model: Some("anima-lllite-canny.safetensors".into()),
+            image: Some("canny.png".into()),
+            ..sample_controlnet()
+        };
+
+        inject_anima_lllite(&mut result, &cn1, None);
+        let first_apply = result.model_source.0.clone();
+        inject_anima_lllite(&mut result, &cn2, None);
+        let second_apply = result.model_source.0.clone();
+
+        assert_ne!(first_apply, second_apply);
+        let first_inputs = &result.workflow[&first_apply]["inputs"];
+        let second_inputs = &result.workflow[&second_apply]["inputs"];
+        assert_eq!(first_inputs["model"], json!(["base-model", 0]));
+        assert_eq!(second_inputs["model"], json!([first_apply, 0]));
+        assert_eq!(
+            result.workflow[&result.sampler_id]["inputs"]["model"],
+            json!([second_apply, 0])
         );
     }
 }

@@ -377,3 +377,49 @@ export function suggestH3Megapixels(
   }
   return null;
 }
+
+export function snapH3ContextLength(raw: number | null | undefined): number {
+  const v = Math.max(22, Math.round(raw ?? 124));
+  const n = Math.max(1, Math.floor((v - 5 + 8) / 17));
+  return n * 17 + 5;
+}
+
+export function snapH3ContextOverlap(
+  raw: number | null | undefined,
+  contextLength: number,
+): number {
+  const v = Math.max(5, Math.round(raw ?? 39));
+  const n = Math.floor((v - 5 + 8) / 17);
+  const maxOverlap = Math.max(5, contextLength - 17);
+  return Math.min(n * 17 + 5, maxOverlap);
+}
+
+export function snapLtxContextLength(raw: number | null | undefined): number {
+  const v = Math.max(17, Math.round(raw ?? 145));
+  const n = Math.max(2, Math.floor((v - 1 + 4) / 8));
+  return n * 8 + 1;
+}
+
+export function snapLtxContextOverlap(
+  raw: number | null | undefined,
+  contextLength: number,
+): number {
+  const v = Math.max(0, Math.round(raw ?? 40));
+  const snapped = Math.floor((v + 4) / 8) * 8;
+  const maxOverlap = Math.max(0, (contextLength - 9) & ~7);
+  return Math.min(snapped, maxOverlap);
+}
+
+export function snapWanContextLength(raw: number | null | undefined): number {
+  const v = Math.max(17, Math.round(raw ?? 81));
+  const n = Math.max(4, Math.floor((v - 1 + 2) / 4));
+  return n * 4 + 1;
+}
+
+export function snapWanContextOverlap(
+  raw: number | null | undefined,
+  contextLength: number,
+): number {
+  const v = Math.max(0, Math.round(raw ?? 30));
+  return Math.min(v, Math.max(0, contextLength - 1));
+}

@@ -1,10 +1,13 @@
 //! Native ComfyUI music graphs for YuE2 (Comfy-Org/ComfyUI#16250),
-//! ACE-Step 1.5, and local MiniMax Music 3.
+//! ACE Music V1 Flash (with optional YuE2 audio bridge), ACE-Step 1.5, and
+//! local MiniMax Music 3.
 //! Audio has its own terminal node and must not enter finish_workflow's image chain.
+use crate::comfyui::types::LoraParam;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 pub const ENGINE_YUE2: &str = "yue2";
+pub const ENGINE_ACE_MUSIC_FLASH: &str = "ace_music_flash";
 pub const ENGINE_ACE_STEP_15: &str = "ace_step_15";
 pub const ENGINE_MINIMAX_MUSIC_3: &str = "minimax_music_3";
 
@@ -88,6 +91,28 @@ pub struct MusicParams {
     pub generate_audio_codes: Option<bool>,
     #[serde(default)]
     pub dit_cfg: Option<f64>,
+    #[serde(default)]
+    pub render_with_yue2: bool,
+    #[serde(default)]
+    pub yue2_checkpoint: Option<String>,
+    #[serde(default)]
+    pub audio_encoder: Option<String>,
+    #[serde(default)]
+    pub edit_mode: String,
+    #[serde(default)]
+    pub source_audio: Option<String>,
+    #[serde(default)]
+    pub reference_timbre_audio: Option<String>,
+    #[serde(default)]
+    pub denoise: Option<f64>,
+    #[serde(default)]
+    pub repaint_start_sec: Option<f64>,
+    #[serde(default)]
+    pub repaint_end_sec: Option<f64>,
+    #[serde(default)]
+    pub extend_seconds: Option<f64>,
+    #[serde(default)]
+    pub loras: Vec<LoraParam>,
 }
 
 impl Default for MusicParams {
@@ -114,6 +139,17 @@ impl Default for MusicParams {
             keyscale: None,
             generate_audio_codes: None,
             dit_cfg: None,
+            render_with_yue2: false,
+            yue2_checkpoint: None,
+            audio_encoder: None,
+            edit_mode: String::new(),
+            source_audio: None,
+            reference_timbre_audio: None,
+            denoise: None,
+            repaint_start_sec: None,
+            repaint_end_sec: None,
+            extend_seconds: None,
+            loras: Vec::new(),
         }
     }
 }
@@ -137,6 +173,25 @@ pub const REQUIRED_NODES: &[&str] = &[
     "PreviewAny",
 ];
 
+pub const ACE_MUSIC_FLASH_REQUIRED_NODES: &[&str] = &[
+    "CheckpointLoaderSimple",
+    "AceMusicFlashGenerateABC",
+    "TextEncodeAceMusicFlash",
+    "EmptyAceMusicFlashLatentAudio",
+    "ConditioningZeroOut",
+    "KSampler",
+    "VAEDecodeAudio",
+    "SaveAudio",
+    "PreviewAny",
+];
+
+pub const ACE_FLASH_YUE2_BRIDGE_NODES: &[&str] = &[
+    "YuE2EncodeAceMusicFlashAudioCodes",
+    "YuE2GenerateMusic",
+    "EmptyYuE2LatentAudio",
+    "VAEDecodeAudioTiled",
+];
+
 pub const ACE_STEP_15_REQUIRED_NODES: &[&str] = &[
     "CheckpointLoaderSimple",
     "UNETLoader",
@@ -146,10 +201,21 @@ pub const ACE_STEP_15_REQUIRED_NODES: &[&str] = &[
     "TextEncodeAceStepAudio1.5",
     "ConditioningZeroOut",
     "EmptyAceStep1.5LatentAudio",
+    "ModelSamplingAuraFlow",
     "KSampler",
     "VAEDecodeAudio",
     "SaveAudio",
     "PreviewAny",
+];
+
+pub const ACE_STEP_15_EDIT_NODES: &[&str] = &[
+    "MooshieMusicLoadAudio",
+    "VAEEncodeAudio",
+    "ReferenceTimbreAudio",
+    "MooshieAudioLatentMask",
+    "MooshieAudioLatentExtend",
+    "LoraLoaderModelOnly",
+    "ModelSamplingAuraFlow",
 ];
 
 pub const MINIMAX_MUSIC_3_REQUIRED_NODES: &[&str] = &[
@@ -203,12 +269,38 @@ fn non_empty_opt(value: &Option<String>) -> Option<&str> {
     value.as_deref().map(str::trim).filter(|s| !s.is_empty())
 }
 
+pub fn effective_edit_mode(params: &MusicParams) -> &str {
+    match params.edit_mode.trim() {
+        "" => "generate",
+        other => other,
+    }
+}
+
+fn active_loras(loras: &[LoraParam]) -> Vec<&LoraParam> {
+    loras.iter().filter(|l| !l.name.trim().is_empty()).collect()
+}
+
+fn validate_sampling(s: &MusicSampling) -> Result<(), String> {
+    if !(0.0..=5.0).contains(&s.temperature)
+        || !(0.01..=1.0).contains(&s.top_p)
+        || !(1..=32768).contains(&s.top_k)
+        || !(0.01..=10.0).contains(&s.repetition_penalty)
+        || !(s.cfg_scale == -1.0 || (0.0..=20.0).contains(&s.cfg_scale))
+        || !(1..=20000).contains(&s.max_abc_tokens)
+    {
+        return Err("Invalid advanced sampling settings.".into());
+    }
+    Ok(())
+}
+
 pub fn validate(params: &MusicParams) -> Result<(), String> {
     if !matches!(
         params.engine.as_str(),
-        ENGINE_YUE2 | ENGINE_ACE_STEP_15 | ENGINE_MINIMAX_MUSIC_3
+        ENGINE_YUE2 | ENGINE_ACE_MUSIC_FLASH | ENGINE_ACE_STEP_15 | ENGINE_MINIMAX_MUSIC_3
     ) {
-        return Err("Music engine must be yue2, ace_step_15, or minimax_music_3.".into());
+        return Err(
+            "Music engine must be yue2, ace_music_flash, ace_step_15, or minimax_music_3.".into(),
+        );
     }
     if params.style.trim().is_empty() {
         return Err(
@@ -225,6 +317,31 @@ pub fn validate(params: &MusicParams) -> Result<(), String> {
         if !cfg.is_finite() || !(0.0..=30.0).contains(&cfg) {
             return Err("DiT CFG must be between 0 and 30.".into());
         }
+    }
+    let edit_mode = effective_edit_mode(params);
+    if !matches!(edit_mode, "generate" | "cover" | "repaint" | "extend") {
+        return Err("Music edit mode must be generate, cover, repaint, or extend.".into());
+    }
+    for audio in [
+        non_empty_opt(&params.source_audio),
+        non_empty_opt(&params.reference_timbre_audio),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        if !crate::commands::api::is_single_safe_filename(audio) {
+            return Err("Invalid music audio filename.".into());
+        }
+    }
+    if params.engine != ENGINE_ACE_STEP_15
+        && (edit_mode != "generate"
+            || non_empty_opt(&params.reference_timbre_audio).is_some()
+            || !active_loras(&params.loras).is_empty())
+    {
+        return Err(
+            "Audio edit modes, reference timbre, and LoRAs are supported on ACE-Step 1.5 only."
+                .into(),
+        );
     }
 
     match params.engine.as_str() {
@@ -255,20 +372,52 @@ pub fn validate(params: &MusicParams) -> Result<(), String> {
             if !params.max_duration.is_finite() || !(1.0..=360.0).contains(&params.max_duration) {
                 return Err("YuE2 maximum duration must be between 1 and 360 seconds.".into());
             }
-            let s = &params.sampling;
-            if !(0.0..=5.0).contains(&s.temperature)
-                || !(0.01..=1.0).contains(&s.top_p)
-                || !(1..=32768).contains(&s.top_k)
-                || !(0.01..=10.0).contains(&s.repetition_penalty)
-                || !(s.cfg_scale == -1.0 || (0.0..=20.0).contains(&s.cfg_scale))
-                || !(1..=20000).contains(&s.max_abc_tokens)
-            {
-                return Err("Invalid YuE2 advanced sampling settings.".into());
+            validate_sampling(&params.sampling)?;
+        }
+        ENGINE_ACE_MUSIC_FLASH => {
+            if params.checkpoint.trim().is_empty() {
+                return Err("Select an ACE Music V1 Flash checkpoint.".into());
             }
+            if !matches!(params.planning.as_str(), "full" | "melody" | "off") {
+                return Err("ACE Music Flash planning must be full, melody, or off.".into());
+            }
+            if params.planning == "off" && !params.abc.trim().is_empty() {
+                return Err("Enable score planning to use an ABC score.".into());
+            }
+            if params.task == MusicTask::Plan && (params.planning == "off" || params.cover) {
+                return Err(
+                    "Score generation requires score planning for an original song.".into(),
+                );
+            }
+            if params.cover {
+                if params.planning == "off" {
+                    return Err("Song covers require score planning to be enabled.".into());
+                }
+                if non_empty_opt(&params.source_audio).is_none() {
+                    validate_score_input(&params.abc, params.planning == "melody")?;
+                }
+            }
+            if !params.max_duration.is_finite() || !(1.0..=600.0).contains(&params.max_duration) {
+                return Err(
+                    "ACE Music V1 Flash maximum duration must be between 1 and 600 seconds.".into(),
+                );
+            }
+            if params.render_with_yue2 && params.task == MusicTask::Audio {
+                let valid_yue2 = non_empty_opt(&params.yue2_checkpoint)
+                    .is_some_and(|c| c.to_lowercase().contains("yue2"));
+                if !valid_yue2 {
+                    return Err(
+                        "Select a YuE2 checkpoint to render ACE Music Flash with YuE2.".into(),
+                    );
+                }
+            }
+            validate_sampling(&params.sampling)?;
         }
         ENGINE_ACE_STEP_15 => {
             if params.task == MusicTask::Plan || params.cover {
-                return Err("Score planning and covers are supported on YuE2 only.".into());
+                return Err(
+                    "Score planning and YuE2 ABC covers are not supported on ACE-Step 1.5; use Edit Mode for audio-to-audio covers.".into(),
+                );
             }
             if params.checkpoint.trim().is_empty() {
                 return Err("Select an ACE-Step 1.5 checkpoint or diffusion model.".into());
@@ -308,6 +457,77 @@ pub fn validate(params: &MusicParams) -> Result<(), String> {
                 return Err(
                     "ACE-Step 1.5 split models require both a text encoder and a VAE.".into(),
                 );
+            }
+            let loras = active_loras(&params.loras);
+            if loras.len() > 10 {
+                return Err("Select at most 10 music LoRAs.".into());
+            }
+            for lora in loras {
+                if !lora.strength_model.is_finite() || !(-5.0..=5.0).contains(&lora.strength_model)
+                {
+                    return Err("Music LoRA strength must be between -5 and 5.".into());
+                }
+            }
+            match edit_mode {
+                "generate" => {}
+                "cover" => {
+                    if non_empty_opt(&params.source_audio).is_none() {
+                        return Err(
+                            "Upload or select a source audio file for ACE-Step 1.5 cover.".into(),
+                        );
+                    }
+                    if let Some(d) = params.denoise {
+                        if !d.is_finite() || !(0.01..=1.0).contains(&d) {
+                            return Err(
+                                "Cover denoise strength must be between 0.01 and 1.0.".into()
+                            );
+                        }
+                    }
+                }
+                "repaint" => {
+                    if non_empty_opt(&params.source_audio).is_none() {
+                        return Err(
+                            "Upload or select a source audio file for ACE-Step 1.5 repaint.".into(),
+                        );
+                    }
+                    let Some(start) = params.repaint_start_sec else {
+                        return Err("Specify the repaint start time in seconds.".into());
+                    };
+                    let Some(end) = params.repaint_end_sec else {
+                        return Err("Specify the repaint end time in seconds.".into());
+                    };
+                    if !start.is_finite()
+                        || !end.is_finite()
+                        || start < 0.0
+                        || end <= start
+                        || end > 1000.0
+                    {
+                        return Err(
+                            "Repaint range must satisfy 0 <= start < end <= 1000 seconds.".into(),
+                        );
+                    }
+                    if let Some(d) = params.denoise {
+                        if !d.is_finite() || !(0.01..=1.0).contains(&d) {
+                            return Err(
+                                "Repaint denoise strength must be between 0.01 and 1.0.".into()
+                            );
+                        }
+                    }
+                }
+                "extend" => {
+                    if non_empty_opt(&params.source_audio).is_none() {
+                        return Err(
+                            "Upload or select a source audio file for ACE-Step 1.5 extend.".into(),
+                        );
+                    }
+                    let Some(ext_sec) = params.extend_seconds else {
+                        return Err("Specify how many seconds to extend the song.".into());
+                    };
+                    if !ext_sec.is_finite() || !(1.0..=1000.0).contains(&ext_sec) {
+                        return Err("Extension length must be between 1 and 1000 seconds.".into());
+                    }
+                }
+                _ => unreachable!(),
             }
         }
         ENGINE_MINIMAX_MUSIC_3 => {
@@ -379,10 +599,230 @@ fn validate_score_input(abc: &str, melody_only: bool) -> Result<(), String> {
 
 pub fn build(params: &MusicParams, seed: i64) -> Value {
     match params.engine.as_str() {
+        ENGINE_ACE_MUSIC_FLASH => build_ace_music_flash(params, seed),
         ENGINE_ACE_STEP_15 => build_ace_step_15(params, seed),
         ENGINE_MINIMAX_MUSIC_3 => build_minimax_music_3(params, seed),
         _ => build_with_capabilities(params, seed, false),
     }
+}
+
+pub fn build_ace_music_flash(params: &MusicParams, seed: i64) -> Value {
+    let instrumental = params.lyrics.trim().is_empty();
+    let flash_lyrics = if instrumental {
+        ""
+    } else {
+        params.lyrics.trim()
+    };
+    let mut graph = serde_json::Map::new();
+    graph.insert(
+        "1".into(),
+        json!({"class_type": "CheckpointLoaderSimple", "inputs": {"ckpt_name": params.checkpoint}}),
+    );
+
+    if params.task == MusicTask::Plan {
+        graph.insert(
+            "2".into(),
+            json!({"class_type": "AceMusicFlashGenerateABC", "inputs": {
+                "clip": ["1", 1],
+                "caption": params.style.trim(),
+                "lyrics": flash_lyrics,
+                "duration": params.max_duration,
+                "seed": seed,
+                "max_abc_tokens": params.sampling.max_abc_tokens.clamp(1, 8192)
+            }}),
+        );
+        graph.insert(
+            "9".into(),
+            json!({"class_type": "PreviewAny", "inputs": {"source": ["2", 0]}}),
+        );
+        graph.insert(
+            "12".into(),
+            json!({"class_type": "PreviewAny", "inputs": {"source": json!({
+                "kind": "plan",
+                "score_source": "generated",
+                "engine": ENGINE_ACE_MUSIC_FLASH,
+            }).to_string()}}),
+        );
+        return Value::Object(graph);
+    }
+
+    let (abc_input, use_abc, score_source) = if params.cover
+        && non_empty_opt(&params.source_audio).is_some()
+    {
+        let source_audio = non_empty_opt(&params.source_audio).unwrap_or("");
+        let encoder = non_empty_opt(&params.audio_encoder).unwrap_or("sheetsage2_bf16.safetensors");
+        graph.insert(
+            "16".into(),
+            json!({"class_type": "AudioEncoderLoader", "inputs": {"audio_encoder_name": encoder}}),
+        );
+        graph.insert(
+            "17".into(),
+            json!({"class_type": "MooshieMusicLoadAudio", "inputs": {"audio": source_audio}}),
+        );
+        graph.insert(
+            "2".into(),
+            json!({"class_type": "SheetSage2AudioToABC", "inputs": {
+                "audio_encoder": ["16", 0],
+                "audio": ["17", 0],
+                "mode": "melody"
+            }}),
+        );
+        graph.insert(
+            "9".into(),
+            json!({"class_type": "PreviewAny", "inputs": {"source": ["2", 0]}}),
+        );
+        (json!(["2", 0]), true, "transcribed")
+    } else if !params.abc.trim().is_empty() && params.planning != "off" {
+        graph.insert(
+            "9".into(),
+            json!({"class_type": "PreviewAny", "inputs": {"source": params.abc}}),
+        );
+        (json!(params.abc), false, "provided")
+    } else {
+        let generate_missing = params.abc.trim().is_empty() && params.planning != "off";
+        (
+            json!(""),
+            generate_missing,
+            if generate_missing {
+                "generated"
+            } else {
+                "none"
+            },
+        )
+    };
+
+    graph.insert(
+        "3".into(),
+        json!({"class_type": "TextEncodeAceMusicFlash", "inputs": {
+            "clip": ["1", 1],
+            "caption": params.style.trim(),
+            "lyrics": flash_lyrics,
+            "duration": params.max_duration,
+            "seed": seed,
+            "use_abc": use_abc,
+            "abc": abc_input
+        }}),
+    );
+
+    if params.render_with_yue2 {
+        let yue2_style = if instrumental {
+            format!(
+                "{}\nPurely instrumental music. Instruments only; no vocals, singing, speech, humming or choir.",
+                params.style.trim()
+            )
+        } else {
+            params.style.clone()
+        };
+        let yue2_ckpt = non_empty_opt(&params.yue2_checkpoint).unwrap_or("");
+        graph.insert(
+            "13".into(),
+            json!({"class_type": "CheckpointLoaderSimple", "inputs": {"ckpt_name": yue2_ckpt}}),
+        );
+        graph.insert(
+            "15".into(),
+            json!({"class_type": "YuE2EncodeAceMusicFlashAudioCodes", "inputs": {
+                "clip": ["13", 1],
+                "conditioning": ["3", 0],
+                "style": yue2_style,
+                "lyrics": flash_lyrics
+            }}),
+        );
+        graph.insert(
+            "4".into(),
+            json!({"class_type": "EmptyYuE2LatentAudio", "inputs": {
+                "seconds": ["15", 1],
+                "batch_size": 1
+            }}),
+        );
+        graph.insert(
+            "7".into(),
+            json!({"class_type": "ConditioningZeroOut", "inputs": {"conditioning": ["15", 0]}}),
+        );
+        graph.insert(
+            "5".into(),
+            json!({"class_type": "KSampler", "inputs": {
+                "model": ["13", 0],
+                "positive": ["15", 0],
+                "negative": ["7", 0],
+                "latent_image": ["4", 0],
+                "seed": seed,
+                "steps": 32,
+                "cfg": 1.0,
+                "sampler_name": "dpm_2",
+                "scheduler": "sgm_uniform",
+                "denoise": 1.0
+            }}),
+        );
+        graph.insert(
+            "6".into(),
+            json!({"class_type": "VAEDecodeAudioTiled", "inputs": {
+                "samples": ["5", 0],
+                "vae": ["13", 2],
+                "tile_size": 1920,
+                "overlap": 128
+            }}),
+        );
+        graph.insert(
+            "8".into(),
+            json!({"class_type": "SaveAudio", "inputs": {
+                "audio": ["6", 0],
+                "filename_prefix": "audio/mooshie_acemusicflash"
+            }}),
+        );
+    } else {
+        graph.insert(
+            "4".into(),
+            json!({"class_type": "EmptyAceMusicFlashLatentAudio", "inputs": {
+                "seconds": ["3", 1],
+                "batch_size": 1
+            }}),
+        );
+        graph.insert(
+            "7".into(),
+            json!({"class_type": "ConditioningZeroOut", "inputs": {"conditioning": ["3", 0]}}),
+        );
+        graph.insert(
+            "5".into(),
+            json!({"class_type": "KSampler", "inputs": {
+                "model": ["1", 0],
+                "positive": ["3", 0],
+                "negative": ["7", 0],
+                "latent_image": ["4", 0],
+                "seed": seed,
+                "steps": params.steps.max(1),
+                "cfg": 1.0,
+                "sampler_name": "ab3",
+                "scheduler": "simple",
+                "denoise": 1.0
+            }}),
+        );
+        graph.insert(
+            "6".into(),
+            json!({"class_type": "VAEDecodeAudio", "inputs": {
+                "samples": ["5", 0],
+                "vae": ["1", 2]
+            }}),
+        );
+        graph.insert(
+            "8".into(),
+            json!({"class_type": "SaveAudio", "inputs": {
+                "audio": ["6", 0],
+                "filename_prefix": "audio/mooshie_acemusicflash"
+            }}),
+        );
+    }
+
+    graph.insert(
+        "12".into(),
+        json!({"class_type": "PreviewAny", "inputs": {"source": json!({
+            "kind": "audio",
+            "score_source": score_source,
+            "engine": ENGINE_ACE_MUSIC_FLASH,
+            "generated_seconds": params.max_duration,
+            "render_with_yue2": params.render_with_yue2,
+        }).to_string()}}),
+    );
+    Value::Object(graph)
 }
 
 pub fn build_ace_step_15(params: &MusicParams, seed: i64) -> Value {
@@ -403,8 +843,14 @@ pub fn build_ace_step_15_with_loader(
     } else {
         params.lyrics.trim()
     };
+    let edit_mode = effective_edit_mode(params);
+    let has_timbre = non_empty_opt(&params.reference_timbre_audio).is_some();
+    let generate_audio_codes = params
+        .generate_audio_codes
+        .unwrap_or(edit_mode == "generate" && !has_timbre);
+
     let mut graph = serde_json::Map::new();
-    let (model_src, clip_src, vae_src) = if use_checkpoint {
+    let (mut model_src, clip_src, vae_src) = if use_checkpoint {
         graph.insert(
             "1".into(),
             json!({"class_type": "CheckpointLoaderSimple", "inputs": {"ckpt_name": params.checkpoint}}),
@@ -443,6 +889,30 @@ pub fn build_ace_step_15_with_loader(
         (json!(["1", 0]), json!(["13", 0]), json!(["14", 0]))
     };
 
+    let mut next_id = 21u32;
+    for lora in active_loras(&params.loras) {
+        let id = next_id.to_string();
+        next_id += 1;
+        graph.insert(
+            id.clone(),
+            json!({"class_type": "LoraLoaderModelOnly", "inputs": {
+                "model": model_src,
+                "lora_name": lora.name.trim(),
+                "strength_model": lora.strength_model
+            }}),
+        );
+        model_src = json!([id, 0]);
+    }
+    let aura_id = next_id.to_string();
+    graph.insert(
+        aura_id.clone(),
+        json!({"class_type": "ModelSamplingAuraFlow", "inputs": {
+            "model": model_src,
+            "shift": 3.0
+        }}),
+    );
+    model_src = json!([aura_id, 0]);
+
     graph.insert(
         "3".into(),
         json!({"class_type": "TextEncodeAceStepAudio1.5", "inputs": {
@@ -455,7 +925,7 @@ pub fn build_ace_step_15_with_loader(
             "timesignature": non_empty_opt(&params.timesignature).unwrap_or("4"),
             "language": non_empty_opt(&params.language).unwrap_or("en"),
             "keyscale": non_empty_opt(&params.keyscale).unwrap_or("C major"),
-            "generate_audio_codes": params.generate_audio_codes.unwrap_or(true),
+            "generate_audio_codes": generate_audio_codes,
             "cfg_scale": 2.0,
             "temperature": 0.85,
             "top_p": 0.9,
@@ -463,30 +933,114 @@ pub fn build_ace_step_15_with_loader(
             "min_p": 0.0
         }}),
     );
+
+    let pos_cond_src = if let Some(timbre_audio) = non_empty_opt(&params.reference_timbre_audio) {
+        graph.insert(
+            "17".into(),
+            json!({"class_type": "MooshieMusicLoadAudio", "inputs": {"audio": timbre_audio}}),
+        );
+        graph.insert(
+            "18".into(),
+            json!({"class_type": "VAEEncodeAudio", "inputs": {"audio": ["17", 0], "vae": vae_src}}),
+        );
+        graph.insert(
+            "19".into(),
+            json!({"class_type": "ReferenceTimbreAudio", "inputs": {"conditioning": ["3", 0], "latent": ["18", 0]}}),
+        );
+        json!(["19", 0])
+    } else {
+        json!(["3", 0])
+    };
+
     graph.insert(
         "7".into(),
-        json!({"class_type": "ConditioningZeroOut", "inputs": {"conditioning": ["3", 0]}}),
+        json!({"class_type": "ConditioningZeroOut", "inputs": {"conditioning": pos_cond_src}}),
     );
-    graph.insert(
-        "4".into(),
-        json!({"class_type": "EmptyAceStep1.5LatentAudio", "inputs": {
-            "seconds": params.max_duration,
-            "batch_size": 1
-        }}),
-    );
+
+    let (latent_src, denoise) = match edit_mode {
+        "cover" => {
+            let source_audio = non_empty_opt(&params.source_audio).unwrap_or("");
+            graph.insert(
+                "15".into(),
+                json!({"class_type": "MooshieMusicLoadAudio", "inputs": {"audio": source_audio}}),
+            );
+            graph.insert(
+                "16".into(),
+                json!({"class_type": "VAEEncodeAudio", "inputs": {"audio": ["15", 0], "vae": vae_src}}),
+            );
+            (json!(["16", 0]), params.denoise.unwrap_or(0.35))
+        }
+        "repaint" => {
+            let source_audio = non_empty_opt(&params.source_audio).unwrap_or("");
+            graph.insert(
+                "15".into(),
+                json!({"class_type": "MooshieMusicLoadAudio", "inputs": {"audio": source_audio}}),
+            );
+            graph.insert(
+                "16".into(),
+                json!({"class_type": "VAEEncodeAudio", "inputs": {"audio": ["15", 0], "vae": vae_src}}),
+            );
+            graph.insert(
+                "4".into(),
+                json!({"class_type": "MooshieAudioLatentMask", "inputs": {
+                    "latent": ["16", 0],
+                    "start_seconds": params.repaint_start_sec.unwrap_or(0.0),
+                    "end_seconds": params.repaint_end_sec.unwrap_or(10.0)
+                }}),
+            );
+            (json!(["4", 0]), params.denoise.unwrap_or(1.0))
+        }
+        "extend" => {
+            let source_audio = non_empty_opt(&params.source_audio).unwrap_or("");
+            graph.insert(
+                "15".into(),
+                json!({"class_type": "MooshieMusicLoadAudio", "inputs": {"audio": source_audio}}),
+            );
+            graph.insert(
+                "16".into(),
+                json!({"class_type": "VAEEncodeAudio", "inputs": {"audio": ["15", 0], "vae": vae_src}}),
+            );
+            graph.insert(
+                "20".into(),
+                json!({"class_type": "EmptyAceStep1.5LatentAudio", "inputs": {
+                    "seconds": params.extend_seconds.unwrap_or(30.0),
+                    "batch_size": 1
+                }}),
+            );
+            graph.insert(
+                "4".into(),
+                json!({"class_type": "MooshieAudioLatentExtend", "inputs": {
+                    "source_latent": ["16", 0],
+                    "extend_latent": ["20", 0]
+                }}),
+            );
+            (json!(["4", 0]), 1.0)
+        }
+        _ => {
+            graph.insert(
+                "4".into(),
+                json!({"class_type": "EmptyAceStep1.5LatentAudio", "inputs": {
+                    "seconds": params.max_duration,
+                    "batch_size": 1
+                }}),
+            );
+            (json!(["4", 0]), 1.0)
+        }
+    };
+
     graph.insert(
         "5".into(),
         json!({"class_type": "KSampler", "inputs": {
             "model": model_src,
-            "positive": ["3", 0],
+            "positive": pos_cond_src,
             "negative": ["7", 0],
-            "latent_image": ["4", 0],
+            "latent_image": latent_src,
             "seed": seed,
             "steps": params.steps,
             "cfg": params.dit_cfg.unwrap_or(1.0),
             "sampler_name": "euler",
             "scheduler": "simple",
-            "denoise": 1.0
+            "denoise": denoise
         }}),
     );
     graph.insert(
@@ -1089,5 +1643,225 @@ mod tests {
         let mut too_long = p;
         too_long.max_duration = 361.0;
         assert!(validate(&too_long).is_err());
+    }
+
+    #[test]
+    fn ace_music_flash_plan_audio_and_yue2_bridge_graphs_and_validation() {
+        let mut p = MusicParams {
+            engine: ENGINE_ACE_MUSIC_FLASH.into(),
+            checkpoint: "ace_music_v1_flash_int8_convrot.safetensors".into(),
+            style: "city pop, slap bass, 112 bpm".into(),
+            lyrics: "[verse]\nNeon rain".into(),
+            planning: "full".into(),
+            max_duration: 180.0,
+            steps: 15,
+            ..Default::default()
+        };
+        assert!(validate(&p).is_ok());
+
+        // Plan task
+        let mut plan_p = p.clone();
+        plan_p.task = MusicTask::Plan;
+        assert!(validate(&plan_p).is_ok());
+        let plan_graph = build(&plan_p, 7);
+        assert_eq!(plan_graph["1"]["class_type"], "CheckpointLoaderSimple");
+        assert_eq!(plan_graph["2"]["class_type"], "AceMusicFlashGenerateABC");
+        assert_eq!(plan_graph["2"]["inputs"]["max_abc_tokens"], 8192);
+        assert_eq!(plan_graph["9"]["class_type"], "PreviewAny");
+        assert_eq!(plan_graph["9"]["inputs"]["source"], json!(["2", 0]));
+        assert!(plan_graph.get("5").is_none());
+        assert_valid_graph_links(&plan_graph);
+
+        // Native audio task (render_with_yue2 = false)
+        let audio_graph = build(&p, 42);
+        assert_eq!(audio_graph["3"]["class_type"], "TextEncodeAceMusicFlash");
+        assert_eq!(audio_graph["3"]["inputs"]["use_abc"], true);
+        assert_eq!(
+            audio_graph["4"]["class_type"],
+            "EmptyAceMusicFlashLatentAudio"
+        );
+        assert_eq!(audio_graph["4"]["inputs"]["seconds"], json!(["3", 1]));
+        assert_eq!(audio_graph["5"]["inputs"]["sampler_name"], "ab3");
+        assert_eq!(audio_graph["5"]["inputs"]["scheduler"], "simple");
+        assert_eq!(audio_graph["5"]["inputs"]["steps"], 15);
+        assert_eq!(audio_graph["6"]["class_type"], "VAEDecodeAudio");
+        assert_eq!(
+            audio_graph["8"]["inputs"]["filename_prefix"],
+            "audio/mooshie_acemusicflash"
+        );
+        assert_valid_graph_links(&audio_graph);
+
+        // planning = "off" disables use_abc
+        p.planning = "off".into();
+        let off_graph = build(&p, 42);
+        assert_eq!(off_graph["3"]["inputs"]["use_abc"], false);
+        assert_valid_graph_links(&off_graph);
+
+        // Render with YuE2 bridge + cover source_audio transcription
+        let mut bridge_p = MusicParams {
+            engine: ENGINE_ACE_MUSIC_FLASH.into(),
+            checkpoint: "ace_music_v1_flash_int8_convrot.safetensors".into(),
+            style: "acoustic folk".into(),
+            lyrics: "".into(),
+            planning: "full".into(),
+            cover: true,
+            source_audio: Some("mooshie_music_00000000-0000-0000-0000-000000000001.wav".into()),
+            audio_encoder: Some("sheetsage2_bf16.safetensors".into()),
+            render_with_yue2: true,
+            yue2_checkpoint: Some("yue2_3b_bf16.safetensors".into()),
+            max_duration: 600.0,
+            steps: 15,
+            ..Default::default()
+        };
+        assert!(validate(&bridge_p).is_ok());
+        let bridge_graph = build(&bridge_p, 99);
+        assert_eq!(bridge_graph["16"]["class_type"], "AudioEncoderLoader");
+        assert_eq!(bridge_graph["17"]["class_type"], "MooshieMusicLoadAudio");
+        assert_eq!(bridge_graph["2"]["class_type"], "SheetSage2AudioToABC");
+        assert_eq!(bridge_graph["2"]["inputs"]["mode"], "melody");
+        assert_eq!(bridge_graph["3"]["inputs"]["abc"], json!(["2", 0]));
+        assert_eq!(bridge_graph["3"]["inputs"]["use_abc"], true);
+        assert_eq!(bridge_graph["13"]["class_type"], "CheckpointLoaderSimple");
+        assert_eq!(
+            bridge_graph["13"]["inputs"]["ckpt_name"],
+            "yue2_3b_bf16.safetensors"
+        );
+        assert_eq!(
+            bridge_graph["15"]["class_type"],
+            "YuE2EncodeAceMusicFlashAudioCodes"
+        );
+        assert!(bridge_graph["15"]["inputs"]["style"]
+            .as_str()
+            .unwrap()
+            .contains("Purely instrumental"));
+        assert_eq!(bridge_graph["4"]["class_type"], "EmptyYuE2LatentAudio");
+        assert_eq!(bridge_graph["4"]["inputs"]["seconds"], json!(["15", 1]));
+        assert_eq!(bridge_graph["5"]["inputs"]["model"], json!(["13", 0]));
+        assert_eq!(bridge_graph["5"]["inputs"]["steps"], 32);
+        assert_eq!(bridge_graph["5"]["inputs"]["sampler_name"], "dpm_2");
+        assert_eq!(bridge_graph["5"]["inputs"]["scheduler"], "sgm_uniform");
+        assert_eq!(bridge_graph["6"]["class_type"], "VAEDecodeAudioTiled");
+        assert_valid_graph_links(&bridge_graph);
+
+        // Validation guards
+        bridge_p.max_duration = 601.0;
+        assert!(validate(&bridge_p).is_err());
+        bridge_p.max_duration = 120.0;
+        bridge_p.yue2_checkpoint = None;
+        assert!(validate(&bridge_p).is_err());
+        bridge_p.yue2_checkpoint = Some("not_a_yue_model.safetensors".into());
+        assert!(validate(&bridge_p).is_err());
+        bridge_p.yue2_checkpoint = Some("yue2_3b_bf16.safetensors".into());
+        bridge_p.source_audio = Some("../escape.wav".into());
+        assert!(validate(&bridge_p).is_err());
+    }
+
+    #[test]
+    fn ace_step_15_edit_modes_timbre_and_lora_chain() {
+        let base = MusicParams {
+            engine: ENGINE_ACE_STEP_15.into(),
+            checkpoint: "ace_step_1.5_turbo_aio.safetensors".into(),
+            style: "synthwave, analog bass".into(),
+            lyrics: "[verse]\nMidnight highway".into(),
+            max_duration: 120.0,
+            steps: 8,
+            loras: vec![
+                LoraParam {
+                    name: "music/synth_boost.safetensors".into(),
+                    strength_model: 0.8,
+                    strength_clip: 0.8,
+                },
+                LoraParam {
+                    name: "music/vocal_polish.safetensors".into(),
+                    strength_model: 0.5,
+                    strength_clip: 0.5,
+                },
+            ],
+            reference_timbre_audio: Some(
+                "mooshie_music_00000000-0000-0000-0000-000000000010.wav".into(),
+            ),
+            ..Default::default()
+        };
+        assert!(validate(&base).is_ok());
+
+        // Cover mode + LoRAs + ReferenceTimbreAudio + ModelSamplingAuraFlow
+        let mut cover = base.clone();
+        cover.edit_mode = "cover".into();
+        cover.source_audio = Some("mooshie_music_00000000-0000-0000-0000-000000000011.flac".into());
+        assert!(validate(&cover).is_ok());
+        let cover_graph = build(&cover, 12);
+        assert_eq!(cover_graph["3"]["inputs"]["generate_audio_codes"], false);
+        assert_eq!(cover_graph["17"]["class_type"], "MooshieMusicLoadAudio");
+        assert_eq!(cover_graph["18"]["class_type"], "VAEEncodeAudio");
+        assert_eq!(cover_graph["19"]["class_type"], "ReferenceTimbreAudio");
+        assert_eq!(cover_graph["15"]["class_type"], "MooshieMusicLoadAudio");
+        assert_eq!(cover_graph["16"]["class_type"], "VAEEncodeAudio");
+        assert_eq!(cover_graph["5"]["inputs"]["positive"], json!(["19", 0]));
+        assert_eq!(cover_graph["5"]["inputs"]["latent_image"], json!(["16", 0]));
+        assert_eq!(cover_graph["5"]["inputs"]["denoise"], 0.35);
+        assert_eq!(cover_graph["21"]["class_type"], "LoraLoaderModelOnly");
+        assert_eq!(cover_graph["22"]["class_type"], "LoraLoaderModelOnly");
+        assert_eq!(cover_graph["23"]["class_type"], "ModelSamplingAuraFlow");
+        assert_eq!(cover_graph["23"]["inputs"]["shift"], 3.0);
+        assert_eq!(cover_graph["23"]["inputs"]["model"], json!(["22", 0]));
+        assert_eq!(cover_graph["5"]["inputs"]["model"], json!(["23", 0]));
+        assert_valid_graph_links(&cover_graph);
+
+        // Repaint mode
+        let mut repaint = cover.clone();
+        repaint.edit_mode = "repaint".into();
+        repaint.repaint_start_sec = Some(10.0);
+        repaint.repaint_end_sec = Some(25.5);
+        repaint.denoise = Some(0.9);
+        assert!(validate(&repaint).is_ok());
+        let repaint_graph = build(&repaint, 13);
+        assert_eq!(repaint_graph["4"]["class_type"], "MooshieAudioLatentMask");
+        assert_eq!(repaint_graph["4"]["inputs"]["start_seconds"], 10.0);
+        assert_eq!(repaint_graph["4"]["inputs"]["end_seconds"], 25.5);
+        assert_eq!(
+            repaint_graph["5"]["inputs"]["latent_image"],
+            json!(["4", 0])
+        );
+        assert_eq!(repaint_graph["5"]["inputs"]["denoise"], 0.9);
+        assert_valid_graph_links(&repaint_graph);
+
+        // Extend mode
+        let mut extend = cover.clone();
+        extend.edit_mode = "extend".into();
+        extend.extend_seconds = Some(45.0);
+        assert!(validate(&extend).is_ok());
+        let extend_graph = build(&extend, 14);
+        assert_eq!(
+            extend_graph["20"]["class_type"],
+            "EmptyAceStep1.5LatentAudio"
+        );
+        assert_eq!(extend_graph["20"]["inputs"]["seconds"], 45.0);
+        assert_eq!(extend_graph["4"]["class_type"], "MooshieAudioLatentExtend");
+        assert_eq!(
+            extend_graph["4"]["inputs"]["source_latent"],
+            json!(["16", 0])
+        );
+        assert_eq!(
+            extend_graph["4"]["inputs"]["extend_latent"],
+            json!(["20", 0])
+        );
+        assert_eq!(extend_graph["5"]["inputs"]["denoise"], 1.0);
+        assert_valid_graph_links(&extend_graph);
+
+        // Validation guards
+        let mut bad = repaint.clone();
+        bad.repaint_start_sec = Some(20.0);
+        bad.repaint_end_sec = Some(15.0);
+        assert!(validate(&bad).is_err());
+        bad.repaint_end_sec = Some(25.0);
+        bad.source_audio = None;
+        assert!(validate(&bad).is_err());
+        bad.source_audio = cover.source_audio.clone();
+        bad.edit_mode = "cover".into();
+        bad.denoise = Some(0.0);
+        assert!(validate(&bad).is_err());
+        bad.denoise = Some(0.5);
+        bad.loras[0].strength_model = 6.0;
+        assert!(validate(&bad).is_err());
     }
 }

@@ -48,6 +48,14 @@ import {
 } from "../utils/samplingRecommendation.js";
 import { H3_TURBO_LORA, h3TurboPreset } from "../utils/h3Models.js";
 import {
+  MAX_CONTROLNET_SLOTS,
+  createControlNetSlot,
+  normalizeControlNetSlots,
+  serializeControlNetSlots,
+  toActiveControlNetPayloads,
+  type ControlNetSlot,
+} from "../utils/controlnetSlots.js";
+import {
   MOODY_MOSS_FINISH_DEFAULTS,
   moodyMossFinishPayload,
   restoreMoodyMossSettings,
@@ -868,9 +876,10 @@ class GenerationStore {
   outpaintFeather = $state(40);
   differentialDiffusion = $state(false);
   upscaleEnabled = $state(false);
-  upscaleMethod = $state<"algorithmic" | "model" | "seedvr2">("algorithmic");
+  upscaleMethod = $state<"algorithmic" | "model" | "seedvr2" | "kandinsky_sr">("algorithmic");
   upscaleModel = $state<string | null>(null);
   upscaleScale = $state(2.0);
+  upscaleCreativity = $state(4.0);
   /** Optional cap on the effective upscale multiplier when using a model upscaler
    *  (e.g. refine only to 2x after a 4x model), so users aren't nudged into always
    *  taking the full native scale of whatever model they picked. */
@@ -978,27 +987,137 @@ class GenerationStore {
   architectureFiles = $state<Record<string, string>>({});
   stylePreset = $state<StylePresetId>("none");
   stylePresetsEnabled = $state(false);
-  controlnetEnabled = $state(false);
-  controlnetMode = $state<"preset" | "custom">("preset");
-  controlnetPreset = $state<string | null>(null);
-  controlnetModel = $state<string | null>(null);
-  controlnetPreprocessor = $state<string | null>(null);
-  controlnetImage = $state<string | null>(null);
-  controlnetImagePreviewUrl = $state<string | null>(null);
-  controlnetStrength = $state(1.0);
-  controlnetStartPercent = $state(0.0);
-  controlnetEndPercent = $state(1.0);
+  controlnetSlots = $state<ControlNetSlot[]>([createControlNetSlot()]);
+
+  private ensurePrimaryControlNetSlot(): ControlNetSlot {
+    if (this.controlnetSlots.length === 0) {
+      this.controlnetSlots = [createControlNetSlot()];
+    }
+    return this.controlnetSlots[0];
+  }
+
+  get controlnetEnabled(): boolean {
+    return this.controlnetSlots.some((s) => s.enabled);
+  }
+  set controlnetEnabled(value: boolean) {
+    if (value) {
+      if (!this.controlnetSlots.some((s) => s.enabled)) {
+        this.ensurePrimaryControlNetSlot().enabled = true;
+      }
+    } else {
+      for (const slot of this.controlnetSlots) {
+        slot.enabled = false;
+      }
+    }
+  }
+
+  get controlnetMode(): "preset" | "custom" {
+    return this.controlnetSlots[0]?.mode ?? "preset";
+  }
+  set controlnetMode(value: "preset" | "custom") {
+    this.ensurePrimaryControlNetSlot().mode = value === "custom" ? "custom" : "preset";
+  }
+
+  get controlnetPreset(): string | null {
+    return this.controlnetSlots[0]?.preset ?? null;
+  }
+  set controlnetPreset(value: string | null) {
+    this.ensurePrimaryControlNetSlot().preset = value;
+  }
+
+  get controlnetModel(): string | null {
+    return this.controlnetSlots[0]?.model ?? null;
+  }
+  set controlnetModel(value: string | null) {
+    this.ensurePrimaryControlNetSlot().model = value;
+  }
+
+  get controlnetPreprocessor(): string | null {
+    return this.controlnetSlots[0]?.preprocessor ?? null;
+  }
+  set controlnetPreprocessor(value: string | null) {
+    this.ensurePrimaryControlNetSlot().preprocessor = value;
+  }
+
+  get controlnetImage(): string | null {
+    return this.controlnetSlots[0]?.image ?? null;
+  }
+  set controlnetImage(value: string | null) {
+    this.ensurePrimaryControlNetSlot().image = value;
+  }
+
+  get controlnetImagePreviewUrl(): string | null {
+    return this.controlnetSlots[0]?.imagePreviewUrl ?? null;
+  }
+  set controlnetImagePreviewUrl(value: string | null) {
+    this.ensurePrimaryControlNetSlot().imagePreviewUrl = value;
+  }
+
+  get controlnetStrength(): number {
+    return this.controlnetSlots[0]?.strength ?? 1.0;
+  }
+  set controlnetStrength(value: number) {
+    this.ensurePrimaryControlNetSlot().strength = value;
+  }
+
+  get controlnetStartPercent(): number {
+    return this.controlnetSlots[0]?.startPercent ?? 0.0;
+  }
+  set controlnetStartPercent(value: number) {
+    this.ensurePrimaryControlNetSlot().startPercent = value;
+  }
+
+  get controlnetEndPercent(): number {
+    return this.controlnetSlots[0]?.endPercent ?? 1.0;
+  }
+  set controlnetEndPercent(value: number) {
+    this.ensurePrimaryControlNetSlot().endPercent = value;
+  }
+
+  addControlNetSlot(initial: Partial<ControlNetSlot> = {}): ControlNetSlot | null {
+    if (this.controlnetSlots.length >= MAX_CONTROLNET_SLOTS) return null;
+    const slot = createControlNetSlot({ enabled: true, ...initial });
+    this.controlnetSlots.push(slot);
+    return slot;
+  }
+
+  removeControlNetSlot(index: number): void {
+    const slot = this.controlnetSlots[index];
+    if (!slot) return;
+    if (slot.imagePreviewUrl && slot.imagePreviewUrl.startsWith("blob:")) {
+      URL.revokeObjectURL(slot.imagePreviewUrl);
+    }
+    if (this.controlnetSlots.length <= 1) {
+      this.controlnetSlots[0] = createControlNetSlot({ enabled: false });
+      return;
+    }
+    this.controlnetSlots.splice(index, 1);
+  }
+
+  setControlNetSlotImage(
+    index: number,
+    name: string | null,
+    previewUrl: string | null = null,
+  ) {
+    const slot = index === 0 ? this.ensurePrimaryControlNetSlot() : this.controlnetSlots[index];
+    if (!slot) return;
+    if (
+      slot.imagePreviewUrl &&
+      slot.imagePreviewUrl !== previewUrl &&
+      slot.imagePreviewUrl.startsWith("blob:")
+    ) {
+      URL.revokeObjectURL(slot.imagePreviewUrl);
+    }
+    slot.image = name;
+    slot.imagePreviewUrl = previewUrl;
+  }
 
   setControlNetImage(name: string | null, previewUrl: string | null = null) {
-    if (
-      this.controlnetImagePreviewUrl &&
-      this.controlnetImagePreviewUrl !== previewUrl &&
-      this.controlnetImagePreviewUrl.startsWith("blob:")
-    ) {
-      URL.revokeObjectURL(this.controlnetImagePreviewUrl);
-    }
-    this.controlnetImage = name;
-    this.controlnetImagePreviewUrl = previewUrl;
+    this.setControlNetSlotImage(0, name, previewUrl);
+  }
+
+  private activeControlNetPayloads() {
+    return this.controlnetEnabled ? toActiveControlNetPayloads(this.controlnetSlots) : [];
   }
 
   styleTransferEnabled = $state(false);
@@ -1229,6 +1348,34 @@ class GenerationStore {
   videoTwoStageUpscale = $state(true);
   videoWanDualExpert = $state(true);
   videoWanMode = $state<VideoWanMode>("t2v");
+  videoContextWindows = $state(false);
+  videoContextLength = $state<number | null>(null);
+  videoContextOverlap = $state<number | null>(null);
+  videoAudioInput = $state<string | null>(null);
+  videoAudioEncoder = $state<string | null>(null);
+  /** Non-persisted preview URLs populated from Extend Video / Scene handoff. */
+  videoFirstFramePreviewUrl = $state<string | null>(null);
+  videoAudioPreviewUrl = $state<string | null>(null);
+  /** Gallery video clip waiting to offer a 1-click merge once the next extended video lands. */
+  videoExtendSourceFilename = $state<string | null>(null);
+  videoExtendPendingPromptIds = $state<Record<string, string>>({});
+
+  bindExtendPrompt(promptId: string, sourceFilename: string): void {
+    this.videoExtendPendingPromptIds = {
+      ...this.videoExtendPendingPromptIds,
+      [promptId]: sourceFilename,
+    };
+  }
+
+  consumeExtendSource(promptId: string): string | null {
+    const source = this.videoExtendPendingPromptIds[promptId] ?? null;
+    if (source !== null) {
+      const next = { ...this.videoExtendPendingPromptIds };
+      delete next[promptId];
+      this.videoExtendPendingPromptIds = next;
+    }
+    return source;
+  }
   /** Whether MiniMax H3 video runs via Comfy Cloud (Comfy Credits partner nodes). */
   videoUseComfyCloud = $state(false);
   videoComfyModel = $state<ComfyH3Model>(DEFAULT_COMFY_VIDEO_MODEL);
@@ -1370,6 +1517,9 @@ class GenerationStore {
         this.videoVaeModel,
       ].every((v) => !!v && !!v.trim());
       if (!baseReady) return false;
+      if (this.videoWanMode === "s2v") {
+        return !!(this.videoAudioEncoder && this.videoAudioEncoder.trim());
+      }
       if (this.videoWanDualExpert && this.videoWanMode !== "ti2v_5b") {
         return !!(this.videoLowNoiseModel && this.videoLowNoiseModel.trim());
       }
@@ -1413,6 +1563,9 @@ class GenerationStore {
     if (this.videoEngine === "wan22") {
       if (!this.videoModelsReady) return false;
       if (this.videoWanMode === "i2v" && !(this.videoFirstFrame && this.videoFirstFrame.trim())) {
+        return false;
+      }
+      if (this.videoWanMode === "s2v" && !(this.videoAudioInput && this.videoAudioInput.trim())) {
         return false;
       }
       return true;
@@ -3778,6 +3931,9 @@ class GenerationStore {
     if (saved.upscaleMethod) this.upscaleMethod = saved.upscaleMethod;
     if (saved.upscaleModel !== undefined) this.upscaleModel = saved.upscaleModel;
     if (saved.upscaleScale !== undefined) this.upscaleScale = saved.upscaleScale;
+    if (typeof saved.upscaleCreativity === "number" && Number.isFinite(saved.upscaleCreativity)) {
+      this.upscaleCreativity = Math.max(0, Math.min(8, saved.upscaleCreativity));
+    }
     if (saved.upscaleTargetScaleEnabled !== undefined)
       this.upscaleTargetScaleEnabled = saved.upscaleTargetScaleEnabled;
     if (saved.upscaleTargetScale !== undefined) this.upscaleTargetScale = saved.upscaleTargetScale;
@@ -3857,14 +4013,32 @@ class GenerationStore {
     if (saved.clipType !== undefined) this.clipType = saved.clipType;
     if (saved.stylePreset !== undefined) this.stylePreset = saved.stylePreset;
     if (saved.stylePresetsEnabled !== undefined) this.stylePresetsEnabled = !!saved.stylePresetsEnabled;
-    if (saved.controlnetEnabled !== undefined) this.controlnetEnabled = saved.controlnetEnabled;
-    if (saved.controlnetMode) this.controlnetMode = saved.controlnetMode;
-    if (saved.controlnetPreset !== undefined) this.controlnetPreset = saved.controlnetPreset;
-    if (saved.controlnetModel !== undefined) this.controlnetModel = saved.controlnetModel;
-    if (saved.controlnetPreprocessor !== undefined) this.controlnetPreprocessor = saved.controlnetPreprocessor;
-    if (saved.controlnetStrength !== undefined) this.controlnetStrength = saved.controlnetStrength;
-    if (saved.controlnetStartPercent !== undefined) this.controlnetStartPercent = saved.controlnetStartPercent;
-    if (saved.controlnetEndPercent !== undefined) this.controlnetEndPercent = saved.controlnetEndPercent;
+    if (Array.isArray(saved.controlnetSlots) && saved.controlnetSlots.length > 0) {
+      this.controlnetSlots = normalizeControlNetSlots(saved.controlnetSlots);
+    } else if (
+      saved.controlnetEnabled !== undefined ||
+      saved.controlnetMode !== undefined ||
+      saved.controlnetPreset !== undefined ||
+      saved.controlnetModel !== undefined ||
+      saved.controlnetPreprocessor !== undefined ||
+      saved.controlnetStrength !== undefined ||
+      saved.controlnetStartPercent !== undefined ||
+      saved.controlnetEndPercent !== undefined
+    ) {
+      this.controlnetSlots = normalizeControlNetSlots(null, {
+        enabled: saved.controlnetEnabled ?? this.controlnetEnabled,
+        mode: saved.controlnetMode ?? this.controlnetMode,
+        preset: saved.controlnetPreset !== undefined ? saved.controlnetPreset : this.controlnetPreset,
+        model: saved.controlnetModel !== undefined ? saved.controlnetModel : this.controlnetModel,
+        preprocessor:
+          saved.controlnetPreprocessor !== undefined
+            ? saved.controlnetPreprocessor
+            : this.controlnetPreprocessor,
+        strength: saved.controlnetStrength ?? this.controlnetStrength,
+        startPercent: saved.controlnetStartPercent ?? this.controlnetStartPercent,
+        endPercent: saved.controlnetEndPercent ?? this.controlnetEndPercent,
+      });
+    }
     if (saved.styleTransferEnabled !== undefined) this.styleTransferEnabled = saved.styleTransferEnabled;
     if (saved.styleReferenceImage !== undefined) this.styleReferenceImage = saved.styleReferenceImage;
     if (Array.isArray(saved.editReferenceImages)) {
@@ -3991,9 +4165,24 @@ class GenerationStore {
       this.videoTwoStageUpscale = Boolean(saved.videoTwoStageUpscale);
     if (saved.videoWanDualExpert !== undefined)
       this.videoWanDualExpert = Boolean(saved.videoWanDualExpert);
-    if (saved.videoWanMode === "t2v" || saved.videoWanMode === "i2v" || saved.videoWanMode === "ti2v_5b") {
+    if (
+      saved.videoWanMode === "t2v" ||
+      saved.videoWanMode === "i2v" ||
+      saved.videoWanMode === "ti2v_5b" ||
+      saved.videoWanMode === "s2v"
+    ) {
       this.videoWanMode = saved.videoWanMode;
     }
+    if (saved.videoContextWindows !== undefined)
+      this.videoContextWindows = Boolean(saved.videoContextWindows);
+    if (saved.videoContextLength !== undefined)
+      this.videoContextLength = saved.videoContextLength;
+    if (saved.videoContextOverlap !== undefined)
+      this.videoContextOverlap = saved.videoContextOverlap;
+    if (saved.videoAudioEncoder !== undefined)
+      this.videoAudioEncoder = saved.videoAudioEncoder;
+    if (saved.videoAudioInput !== undefined)
+      this.videoAudioInput = saved.videoAudioInput;
     if (saved.videoUseComfyCloud !== undefined)
       this.videoUseComfyCloud = Boolean(saved.videoUseComfyCloud);
     const savedComfyModel = COMFY_VIDEO_MODELS.find((m) => m.id === saved.videoComfyModel);
@@ -4242,6 +4431,7 @@ class GenerationStore {
         upscaleMethod: this.upscaleMethod,
         upscaleModel: this.upscaleModel,
         upscaleScale: this.upscaleScale,
+        upscaleCreativity: this.upscaleCreativity,
         upscaleTargetScaleEnabled: this.upscaleTargetScaleEnabled,
         upscaleTargetScale: this.upscaleTargetScale,
         upscaleDenoise: this.upscaleDenoise,
@@ -4294,6 +4484,7 @@ class GenerationStore {
         controlnetStrength: this.controlnetStrength,
         controlnetStartPercent: this.controlnetStartPercent,
         controlnetEndPercent: this.controlnetEndPercent,
+        controlnetSlots: serializeControlNetSlots(this.controlnetSlots),
         styleTransferEnabled: this.styleTransferEnabled,
         styleReferenceImage: this.styleReferenceImage,
         editReferenceImages: this.editReferenceImages,
@@ -4424,6 +4615,11 @@ class GenerationStore {
         videoTwoStageUpscale: this.videoTwoStageUpscale,
         videoWanDualExpert: this.videoWanDualExpert,
         videoWanMode: this.videoWanMode,
+        videoContextWindows: this.videoContextWindows,
+        videoContextLength: this.videoContextLength,
+        videoContextOverlap: this.videoContextOverlap,
+        videoAudioEncoder: this.videoAudioEncoder,
+        videoAudioInput: this.videoAudioInput,
         videoUseComfyCloud: this.videoUseComfyCloud,
         videoComfyModel: this.videoComfyModel,
         videoComfyResolution: this.videoComfyResolution,
@@ -4479,6 +4675,7 @@ class GenerationStore {
       upscaleMethod: this.upscaleMethod,
       upscaleModel: this.upscaleModel,
       upscaleScale: this.upscaleScale,
+      upscaleCreativity: this.upscaleCreativity,
       upscaleTargetScaleEnabled: this.upscaleTargetScaleEnabled,
       upscaleTargetScale: this.upscaleTargetScale,
       upscaleDenoise: this.upscaleDenoise,
@@ -4530,6 +4727,7 @@ class GenerationStore {
       controlnetStrength: this.controlnetStrength,
       controlnetStartPercent: this.controlnetStartPercent,
       controlnetEndPercent: this.controlnetEndPercent,
+      controlnetSlots: serializeControlNetSlots(this.controlnetSlots),
       styleTransferEnabled: this.styleTransferEnabled,
       styleReferenceImage: this.styleReferenceImage,
       editReferenceImages: this.editReferenceImages,
@@ -5608,6 +5806,7 @@ class GenerationStore {
       upscale_model: this.upscaleModel,
       upscale_scale: this.upscaleScale,
       upscale_model_downscale_ratio: this.upscaleModelDownscaleRatio,
+      upscale_creativity: this.upscaleCreativity,
       upscale_denoise: this.upscaleDenoise,
       upscale_steps: this.upscaleSteps,
       upscale_tile_size: this.upscaleTileSize,
@@ -5649,18 +5848,8 @@ class GenerationStore {
       clip_model: this.clipModel,
       clip_type: this.clipType,
       model_source_category: this.modelSourceCategory,
-      controlnet: this.controlnetEnabled
-        ? {
-            enabled: true,
-            preset: this.controlnetMode === "preset" ? this.controlnetPreset : null,
-            controlnet_model: this.controlnetModel,
-            preprocessor: this.controlnetPreprocessor,
-            image: this.controlnetImage,
-            strength: this.controlnetStrength,
-            start_percent: this.controlnetStartPercent,
-            end_percent: this.controlnetEndPercent,
-          }
-        : null,
+      controlnet: this.activeControlNetPayloads()[0] ?? null,
+      controlnets: this.activeControlNetPayloads(),
       facefix_enabled: this.facefixEnabled,
       facefix_detector: this.facefixDetector,
       facefix_denoise: this.facefixDenoise,
@@ -5804,6 +5993,17 @@ class GenerationStore {
       video_two_stage_upscale: this.videoTwoStageUpscale,
       video_wan_dual_expert: this.videoWanDualExpert,
       video_wan_mode: this.videoWanMode,
+      video_context_windows: this.videoContextWindows,
+      video_context_length: this.videoContextWindows ? this.videoContextLength : null,
+      video_context_overlap: this.videoContextWindows ? this.videoContextOverlap : null,
+      video_audio_input:
+        this.videoEngine === "wan22" && this.videoWanMode === "s2v"
+          ? this.videoAudioInput
+          : null,
+      video_audio_encoder:
+        this.videoEngine === "wan22" && this.videoWanMode === "s2v"
+          ? this.videoAudioEncoder
+          : null,
       video_timeline_data: timeline?.data ?? null,
       // Node widgets rather than `timeline_data` keys, so they travel beside it.
       video_timeline_custom_motion: timeline?.useCustomMotion ?? false,

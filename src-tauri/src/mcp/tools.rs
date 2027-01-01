@@ -140,7 +140,7 @@ pub fn definitions() -> Value {
         json!({
             "name": "list_models",
             "title": "List models",
-            "description": "List installed model files. Checkpoints and diffusion models marked has_setup can be passed to generate_image; LoRAs can be added to any generation. music lists installed local music models, text encoders, and VAEs for YuE2, ACE-Step 1.5, and MiniMax Music 3.",
+            "description": "List installed model files. Checkpoints and diffusion models marked has_setup can be passed to generate_image; LoRAs can be added to any generation. music lists installed local music models, text encoders, and VAEs for YuE2, ACE Music V1 Flash, ACE-Step 1.5, and MiniMax Music 3.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -155,28 +155,43 @@ pub fn definitions() -> Value {
         json!({
             "name": "generate_music",
             "title": "Generate music",
-            "description": "Generate a song locally using YuE2, ACE-Step 1.5, or MiniMax Music 3 (the MooshieUI Music page backend). Describe the style; add lyrics for vocals or leave them out for instrumental music. The FLAC (plus any planned ABC score on YuE2) is saved on the MooshieUI machine and its path returned. Songs take seconds to minutes: this waits up to 10 minutes unless wait is false; then poll get_job.",
+            "description": "Generate a song locally using YuE2, ACE Music V1 Flash, ACE-Step 1.5, or MiniMax Music 3 (the MooshieUI Music page backend). Describe the style; add lyrics for vocals or leave them out for instrumental music. The FLAC (plus any planned ABC score on YuE2 or ACE Music V1 Flash) is saved on the MooshieUI machine and its path returned. Songs take seconds to minutes: this waits up to 10 minutes unless wait is false; then poll get_job.",
             "inputSchema": {
                 "type": "object",
                 "required": ["style"],
                 "properties": {
                     "style": { "type": "string", "description": "Genre, instruments, mood, tempo and vocal type, e.g. \"upbeat synthpop, female vocals, 120 bpm, bright analog synths\"." },
                     "lyrics": { "type": "string", "description": "Song lyrics. Section tags such as [verse] and [chorus] on their own lines help structure. Omit for instrumental music." },
-                    "engine": { "type": "string", "enum": ["yue2", "ace_step_15", "minimax_music_3"], "description": "Local music engine. Defaults to yue2 (or the first installed engine if YuE2 is unavailable)." },
-                    "duration_seconds": { "type": "number", "minimum": 1, "maximum": 1000, "description": "Maximum length in seconds (1-360 for YuE2 and MiniMax Music 3; 1-1000 for ACE-Step 1.5). Default 120." },
+                    "engine": { "type": "string", "enum": ["yue2", "ace_music_flash", "ace_step_15", "minimax_music_3"], "description": "Local music engine. Defaults to yue2 (or the first installed engine if YuE2 is unavailable)." },
+                    "duration_seconds": { "type": "number", "minimum": 1, "maximum": 1000, "description": "Maximum length in seconds (1-360 for YuE2 and MiniMax Music 3; 1-600 for ACE Music V1 Flash; 1-1000 for ACE-Step 1.5). Default 120." },
                     "checkpoint": { "type": "string", "description": "Music checkpoint or diffusion model filename from list_models (category music). Default: auto-picked for the chosen engine." },
                     "text_encoder": { "type": "string", "description": "ACE-Step 1.5 split or MiniMax Music 3 primary text encoder filename (auto-picked when omitted)." },
                     "text_encoder_2": { "type": "string", "description": "Optional ACE-Step 1.5 split secondary LM encoder filename (e.g. qwen_1.7b_ace15.safetensors or qwen_4b_ace15.safetensors; auto-picked when omitted)." },
                     "vae": { "type": "string", "description": "ACE-Step 1.5 split or MiniMax Music 3 VAE filename (auto-picked when omitted)." },
+                    "render_with_yue2": { "type": "boolean", "description": "ACE Music V1 Flash only: convert the planned Flash score/conditioning into audio using YuE2 on the same worker. Default false." },
+                    "yue2_checkpoint": { "type": "string", "description": "ACE Music V1 Flash with render_with_yue2: YuE2 renderer checkpoint filename (auto-picked when omitted)." },
                     "bpm": { "type": "integer", "minimum": 10, "maximum": 300, "description": "ACE-Step 1.5 tempo in BPM. Default 120." },
                     "timesignature": { "type": "string", "enum": ["2", "3", "4", "6"], "description": "ACE-Step 1.5 time signature numerator (2/4, 3/4, 4/4, 6/4). Default 4." },
                     "language": { "type": "string", "description": "ACE-Step 1.5 vocal language code (e.g. en, ja, zh, es, unknown). Default en." },
                     "keyscale": { "type": "string", "description": "ACE-Step 1.5 musical key and mode (e.g. \"C major\", \"E minor\", \"Db major\"). Default \"C major\"." },
                     "generate_audio_codes": { "type": "boolean", "description": "ACE-Step 1.5: enable the LM audio-code generator for higher musical coherence. Default true." },
                     "dit_cfg": { "type": "number", "minimum": 0, "maximum": 30, "description": "DiT sampler CFG override for ACE-Step 1.5 (default 1.0 for turbo) and MiniMax Music 3 (default 1.7)." },
-                    "planning": { "type": "string", "enum": ["full", "melody", "off"], "description": "YuE2 only: full plans melody and chords as an ABC score first (default), melody plans only the melody, off skips planning." },
-                    "score": { "type": "string", "description": "YuE2 only: ABC notation score for the song to follow (needs planning full or melody)." },
-                    "steps": { "type": "integer", "minimum": 1, "maximum": 100, "description": "Sampler steps. Defaults: 32 (YuE2), 8 (ACE-Step 1.5 turbo), 50 (ACE-Step 1.5 base/sft), 30 (MiniMax Music 3)." },
+                    "loras": {
+                        "type": "array",
+                        "maxItems": 10,
+                        "description": "ACE-Step 1.5 only: LoRA models to apply before AuraFlow sampling.",
+                        "items": {
+                            "type": "object",
+                            "required": ["name"],
+                            "properties": {
+                                "name": { "type": "string", "description": "LoRA filename from list_models." },
+                                "strength": { "type": "number", "description": "Default 1." }
+                            }
+                        }
+                    },
+                    "planning": { "type": "string", "enum": ["full", "melody", "off"], "description": "YuE2 and ACE Music V1 Flash: full plans melody and chords as an ABC score first (default), melody plans only the melody, off skips planning." },
+                    "score": { "type": "string", "description": "YuE2 and ACE Music V1 Flash: ABC notation score for the song to follow (needs planning full or melody)." },
+                    "steps": { "type": "integer", "minimum": 1, "maximum": 100, "description": "Sampler steps. Defaults: 32 (YuE2), 15 (ACE Music V1 Flash), 8 (ACE-Step 1.5 turbo), 50 (ACE-Step 1.5 base/sft), 30 (MiniMax Music 3)." },
                     "seed": { "type": "integer", "description": "Omit or -1 for random." },
                     "wait": { "type": "boolean", "description": "Default true." },
                     "include_audio": { "type": "boolean", "description": "Embed the FLAC in the result (up to 16 MB). Default false." }
@@ -421,7 +436,7 @@ pub fn definitions() -> Value {
         json!({
             "name": "upscale_image",
             "title": "Upscale image",
-            "description": "Upscale a gallery image (or a base64 image) and refine it with a local model, SeedVR2 restoration, or pure pixel upscale (`denoise: 0`). Uses the setup of the model that made the image when it has one, else the given or most recent local setup, and the image's own prompt to guide the refine.",
+            "description": "Upscale a gallery image (or a base64 image) and refine it with a local model, SeedVR2 restoration, Kandinsky ImageSR 2.0, or pure pixel upscale (`denoise: 0`). Uses the setup of the model that made the image when it has one, else the given or most recent local setup, and the image's own prompt to guide the refine.",
             "inputSchema": {
                 "type": "object",
                 "required": ["image"],
@@ -429,7 +444,8 @@ pub fn definitions() -> Value {
                     "image": { "type": "string", "description": "Gallery filename, or base64 / data URL." },
                     "scale": { "type": "number", "minimum": 1, "maximum": 4, "description": "Default 2." },
                     "denoise": { "type": "number", "minimum": 0, "maximum": 1, "description": "Refine strength (0 for pure pixel upscale). Default: the setup's upscale denoise." },
-                    "method": { "type": "string", "enum": ["model", "algorithmic", "seedvr2"], "description": "Upscale method. Default: the setup's method (or model when upscale_model is given)." },
+                    "method": { "type": "string", "enum": ["model", "algorithmic", "seedvr2", "kandinsky_sr"], "description": "Upscale method. Default: the setup's method (or model when upscale_model is given)." },
+                    "creativity": { "type": "number", "minimum": 0, "maximum": 8, "description": "Kandinsky ImageSR 2.0 creativity (0 to 8, default 4.0)." },
                     "upscale_model": { "type": "string", "description": "Upscale model file (list_models category upscale_models). Default: the setup's." },
                     "model": { "type": "string", "description": "Local model setup to refine with." },
                     "prompt": { "type": "string", "description": "Replaces the image's own prompt for the refine pass." },
@@ -802,12 +818,18 @@ pub(super) async fn finish_prompt(
 /// Start a job and answer the way every generating tool does.
 async fn run_job(
     state: &Arc<AppState>,
-    params: GenerationParams,
+    mut params: GenerationParams,
     args: &Value,
     ctx: &CallContext,
     added: Vec<String>,
     unknown: Vec<String>,
 ) -> Result<Value, String> {
+    crate::comfyui::nodes::verify_kandinsky_sr_for_generation(
+        state,
+        params.target_worker,
+        &mut params,
+    )
+    .await?;
     let rx = jobs::start(state.clone(), params);
     let job = if args["wait"].as_bool() == Some(false) {
         rx.borrow().clone()
@@ -1086,13 +1108,13 @@ async fn upscale_image(
     }
     let method_arg = arg_str(args, "method");
     if let Some(m) = method_arg {
-        if !matches!(m, "model" | "algorithmic" | "seedvr2") {
-            return Err("method must be model, algorithmic or seedvr2".into());
+        if !matches!(m, "model" | "algorithmic" | "seedvr2" | "kandinsky_sr") {
+            return Err("method must be model, algorithmic, seedvr2 or kandinsky_sr".into());
         }
     }
     let denoise_zero = args["denoise"].as_f64().is_some_and(|d| d <= 0.001);
-    let checkpoint_free_args =
-        method_arg == Some("seedvr2") || (denoise_zero && arg_str(args, "model").is_none());
+    let checkpoint_free_args = matches!(method_arg, Some("seedvr2" | "kandinsky_sr"))
+        || (denoise_zero && arg_str(args, "model").is_none());
 
     let local: Vec<setups::Setup> = all
         .iter()
@@ -1110,6 +1132,7 @@ async fn upscale_image(
             None if checkpoint_free_args => GenerationParams {
                 upscale_method: method_arg.unwrap_or("algorithmic").to_string(),
                 upscale_denoise: args["denoise"].as_f64().unwrap_or(0.0),
+                upscale_creativity: args["creativity"].as_f64().unwrap_or(4.0),
                 ..Default::default()
             },
             None => setups::find(&local, None, setups::Purpose::Generate)?.params,
@@ -1124,6 +1147,17 @@ async fn upscale_image(
     if !args["denoise"].is_null() {
         params.upscale_denoise = arg_denoise(args, params.upscale_denoise, true)?;
     }
+    if !args["creativity"].is_null() {
+        let creativity = args["creativity"]
+            .as_f64()
+            .ok_or("creativity must be a number")?;
+        if !(0.0..=8.0).contains(&creativity) {
+            return Err("creativity must be between 0 and 8".into());
+        }
+        params.upscale_creativity = creativity;
+    } else if !params.upscale_creativity.is_finite() {
+        params.upscale_creativity = 4.0;
+    }
     if let Some(m) = method_arg {
         params.upscale_method = m.to_string();
     } else if let Some(m) = arg_str(args, "upscale_model") {
@@ -1135,10 +1169,14 @@ async fn upscale_image(
     } else if let Some(m) = arg_str(args, "upscale_model") {
         params.upscale_model = Some(m.to_string());
     }
-    if params.upscale_method == "seedvr2" || params.upscale_denoise <= 0.001 {
+    if matches!(params.upscale_method.as_str(), "seedvr2" | "kandinsky_sr")
+        || params.upscale_denoise <= 0.001
+    {
         params.facefix_enabled = false;
         params.detail_segments.clear();
     }
+    params.controlnet = None;
+    params.controlnets.clear();
     params.width = w;
     params.height = h;
     params.batch_size = 1;
@@ -1240,6 +1278,10 @@ async fn list_music_models(state: &Arc<AppState>) -> Result<Value, String> {
         .await
         .map_err(|e| format!("Could not check music support (is ComfyUI running?): {e}"))?;
     let yue2_ok = caps.missing_nodes.is_empty() && !caps.checkpoints.is_empty();
+    let flash_ok = caps.ace_music_flash_missing_nodes.is_empty()
+        && !caps.ace_music_flash_checkpoints.is_empty();
+    let flash_yue2_bridge_ok =
+        flash_ok && yue2_ok && caps.ace_flash_yue2_bridge_missing_nodes.is_empty();
     let ace_ok = caps.ace_step_15_missing_nodes.is_empty()
         && (!caps.ace_step_15_checkpoints.is_empty()
             || (!caps.ace_step_15_diffusion_models.is_empty()
@@ -1256,6 +1298,11 @@ async fn list_music_models(state: &Arc<AppState>) -> Result<Value, String> {
         .map(|m| json!({ "name": m, "engine": "yue2", "kind": "checkpoint" }))
         .collect();
     models.extend(
+        caps.ace_music_flash_checkpoints
+            .iter()
+            .map(|m| json!({ "name": m, "engine": "ace_music_flash", "kind": "checkpoint" })),
+    );
+    models.extend(
         caps.ace_step_15_checkpoints
             .iter()
             .map(|m| json!({ "name": m, "engine": "ace_step_15", "kind": "checkpoint" })),
@@ -1271,20 +1318,28 @@ async fn list_music_models(state: &Arc<AppState>) -> Result<Value, String> {
             .map(|m| json!({ "name": m, "engine": "minimax_music_3", "kind": "diffusion_model" })),
     );
 
-    let note = if !(yue2_ok || ace_ok || mm_ok) {
-        "No complete local music engine (YuE2, ACE-Step 1.5, or MiniMax Music 3) is ready yet. Download models from MooshieUI's Music page."
+    let any_ok = yue2_ok || flash_ok || ace_ok || mm_ok;
+    let note = if !any_ok {
+        "No complete local music engine (YuE2, ACE Music V1 Flash, ACE-Step 1.5, or MiniMax Music 3) is ready yet. Download models from MooshieUI's Music page."
     } else {
-        "generate_music can use any ready engine (yue2, ace_step_15, or minimax_music_3)."
+        "generate_music can use any ready engine (yue2, ace_music_flash, ace_step_15, or minimax_music_3)."
     };
     Ok(ok(vec![text(json!({
         "category": "music",
-        "available": yue2_ok || ace_ok || mm_ok,
+        "available": any_ok,
         "models": models,
         "engines": {
             "yue2": {
                 "available": yue2_ok,
                 "missing_nodes": caps.missing_nodes,
                 "checkpoints": caps.checkpoints,
+            },
+            "ace_music_flash": {
+                "available": flash_ok,
+                "missing_nodes": caps.ace_music_flash_missing_nodes,
+                "checkpoints": caps.ace_music_flash_checkpoints,
+                "yue2_bridge_available": flash_yue2_bridge_ok,
+                "yue2_bridge_missing_nodes": caps.ace_flash_yue2_bridge_missing_nodes,
             },
             "ace_step_15": {
                 "available": ace_ok,
@@ -2510,6 +2565,19 @@ mod tests {
             json!(["tags", "describe"])
         );
         assert_eq!(interr["annotations"]["readOnlyHint"], json!(true));
+
+        let up = tools
+            .iter()
+            .find(|t| t["name"] == "upscale_image")
+            .expect("upscale_image schema");
+        assert_eq!(
+            up["inputSchema"]["properties"]["method"]["enum"],
+            json!(["model", "algorithmic", "seedvr2", "kandinsky_sr"])
+        );
+        let creativity = &up["inputSchema"]["properties"]["creativity"];
+        assert_eq!(creativity["type"], "number");
+        assert_eq!(creativity["minimum"], 0);
+        assert_eq!(creativity["maximum"], 8);
     }
 
     #[test]

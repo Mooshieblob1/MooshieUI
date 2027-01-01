@@ -3651,6 +3651,19 @@ async fn dispatch_command(
                 &params,
             )
             .await?;
+            crate::comfyui::nodes::verify_controlnet_nodes_for_generation(
+                &state.http_client,
+                &target_base_url,
+                target_auth.as_deref(),
+                &params,
+            )
+            .await?;
+            crate::comfyui::nodes::verify_kandinsky_sr_for_generation(
+                &state,
+                preferred_worker,
+                &mut params,
+            )
+            .await?;
             {
                 // Skipped for a remote ComfyUI or remote worker, whose LoRAs live on that server.
                 let config = state.config.read().await;
@@ -3724,7 +3737,7 @@ async fn dispatch_command(
                 params.steps,
                 params.mode,
             );
-            if params.controlnet.as_ref().is_some_and(|cn| cn.enabled)
+            if !crate::templates::controlnet::active_controlnets(&params).is_empty()
                 || params.facefix_enabled
                 || !params.loras.is_empty()
             {
@@ -4628,6 +4641,27 @@ async fn dispatch_command(
                 )
                 .await
                 .map_err(|e| e.to_string())?;
+            serde_json::to_value(result).map_err(|e| e.to_string())
+        }
+        "upload_audio_bytes" => {
+            let audio_bytes: Vec<u8> = serde_json::from_value(args["audioBytes"].clone())
+                .map_err(|e| format!("Invalid audioBytes: {}", e))?;
+            let filename = args["filename"]
+                .as_str()
+                .ok_or("Missing filename")?
+                .to_string();
+            let worker_id = args
+                .get("workerId")
+                .and_then(|v| v.as_u64())
+                .map(|n| n as u32);
+            let result = crate::commands::api::upload_audio_bytes_for_worker(
+                &state,
+                audio_bytes,
+                filename,
+                worker_id,
+            )
+            .await
+            .map_err(|e| e.to_string())?;
             serde_json::to_value(result).map_err(|e| e.to_string())
         }
 
@@ -7772,6 +7806,22 @@ async fn dispatch_command(
                 .await
                 .map_err(|e| e.to_string())
         }
+        "upload_music_audio" => {
+            let audio_base64 = args["audioBase64"]
+                .as_str()
+                .or_else(|| args["audio_base64"].as_str())
+                .ok_or_else(|| "Missing audioBase64".to_string())?;
+            let filename = args["filename"]
+                .as_str()
+                .ok_or_else(|| "Missing filename".to_string())?;
+            let worker_id = args["workerId"]
+                .as_u64()
+                .or_else(|| args["worker_id"].as_u64())
+                .and_then(|v| u32::try_from(v).ok());
+            commands::music::upload_audio(&state, audio_base64, filename, worker_id)
+                .await
+                .map_err(|e| e.to_string())
+        }
         "generate_music" => {
             let params = serde_json::from_value(args["params"].clone())
                 .map_err(|e| format!("Invalid music params: {e}"))?;
@@ -7959,6 +8009,33 @@ async fn dispatch_command(
             .await
             .map_err(|e| e.to_string())?;
             Ok(serde_json::json!({ "prompt_id": prompt_id }))
+        }
+        "extract_video_frame" => {
+            let filename = args["filename"].as_str().ok_or("Missing filename")?;
+            let position = args["position"].as_str().ok_or("Missing position")?;
+            let dir = user_gallery_dir(username).ok_or("Gallery unavailable")?;
+            let result = crate::commands::video_export::extract_video_frame_inner(
+                &state, username, &dir, filename, position,
+            )
+            .await
+            .map_err(|e| e.to_string())?;
+            serde_json::to_value(result).map_err(|e| e.to_string())
+        }
+        "concat_gallery_videos" => {
+            let filenames: Vec<String> = serde_json::from_value(args["filenames"].clone())
+                .map_err(|e| format!("Invalid filenames: {}", e))?;
+            let dir = user_gallery_dir(username).ok_or("Gallery unavailable")?;
+            let result = crate::commands::video_export::concat_gallery_videos_inner(
+                #[cfg(feature = "desktop")]
+                None,
+                &state,
+                username,
+                &dir,
+                filenames,
+            )
+            .await
+            .map_err(|e| e.to_string())?;
+            serde_json::to_value(result).map_err(|e| e.to_string())
         }
         "deflicker_video" => {
             let filename = args["filename"].as_str().ok_or("Missing filename")?;

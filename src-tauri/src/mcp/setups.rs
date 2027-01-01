@@ -132,6 +132,7 @@ pub fn snapshot(params: &GenerationParams) -> Option<GenerationParams> {
     p.input_image = None;
     p.mask_image = None;
     p.controlnet = None;
+    p.controlnets.clear();
     p.style_transfer_enabled = false;
     p.style_reference_image = None;
     p.style_ref_enabled = false;
@@ -152,6 +153,7 @@ pub fn snapshot(params: &GenerationParams) -> Option<GenerationParams> {
     p.video_ref_images.clear();
     p.video_ref_videos.clear();
     p.video_low_noise_loras.clear();
+    p.video_audio_input = None;
     p.video_comfy_cloud_enabled = false;
     p.comfy_partner_quality.clear();
     p.comfy_partner_resolution.clear();
@@ -1050,12 +1052,25 @@ mod tests {
     }
 
     #[test]
-    fn snapshot_clears_video_ref_videos() {
+    fn snapshot_clears_video_ref_videos_and_controlnets() {
         let mut p = base();
         p.video_ref_images = vec!["char.png".into()];
         p.video_ref_videos = vec!["source.mp4".into()];
+        p.video_audio_input = Some("voice.wav".into());
+        p.controlnets = vec![crate::comfyui::types::ControlNetParam {
+            enabled: true,
+            preset: Some("canny".into()),
+            controlnet_model: Some("canny.safetensors".into()),
+            image: Some("edge.png".into()),
+            preprocessor: None,
+            strength: 0.8,
+            start_percent: 0.0,
+            end_percent: 1.0,
+        }];
         let snap = snapshot(&p).expect("txt2img snapshot");
         assert!(snap.video_ref_images.is_empty());
         assert!(snap.video_ref_videos.is_empty());
+        assert!(snap.video_audio_input.is_none());
+        assert!(snap.controlnets.is_empty());
     }
 }
