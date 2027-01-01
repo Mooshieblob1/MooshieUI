@@ -81,6 +81,7 @@
   import type { GalleryViewMode } from "../../stores/gallery.svelte.js";
   import { imageEditor } from "../../stores/imageEditor.svelte.js";
   import { bgRemoval } from "../../stores/bgRemoval.svelte.js";
+  import { depthMap } from "../../stores/depthMap.svelte.js";
   import { semantic } from "../../stores/semantic.svelte.js";
   import { formatSemanticScore } from "../../utils/semanticGallery.js";
   import ImageMapModal from "./ImageMapModal.svelte";
@@ -2789,6 +2790,20 @@
         >
           {locale.t("gallery.remove_bg")}
         </button>
+        {#if connection.connected}
+          <button
+            type="button"
+            role="menuitem"
+            class="w-full text-left px-3 py-1.5 hover:bg-neutral-800 disabled:opacity-50 transition-colors"
+            disabled={depthMap.busy}
+            onclick={() => {
+              tileContextMenu = null;
+              void depthMap.runForGalleryImage(ctxImg, { openInLightbox: true });
+            }}
+          >
+            {locale.t("gallery.extract_depth")}
+          </button>
+        {/if}
         {#if !ctxImg.is_upscaled}
           <button
             type="button"

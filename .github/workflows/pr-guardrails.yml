@@ -177,6 +177,11 @@ jobs:
           npx esbuild scripts/tests/imageEditorOps.test.ts --bundle --platform=node --format=esm --outfile="$RUNNER_TEMP/imageEditorOps.test.mjs" --log-level=warning
           node --test "$RUNNER_TEMP/imageEditorOps.test.mjs"
 
+      - name: Workspace recovery logic tests
+        run: |
+          npx esbuild scripts/tests/workspaceRecovery.test.ts --bundle --platform=node --format=esm --outfile="$RUNNER_TEMP/workspaceRecovery.test.mjs" --log-level=warning
+          node --test "$RUNNER_TEMP/workspaceRecovery.test.mjs"
+
       - name: Sample character tests
         run: |
           npx esbuild scripts/tests/sampleCharacters.test.ts --bundle --platform=node --format=esm --outfile="$RUNNER_TEMP/sampleCharacters.test.mjs" --log-level=warning
@@ -401,6 +406,11 @@ jobs:
         run: |
           npx esbuild scripts/tests/controlnetIntents.test.ts --bundle --platform=node --format=esm --outfile="$RUNNER_TEMP/controlnetIntents.test.mjs" --log-level=warning
           node --test "$RUNNER_TEMP/controlnetIntents.test.mjs"
+
+      - name: ControlNet map edit and depth tests
+        run: |
+          npx esbuild scripts/tests/controlnetMapEdit.test.ts --bundle --platform=node --format=esm --outfile="$RUNNER_TEMP/controlnetMapEdit.test.mjs" --log-level=warning
+          node --test "$RUNNER_TEMP/controlnetMapEdit.test.mjs"
 
       - name: ControlNet slot normalization tests
         run: |

@@ -37,15 +37,22 @@
   import LinkIcon from "@lucide/svelte/icons/link";
   import Unlink from "@lucide/svelte/icons/unlink";
   import Scissors from "@lucide/svelte/icons/scissors";
+  import Layers from "@lucide/svelte/icons/layers";
+  import Check from "@lucide/svelte/icons/check";
   import Spinner from "../ui/Spinner.svelte";
   import { bgRemoval } from "../../stores/bgRemoval.svelte.js";
+  import { connection } from "../../stores/connection.svelte.js";
+  import { depthMap } from "../../stores/depthMap.svelte.js";
   import { portal } from "../../utils/portal.js";
   import { locale } from "../../stores/locale.svelte.js";
   import { generation } from "../../stores/generation.svelte.js";
   import { gallery } from "../../stores/gallery.svelte.js";
   import { models } from "../../stores/models.svelte.js";
   import { imageEditor } from "../../stores/imageEditor.svelte.js";
-  import type { ImageEditorSource } from "../../stores/imageEditor.svelte.js";
+  import type {
+    ImageEditorControlNetReturn,
+    ImageEditorSource,
+  } from "../../stores/imageEditor.svelte.js";
   import {
     downloadModel,
     embedImageMetadataBytes,
@@ -54,7 +61,15 @@
     readImageMetadataBytes,
     sam3SegmentImage,
     saveToGalleryBytes,
+    uploadImageBytes,
   } from "../../utils/api.js";
+  import {
+    clearEditorRecovery,
+    formatRecoveryAge,
+    loadEditorRecovery,
+    saveEditorRecovery,
+    type EditorRecoveryRecord,
+  } from "../../utils/workspaceRecovery.js";
   import { ipcListen } from "../../utils/ipc.js";
   import {
     SAM3_MODEL_SPEC,
@@ -166,6 +181,8 @@
     maskOn: boolean;
     /** Set while the layer is still editable type; painting on it clears this. */
     text: TextSpec | null;
+    /** Non-exported visual overlay (e.g., original source over depth map). */
+    isGuide?: boolean;
   }
 
   /** A closed outline or pixel mask in document pixels; `inverted` selects everything outside it. */
@@ -272,7 +289,7 @@
   let compCanvas: HTMLCanvasElement | null = null;
   let compResult: HTMLCanvasElement | null = null;
   let compFor = -1;
-  let stroke: Stroke | null = null;
+  let stroke = $state.raw<Stroke | null>(null);
   /** A move or resize of one layer, shown live until the pointer is released. */
   let xform: { id: number; from: Rect; to: Rect } | null = null;
   let scratch: HTMLCanvasElement | null = null;
@@ -304,6 +321,8 @@
   /** The source file when it is a NovelAI PNG: its text chunks go back onto every save. */
   let novelAiSource: Uint8Array | null = null;
   let generationMode: GenerationMode | undefined;
+  let activeControlNetReturn = $state<ImageEditorControlNetReturn | null>(null);
+  let autosaveSeq = 0;
 
   let tool = $state<Tool>("hand");
   let spaceDown = $state(false);
@@ -358,6 +377,18 @@
   const activeIndex = $derived(layers.findIndex((l) => l.id === activeId));
   const onMask = $derived(maskEdit && !!activeLayer?.mask && activeLayer.maskOn);
   const textSpec = $derived(activeLayer?.text ?? null);
+  const canMergeDown = $derived(
+    activeIndex > 0 && !activeLayer?.isGuide && !layers[activeIndex - 1]?.isGuide,
+  );
+  const canDeleteLayer = $derived(
+    !!activeLayer &&
+      (activeLayer.isGuide
+        ? layers.length > 1
+        : layers.filter((l) => !l.isGuide).length > 1),
+  );
+  const inlineRecoverableDraft = $derived(
+    !dirty && !source?.recoverDraft ? imageEditor.recoverableDraft : null,
+  );
   const metadataTitle = $derived.by(() => {
     const m = sourceMetadata;
     if (!m) return "";
@@ -369,6 +400,94 @@
     canvas.width = Math.max(1, Math.round(width));
     canvas.height = Math.max(1, Math.round(height));
     return canvas;
+  }
+
+  async function blobToBitmapCanvas(
+    blob: Blob,
+    targetW?: number,
+    targetH?: number,
+  ): Promise<HTMLCanvasElement> {
+    const bitmap = await createImageBitmap(blob);
+    try {
+      const w = targetW ?? bitmap.width;
+      const h = targetH ?? bitmap.height;
+      const canvas = makeCanvas(w, h);
+      canvas.getContext("2d")!.drawImage(bitmap, 0, 0, w, h);
+      return canvas;
+    } finally {
+      bitmap.close();
+    }
+  }
+
+  function canvasToPngBlob(canvas: HTMLCanvasElement): Promise<Blob | null> {
+    return new Promise((resolve) => canvas.toBlob(resolve, "image/png"));
+  }
+
+  function discardDraft() {
+    autosaveSeq += 1;
+    void clearEditorRecovery();
+    imageEditor.recoverableDraft = null;
+  }
+
+  async function persistEditorDraft() {
+    const src = source;
+    if (!src || phase !== "ready" || !dirty || stroke || layers.length === 0) return;
+    const seq = ++autosaveSeq;
+    const snapshotLayers = layers;
+    const snapshotOps = history[historyIndex]?.ops ?? [];
+    const layerBlobs: Blob[] = [];
+    const maskBlobs: (Blob | null)[] = [];
+
+    for (const layer of snapshotLayers) {
+      const lb = await canvasToPngBlob(layer.canvas);
+      if (!lb || seq !== autosaveSeq || !source) return;
+      layerBlobs.push(lb);
+      if (layer.mask) {
+        const mb = await canvasToPngBlob(layer.mask);
+        if (seq !== autosaveSeq || !source) return;
+        maskBlobs.push(mb);
+      } else {
+        maskBlobs.push(null);
+      }
+    }
+
+    if (seq !== autosaveSeq || !source) return;
+    const record: EditorRecoveryRecord = {
+      meta: {
+        version: 1,
+        savedAt: Date.now(),
+        name: src.name || "image.png",
+        docW,
+        docH,
+        activeId,
+        adjustments: normalizeAdjustments($state.snapshot(adjustments)),
+        ops: snapshotOps,
+        sourceMetadata: sourceMetadata ? { ...sourceMetadata } : null,
+        editedFrom,
+        ...(generationMode ? { generationMode } : {}),
+        controlnetReturn: activeControlNetReturn
+          ? {
+              slotId: activeControlNetReturn.slotId,
+              ...(activeControlNetReturn.label ? { label: activeControlNetReturn.label } : {}),
+            }
+          : null,
+        layers: snapshotLayers.map((l) => ({
+          id: l.id,
+          name: l.name,
+          visible: l.visible,
+          opacity: l.opacity,
+          blend: l.blend,
+          maskOn: l.maskOn,
+          hasMask: Boolean(l.mask),
+          ...(l.isGuide ? { isGuide: true } : {}),
+          text: l.text ? { ...l.text } : null,
+        })),
+      },
+      layerBlobs,
+      maskBlobs,
+      novelAiBytes: novelAiSource,
+    };
+    await saveEditorRecovery(record);
   }
 
   // ------------------------------------------------------------------ load
@@ -396,7 +515,7 @@
       };
     }
 
-    let blob = image?.sessionBlob ?? null;
+    let blob = src.blob ?? image?.sessionBlob ?? null;
     const url = src.url ?? image?.fullImageUrl ?? image?.url ?? null;
     if (!blob) {
       if (!url) throw new Error("no image source");
@@ -451,9 +570,80 @@
     editedFrom = null;
     novelAiSource = null;
     generationMode = src.image?.generation_mode;
+    activeControlNetReturn = src.controlnetReturn ? { ...src.controlnetReturn } : null;
 
     void (async () => {
       try {
+        if (src.recoverDraft) {
+          const rec = await loadEditorRecovery();
+          if (cancelled) return;
+          if (!rec) {
+            imageEditor.recoverableDraft = null;
+            gallery.showToast(locale.t("recovery.restore_failed"), "error");
+            imageEditor.close();
+            return;
+          }
+          const restoredLayers: Layer[] = [];
+          let maxId = 0;
+          for (let i = 0; i < rec.meta.layers.length; i++) {
+            const lMeta = rec.meta.layers[i];
+            const lCanvas = await blobToBitmapCanvas(rec.layerBlobs[i], rec.meta.docW, rec.meta.docH);
+            if (cancelled) return;
+            const mBlob = rec.maskBlobs[i];
+            const mCanvas = mBlob
+              ? await blobToBitmapCanvas(mBlob, rec.meta.docW, rec.meta.docH)
+              : null;
+            if (cancelled) return;
+            maxId = Math.max(maxId, lMeta.id);
+            restoredLayers.push({
+              id: lMeta.id,
+              name: lMeta.name,
+              canvas: lCanvas,
+              visible: lMeta.visible,
+              opacity: lMeta.opacity,
+              blend: lMeta.blend,
+              mask: mCanvas,
+              maskOn: lMeta.maskOn,
+              text: lMeta.text ? { ...lMeta.text } : null,
+              ...(lMeta.isGuide ? { isGuide: true } : {}),
+            });
+          }
+          nextLayerId = maxId + 1;
+          sourceMetadata = rec.meta.sourceMetadata;
+          editedFrom = rec.meta.editedFrom;
+          novelAiSource = rec.novelAiBytes ?? null;
+          generationMode = rec.meta.generationMode;
+          activeControlNetReturn = rec.meta.controlnetReturn
+            ? { ...rec.meta.controlnetReturn, bypassPreprocessor: true }
+            : null;
+          adjustments = normalizeAdjustments(rec.meta.adjustments);
+          const firstEditable = restoredLayers.find((l) => !l.isGuide) ?? restoredLayers[0];
+          const restoredActiveId = restoredLayers.some((l) => l.id === rec.meta.activeId)
+            ? rec.meta.activeId
+            : firstEditable.id;
+          textDraft.size = Math.min(
+            400,
+            Math.max(12, Math.round(Math.max(rec.meta.docW, rec.meta.docH) / 16)),
+          );
+          history = [
+            {
+              layers: restoredLayers,
+              activeId: restoredActiveId,
+              adjustments: { ...adjustments },
+              ops: rec.meta.ops,
+            },
+          ];
+          historyLength = 1;
+          historyIndex = 0;
+          savedIndex = -1;
+          imageEditor.recoverableDraft = null;
+          showLayers(restoredLayers, restoredActiveId);
+          phase = "ready";
+          fitView(true);
+          gallery.showToast(locale.t("recovery.restored"), "success");
+          return;
+        }
+
         const loaded = await loadSource(src);
         const raw = new Uint8Array(await loaded.blob.arrayBuffer());
         const bitmap = await createImageBitmap(loaded.blob);
@@ -478,12 +668,48 @@
           maskOn: true,
           text: null,
         };
+        const initialLayers: Layer[] = [background];
+
+        if (src.guideLayer) {
+          try {
+            let guideBlob = src.guideLayer.blob ?? null;
+            if (!guideBlob && src.guideLayer.url) {
+              const resp = await fetch(src.guideLayer.url);
+              if (resp.ok) guideBlob = await resp.blob();
+            }
+            if (guideBlob && !cancelled) {
+              const guideCanvas = await blobToBitmapCanvas(
+                guideBlob,
+                canvas.width,
+                canvas.height,
+              );
+              if (!cancelled) {
+                initialLayers.push({
+                  id: nextLayerId++,
+                  name: src.guideLayer.name ?? locale.t("editor.layer.guide"),
+                  canvas: guideCanvas,
+                  visible: true,
+                  opacity: src.guideLayer.opacity ?? 35,
+                  blend: "normal",
+                  mask: null,
+                  maskOn: true,
+                  text: null,
+                  isGuide: true,
+                });
+              }
+            }
+          } catch (guideErr) {
+            console.warn("Image editor: could not load guide layer:", guideErr);
+          }
+        }
+        if (cancelled) return;
+
         textDraft.size = Math.min(400, Math.max(12, Math.round(Math.max(canvas.width, canvas.height) / 16)));
-        history = [{ layers: [background], activeId: background.id, adjustments: { ...NEUTRAL_ADJUSTMENTS }, ops: [] }];
+        history = [{ layers: initialLayers, activeId: background.id, adjustments: { ...NEUTRAL_ADJUSTMENTS }, ops: [] }];
         historyLength = 1;
         historyIndex = 0;
         savedIndex = 0;
-        showLayers([background], background.id);
+        showLayers(initialLayers, background.id);
         phase = "ready";
         fitView(true);
       } catch (e) {
@@ -497,6 +723,35 @@
     return () => {
       cancelled = true;
     };
+  });
+
+  $effect(() => {
+    const src = source;
+    if (!src || phase !== "ready" || !dirty || stroke || layers.length === 0) return;
+    void docVersion;
+    void historyIndex;
+    void layers.length;
+    const timer = setTimeout(() => {
+      void persistEditorDraft();
+    }, 1200);
+    return () => clearTimeout(timer);
+  });
+
+  $effect(() => {
+    if (!source) return;
+    const onVisibility = () => {
+      if (
+        document.visibilityState === "hidden" &&
+        phase === "ready" &&
+        dirty &&
+        !stroke &&
+        layers.length > 0
+      ) {
+        void persistEditorDraft();
+      }
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => document.removeEventListener("visibilitychange", onVisibility);
   });
 
   // ---------------------------------------------------------------- layers
@@ -534,11 +789,11 @@
     return scratch;
   }
 
-  /** All visible layers flattened, before adjustments. Cached per `docVersion`. */
+  /** All visible non-guide layers flattened, before adjustments. Cached per `docVersion`. */
   function composite(): HTMLCanvasElement | null {
     if (layers.length === 0) return null;
     if (compResult && compFor === docVersion) return compResult;
-    const visible = layers.filter((l) => l.visible);
+    const visible = layers.filter((l) => l.visible && !l.isGuide);
     const only = visible.length === 1 ? visible[0] : null;
     if (only && only.opacity === 100 && !layerMask(only) && xform?.id !== only.id) {
       compResult = layerCanvas(only);
@@ -826,7 +1081,7 @@
 
   function mergeDown() {
     const index = layers.findIndex((l) => l.id === activeId);
-    if (busy || index <= 0) return;
+    if (busy || index <= 0 || layers[index]?.isGuide || layers[index - 1]?.isGuide) return;
     const upper = layers[index];
     const lower = layers[index - 1];
     // Both masks are baked in: the merged pixels are what was on screen.
@@ -843,7 +1098,15 @@
   }
 
   function deleteLayer() {
-    if (busy || layers.length <= 1) return;
+    if (
+      busy ||
+      !activeLayer ||
+      (activeLayer.isGuide
+        ? layers.length <= 1
+        : layers.filter((l) => !l.isGuide).length <= 1)
+    ) {
+      return;
+    }
     const index = layers.findIndex((l) => l.id === activeId);
     const next = layers.filter((l) => l.id !== activeId);
     maskEdit = false;
@@ -1064,22 +1327,28 @@
       sam3Error = "";
       return;
     }
-    const flat = composite();
-    if (!flat) return;
+    const guideLayer = layers.find((l) => l.isGuide);
+    const flat = guideLayer ? null : composite();
+    if (!guideLayer && !flat) return;
 
     const reqSeq = ++sam3RequestSeq;
     sam3Running = true;
     sam3Error = "";
 
     try {
-      let out = flat;
-      if (!isNeutral(adjustments)) {
-        out = makeCanvas(flat.width, flat.height);
-        const ctx = out.getContext("2d", { willReadFrequently: true })!;
-        ctx.drawImage(flat, 0, 0);
-        const data = ctx.getImageData(0, 0, out.width, out.height);
-        applyAdjustments(data.data, data.width, data.height, adjustments, 1);
-        ctx.putImageData(data, 0, 0);
+      let out: HTMLCanvasElement;
+      if (guideLayer) {
+        out = guideLayer.canvas;
+      } else {
+        out = flat!;
+        if (!isNeutral(adjustments)) {
+          out = makeCanvas(flat!.width, flat!.height);
+          const ctx = out.getContext("2d", { willReadFrequently: true })!;
+          ctx.drawImage(flat!, 0, 0);
+          const data = ctx.getImageData(0, 0, out.width, out.height);
+          applyAdjustments(data.data, data.width, data.height, adjustments, 1);
+          ctx.putImageData(data, 0, 0);
+        }
       }
       const dataUrl = out.toDataURL("image/png");
       const comma = dataUrl.indexOf(",");
@@ -1815,6 +2084,16 @@
     ctx.imageSmoothingQuality = "high";
     ctx.drawImage(src, panX, panY, w, h);
 
+    for (const layer of layers) {
+      if (!layer.isGuide || !layer.visible) continue;
+      const pixels = layerPixels(layer);
+      ctx.save();
+      ctx.globalAlpha = layer.opacity / 100;
+      ctx.globalCompositeOperation = layer.blend === "normal" ? "source-over" : layer.blend;
+      ctx.drawImage(pixels, panX, panY, w, h);
+      ctx.restore();
+    }
+
     if (tool === "sam3" && sam3OverlayCanvas && selection?.kind === "mask") {
       ctx.drawImage(sam3OverlayCanvas, panX, panY, w, h);
     }
@@ -2262,6 +2541,7 @@
         generation.invisibleWatermark,
       );
       savedIndex = historyIndex;
+      discardDraft();
       void gallery.addPersistedImage(saved);
       gallery.showToast(locale.t("editor.saved"), "success");
     } catch (e) {
@@ -2309,6 +2589,63 @@
     imageEditor.close();
   }
 
+  function discardAndClose() {
+    discardDraft();
+    imageEditor.close();
+  }
+
+  async function applyToControlNet() {
+    if (busy || stroke || layers.length === 0 || !activeControlNetReturn) return;
+    saving = true;
+    error = "";
+    try {
+      const bytes = await renderPng();
+      const name = outputName();
+      const uploaded = await uploadImageBytes(bytes, name, false);
+      const blob = new Blob([new Uint8Array(bytes)], { type: "image/png" });
+      let idx = generation.controlnetSlots.findIndex(
+        (s) => s.id === activeControlNetReturn?.slotId,
+      );
+      if (idx < 0) idx = 0;
+      const targetSlot = generation.controlnetSlots[idx];
+      if (targetSlot) {
+        if (activeControlNetReturn.bypassPreprocessor !== false) {
+          targetSlot.preprocessor = null;
+        }
+        targetSlot.enabled = true;
+      }
+      generation.controlnetEnabled = true;
+      generation.styleTransferEnabled = false;
+      if (generation.mode === "video") {
+        generation.mode = "txt2img";
+      }
+      generation.setControlNetSlotImage(idx, uploaded.name, URL.createObjectURL(blob));
+      generation.saveSettings();
+      const resolvedSlotId =
+        generation.controlnetSlots[idx]?.id ?? activeControlNetReturn.slotId;
+      window.dispatchEvent(
+        new CustomEvent("mooshie:controlnet-slot-updated", {
+          detail: {
+            slotId: resolvedSlotId,
+            uploadedName: uploaded.name,
+            mapBlob: blob,
+            edited: true,
+          },
+        }),
+      );
+      discardDraft();
+      gallery.showToast(locale.t("editor.applied_to_controlnet"), "success");
+      imageEditor.close();
+      onSwitchToGenerate?.();
+      window.dispatchEvent(new CustomEvent("mooshie:reveal-controlnet"));
+    } catch (e) {
+      console.error("Image editor: failed to apply map to ControlNet:", e);
+      error = locale.t("editor.save_failed");
+    } finally {
+      saving = false;
+    }
+  }
+
   async function sendEditorTo(target: "controlnet" | "img2img" | "inpainting") {
     if (busy || stroke || layers.length === 0) return;
     sendOpen = false;
@@ -2322,6 +2659,7 @@
           ? await useImageBytesAsControl(bytes, name)
           : await sendImageBytesToEditMode(bytes, name, target);
       if (ok) {
+        discardDraft();
         imageEditor.close();
         onSwitchToGenerate?.();
       }
@@ -2334,7 +2672,17 @@
   }
 
   async function handleRemoveBackground() {
-    if (busy || bgRemoval.busy || stroke || !activeLayer || !activeLayer.visible || onMask) return;
+    if (
+      busy ||
+      bgRemoval.busy ||
+      stroke ||
+      !activeLayer ||
+      !activeLayer.visible ||
+      activeLayer.isGuide ||
+      onMask
+    ) {
+      return;
+    }
     const sourceLayerId = activeLayer.id;
     const rendered = masked(activeLayer);
     const dataUrl = rendered.toDataURL("image/png");
@@ -2361,6 +2709,35 @@
         null,
         sourceLayerId,
       );
+    });
+  }
+
+  async function handleExtractDepthMap() {
+    if (
+      busy ||
+      depthMap.busy ||
+      stroke ||
+      !activeLayer ||
+      !activeLayer.visible ||
+      activeLayer.isGuide ||
+      onMask ||
+      layers.length >= MAX_LAYERS
+    ) {
+      return;
+    }
+    const rendered = masked(activeLayer);
+    const pngBlob = await canvasToPngBlob(rendered);
+    if (!pngBlob) return;
+    const bytes = Array.from(new Uint8Array(await pngBlob.arrayBuffer()));
+    await depthMap.runForImageBytes(bytes, outputName(), async (res) => {
+      if (!source || layers.length >= MAX_LAYERS) return;
+      const depthCanvas = await blobToBitmapCanvas(res.blob, docW, docH);
+      if (!source || layers.length >= MAX_LAYERS) return;
+      const depthLayer: Layer = {
+        ...newLayerRecord(depthCanvas),
+        name: locale.t("editor.layer.depth_map"),
+      };
+      insertAbove(depthLayer, null);
     });
   }
 
@@ -2610,7 +2987,7 @@
         class="flex items-center gap-1.5 h-8 px-2.5 rounded-md bg-neutral-800 hover:bg-neutral-700 text-neutral-100 text-xs font-medium transition-colors disabled:opacity-35 disabled:cursor-default"
         title={locale.t("editor.remove_bg")}
         aria-label={locale.t("editor.remove_bg")}
-        disabled={busy || bgRemoval.busy || !!stroke || !activeLayer?.visible || onMask}
+        disabled={busy || bgRemoval.busy || !!stroke || !activeLayer?.visible || activeLayer?.isGuide || onMask}
         onclick={() => void handleRemoveBackground()}
       >
         {#if bgRemoval.running}
@@ -2620,18 +2997,47 @@
         {/if}
         <span class="hidden sm:inline">{locale.t("editor.remove_bg")}</span>
       </button>
+      {#if !generation.isNovelAi && !generation.isComfyPartner && connection.connected}
+        <button
+          type="button"
+          class="flex items-center gap-1.5 h-8 px-2.5 rounded-md bg-neutral-800 hover:bg-neutral-700 text-neutral-100 text-xs font-medium transition-colors disabled:opacity-35 disabled:cursor-default"
+          title={locale.t("editor.extract_depth")}
+          aria-label={locale.t("editor.extract_depth")}
+          disabled={busy || depthMap.busy || !!stroke || !activeLayer?.visible || activeLayer?.isGuide || onMask || layers.length >= MAX_LAYERS}
+          onclick={() => void handleExtractDepthMap()}
+        >
+          {#if depthMap.running}
+            <Spinner size="h-3.5 w-3.5" />
+          {:else}
+            <Layers size={14} />
+          {/if}
+          <span class="hidden sm:inline">{locale.t("editor.extract_depth")}</span>
+        </button>
+      {/if}
 
       <span class="flex-1"></span>
 
       {#if confirmClose}
         <span class="text-xs text-neutral-300">{locale.t("editor.discard")}</span>
-        <button type="button" class="h-8 px-3 rounded-md bg-red-700 hover:bg-red-600 text-white text-xs font-medium" onclick={() => imageEditor.close()}>{locale.t("editor.discard_yes")}</button>
+        <button type="button" class="h-8 px-3 rounded-md bg-red-700 hover:bg-red-600 text-white text-xs font-medium" onclick={discardAndClose}>{locale.t("editor.discard_yes")}</button>
         <button type="button" class="h-8 px-3 rounded-md bg-neutral-800 hover:bg-neutral-700 text-neutral-100 text-xs font-medium" onclick={() => (confirmClose = false)}>{locale.t("editor.keep")}</button>
       {:else}
         {#if saving}
           <span class="px-2 text-xs text-indigo-300">{locale.t("common.saving")}</span>
         {:else if error && phase === "ready"}
           <span class="px-2 text-xs text-red-400">{error}</span>
+        {/if}
+        {#if activeControlNetReturn}
+          <button
+            type="button"
+            class="flex items-center gap-1.5 h-8 px-3 rounded-md bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-medium transition-colors disabled:opacity-40"
+            title={locale.t("editor.apply_controlnet")}
+            disabled={busy || !!stroke || layers.length === 0}
+            onclick={() => void applyToControlNet()}
+          >
+            <Check size={14} />
+            <span>{locale.t("editor.apply_controlnet")}</span>
+          </button>
         {/if}
         <div class="relative">
           <button
@@ -2678,6 +3084,32 @@
       {/if}
       <button type="button" class={barButton} title={locale.t("common.close")} aria-label={locale.t("common.close")} onclick={requestClose}><X size={16} /></button>
     </div>
+
+    {#if inlineRecoverableDraft}
+      {@const draftAge = formatRecoveryAge(inlineRecoverableDraft.savedAt)}
+      {@const draftAgeText = draftAge.unit === "just_now" ? locale.t("recovery.age_just_now") : locale.t(`recovery.age_${draftAge.unit}`, { count: String(draftAge.count) })}
+      <div class="flex items-center justify-between gap-2 h-9 px-3 shrink-0 bg-neutral-900/95 border-b border-neutral-800 text-xs">
+        <span class="text-neutral-200 truncate tabular-nums">
+          {locale.t("recovery.editor_found", { name: inlineRecoverableDraft.name, age: draftAgeText })}
+        </span>
+        <div class="flex items-center gap-1.5 shrink-0">
+          <button
+            type="button"
+            class="h-6 px-2.5 rounded bg-indigo-600 hover:bg-indigo-500 text-white font-medium transition-colors"
+            onclick={() => imageEditor.openRecovered()}
+          >
+            {locale.t("recovery.restore")}
+          </button>
+          <button
+            type="button"
+            class="h-6 px-2 rounded text-neutral-400 hover:text-neutral-200 transition-colors"
+            onclick={() => void imageEditor.dismissRecoverableDraft()}
+          >
+            {locale.t("recovery.dismiss")}
+          </button>
+        </div>
+      </div>
+    {/if}
 
     <!-- Options for the active tool -->
     <div class="flex items-center gap-1 h-10 px-3 shrink-0 bg-neutral-900/70 border-b border-neutral-800 text-xs">
@@ -3022,10 +3454,10 @@
             <button type="button" class={smallButton} title={locale.t("editor.layer.new")} aria-label={locale.t("editor.layer.new")} disabled={busy || layers.length >= MAX_LAYERS} onclick={addLayer}><Plus size={14} /></button>
             <button type="button" class={smallButton} title={locale.t("editor.layer.duplicate")} aria-label={locale.t("editor.layer.duplicate")} disabled={busy || layers.length >= MAX_LAYERS} onclick={duplicateLayer}><Copy size={14} /></button>
             <button type="button" class={smallButton} title={locale.t("editor.mask.add")} aria-label={locale.t("editor.mask.add")} disabled={busy || !activeLayer || !!activeLayer.mask} onclick={addMask}><VenetianMask size={14} /></button>
-            <button type="button" class={smallButton} title={locale.t("editor.layer.merge")} aria-label={locale.t("editor.layer.merge")} disabled={busy || activeIndex <= 0} onclick={mergeDown}><MergeDown size={14} /></button>
+            <button type="button" class={smallButton} title={locale.t("editor.layer.merge")} aria-label={locale.t("editor.layer.merge")} disabled={busy || !canMergeDown} onclick={mergeDown}><MergeDown size={14} /></button>
             <button type="button" class={smallButton} title={locale.t("editor.layer.up")} aria-label={locale.t("editor.layer.up")} disabled={busy || activeIndex < 0 || activeIndex >= layers.length - 1} onclick={() => moveLayer(1)}><ArrowUp size={14} /></button>
             <button type="button" class={smallButton} title={locale.t("editor.layer.down")} aria-label={locale.t("editor.layer.down")} disabled={busy || activeIndex <= 0} onclick={() => moveLayer(-1)}><ArrowDown size={14} /></button>
-            <button type="button" class={smallButton} title={locale.t("editor.layer.delete")} aria-label={locale.t("editor.layer.delete")} disabled={busy || layers.length <= 1} onclick={deleteLayer}><Trash2 size={14} /></button>
+            <button type="button" class={smallButton} title={locale.t("editor.layer.delete")} aria-label={locale.t("editor.layer.delete")} disabled={busy || !canDeleteLayer} onclick={deleteLayer}><Trash2 size={14} /></button>
           </div>
           {#if activeLayer}
             <div class="flex items-center gap-2 h-9 px-2 border-b border-neutral-800 text-xs text-neutral-400">
@@ -3074,6 +3506,9 @@
                 <button type="button" class="flex items-center gap-1.5 flex-1 min-w-0 h-8 pr-2 text-left" aria-pressed={layer.id === activeId} onclick={() => selectLayer(layer.id)}>
                   {#if layer.text}<Type size={12} class="shrink-0 text-neutral-400" />{/if}
                   <span class="truncate">{layer.name}</span>
+                  {#if layer.isGuide}
+                    <span class="ml-auto shrink-0 text-[10px] text-neutral-500">{locale.t("editor.layer.guide_tag")}</span>
+                  {/if}
                 </button>
                 {#if layer.mask}
                   <button

@@ -1,5 +1,10 @@
 import { sam3SegmentImage, uploadImageBytes } from "../utils/api.js";
 import { decodeSam3MaskToAlphaCanvas } from "../utils/sam3.js";
+import {
+  clearCanvasRecovery,
+  peekCanvasRecoverySummary,
+  type CanvasRecoverySummary,
+} from "../utils/workspaceRecovery.js";
 import { generation } from "./generation.svelte.js";
 import { locale } from "./locale.svelte.js";
 
@@ -118,6 +123,8 @@ class CanvasStore {
   isPointerOverStage = $state(false);
   inpaintDrawMode = $state<"mask" | "regular">("regular");
   showGrid = $state(false);
+  recoverableDraft = $state<CanvasRecoverySummary | null>(null);
+  pendingRecoveryRestore = $state(false);
   showRuleOfThirds = $state(false);
   showCheckerboard = $state(true);
   cursorPos = $state<{ x: number; y: number } | null>(null);
@@ -595,6 +602,24 @@ class CanvasStore {
     this.originalInpaintWidth = null;
     this.originalInpaintHeight = null;
     this.referenceImageUrl = null;
+    void clearCanvasRecovery();
+    this.recoverableDraft = null;
+    this.pendingRecoveryRestore = false;
+  }
+
+  async refreshRecoverableDraft() {
+    this.recoverableDraft = await peekCanvasRecoverySummary();
+  }
+
+  async dismissRecoverableDraft() {
+    await clearCanvasRecovery();
+    this.recoverableDraft = null;
+    this.pendingRecoveryRestore = false;
+  }
+
+  requestRecoveryRestore() {
+    this.pendingRecoveryRestore = true;
+    this.isCanvasMode = true;
   }
 
   private clearInpaintBaseHistory() {

@@ -16,7 +16,7 @@
     stopComfyui,
     startComfyui,
     generateControlnetPreprocessorPreview,
-    readTempImage,
+    saveToGalleryBytes,
   } from "../../utils/api.js";
   import {
     CONTROLNET_PRESETS,
@@ -33,9 +33,17 @@
     resolveControlNetIntent,
     type ControlNetIntent,
   } from "../../utils/controlnetIntents.js";
+  import {
+    buildDepthMapFilename,
+    imageBytesFromPreprocessorEvent,
+    isControlNetMapBypassed,
+    resolveControlNetPrepareSource,
+  } from "../../utils/controlnetPreview.js";
   import { MAX_CONTROLNET_SLOTS, type ControlNetSlot } from "../../utils/controlnetSlots.js";
   import { loadOutputImageForGenerationInput } from "../../utils/galleryActions.js";
-  import { ipcListen, isTauri, authHeaders } from "../../utils/ipc.js";
+  import { gallery } from "../../stores/gallery.svelte.js";
+  import { imageEditor } from "../../stores/imageEditor.svelte.js";
+  import { ipcListen, isTauri } from "../../utils/ipc.js";
   import { scrollCapture } from "../../utils/scrollCapture.js";
   import type { OutputImage } from "../../types/index.js";
   import GalleryPickerModal from "../gallery/GalleryPickerModal.svelte";
@@ -46,6 +54,24 @@
     promptId: string | null;
     status: "idle" | "preparing" | "ready" | "failed";
     url: string | null;
+    mapBlob: Blob | null;
+    sourceImage: string | null;
+    sourceBlob: Blob | null;
+    preprocessor: string | null;
+    edited: boolean;
+  }
+
+  function emptyPreviewState(): PreprocessorPreviewState {
+    return {
+      promptId: null,
+      status: "idle",
+      url: null,
+      mapBlob: null,
+      sourceImage: null,
+      sourceBlob: null,
+      preprocessor: null,
+      edited: false,
+    };
   }
 
   let preprocessorAvailable = $state<boolean | null>(null);
@@ -110,7 +136,7 @@
     if (cur?.url?.startsWith("blob:")) URL.revokeObjectURL(cur.url);
     previewBySlot = {
       ...previewBySlot,
-      [slotId]: { promptId: null, status: "idle", url: null },
+      [slotId]: emptyPreviewState(),
     };
   }
 
@@ -129,6 +155,37 @@
       },
     };
   }
+
+  $effect(() => {
+    const handler = (event: Event) => {
+      const detail = (
+        event as CustomEvent<{
+          slotId: string;
+          uploadedName: string;
+          mapBlob: Blob;
+          edited?: boolean;
+        }>
+      ).detail;
+      if (!detail?.slotId || !detail.mapBlob) return;
+      const cur = previewBySlot[detail.slotId];
+      if (cur?.url?.startsWith("blob:")) URL.revokeObjectURL(cur.url);
+      previewBySlot = {
+        ...previewBySlot,
+        [detail.slotId]: {
+          promptId: null,
+          status: "ready",
+          url: URL.createObjectURL(detail.mapBlob),
+          mapBlob: detail.mapBlob,
+          sourceImage: cur?.sourceImage ?? null,
+          sourceBlob: cur?.sourceBlob ?? null,
+          preprocessor: cur?.preprocessor ?? null,
+          edited: Boolean(detail.edited),
+        },
+      };
+    };
+    window.addEventListener("mooshie:controlnet-slot-updated", handler);
+    return () => window.removeEventListener("mooshie:controlnet-slot-updated", handler);
+  });
 
   $effect(() => {
     const handler = async (event: ClipboardEvent) => {
@@ -282,6 +339,21 @@
     const preset = getPreset(presetId);
     if (!preset) return;
 
+    if (slot.preset !== presetId) {
+      const prev = previewBySlot[slot.id];
+      if (prev?.sourceImage) {
+        const idx = slotIndexOf(slot.id);
+        if (idx >= 0) {
+          generation.setControlNetSlotImage(
+            idx,
+            prev.sourceImage,
+            prev.sourceBlob ? URL.createObjectURL(prev.sourceBlob) : null,
+          );
+        }
+      }
+      resetPreprocessorPreview(slot.id);
+    }
+
     const model = applyPresetState(slot, presetId);
     if (model && !isModelInstalled(model)) {
       downloading = model.filename;
@@ -305,6 +377,17 @@
     selectedIntentBySlot = { ...selectedIntentBySlot, [slot.id]: intent };
     customPreprocessorBySlot = { ...customPreprocessorBySlot, [slot.id]: false };
     downloadError = null;
+    const prev = previewBySlot[slot.id];
+    if (prev?.sourceImage) {
+      const idx = slotIndexOf(slot.id);
+      if (idx >= 0) {
+        generation.setControlNetSlotImage(
+          idx,
+          prev.sourceImage,
+          prev.sourceBlob ? URL.createObjectURL(prev.sourceBlob) : null,
+        );
+      }
+    }
     resetPreprocessorPreview(slot.id);
 
     const resolution = resolveControlNetIntent(
@@ -530,65 +613,52 @@
     );
   }
 
-  async function imageBytesFromPreprocessorEvent(
-    data: any,
-  ): Promise<{ bytes: number[]; blob: Blob } | null> {
-    if (data.temp_filename) {
-      try {
-        if (isTauri) {
-          const rawBytes = await readTempImage(data.temp_filename);
-          return {
-            bytes: rawBytes,
-            blob: new Blob([new Uint8Array(rawBytes)], { type: "image/png" }),
-          };
-        }
-        const resp = await fetch(
-          `/internal-api/_temp_image/${encodeURIComponent(data.temp_filename)}`,
-          { headers: authHeaders() },
-        );
-        if (!resp.ok) return null;
-        const ab = await resp.arrayBuffer();
-        return {
-          bytes: Array.from(new Uint8Array(ab)),
-          blob: new Blob([ab], { type: resp.headers.get("content-type") ?? "image/png" }),
-        };
-      } catch {
-        return null;
-      }
-    } else if (data.image) {
-      const binary = atob(data.image);
-      const bytes = Array.from(binary, (c) => c.charCodeAt(0));
-      return { bytes, blob: new Blob([new Uint8Array(bytes)], { type: "image/png" }) };
-    }
-    return null;
-  }
-
   async function applyPreparedPreprocessorImage(slotId: string, data: any) {
     clearPreprocessorPreviewTimeout(slotId);
     const idx = slotIndexOf(slotId);
-    const prev = previewBySlot[slotId];
+    const prev = previewBySlot[slotId] ?? emptyPreviewState();
     try {
       const result = await imageBytesFromPreprocessorEvent(data);
       if (!result) throw new Error(locale.t("generation.controlnet.no_image_data"));
+      const origImage = prev.sourceImage ?? (idx >= 0 ? generation.controlnetSlots[idx].image : null);
+      let origBlob = prev.sourceBlob;
+      if (!origBlob && idx >= 0 && generation.controlnetSlots[idx].imagePreviewUrl) {
+        try {
+          const resp = await fetch(generation.controlnetSlots[idx].imagePreviewUrl!);
+          if (resp.ok) origBlob = await resp.blob();
+        } catch {
+          // Non-fatal if source preview blob cannot be captured
+        }
+      }
+      const usedPreprocessor =
+        prev.preprocessor ??
+        (idx >= 0 ? activePreprocessorFor(generation.controlnetSlots[idx]) : null);
+
       if (idx >= 0) {
         const filename = `controlnet-preprocessed-${Date.now()}.png`;
         const uploaded = await uploadImageBytes(result.bytes, filename);
         generation.controlnetSlots[idx].preprocessor = null;
         generation.setControlNetSlotImage(idx, uploaded.name, URL.createObjectURL(result.blob));
+        generation.saveSettings();
       }
-      if (prev?.url?.startsWith("blob:")) URL.revokeObjectURL(prev.url);
+      if (prev.url?.startsWith("blob:")) URL.revokeObjectURL(prev.url);
       previewBySlot = {
         ...previewBySlot,
         [slotId]: {
           promptId: null,
           status: "ready",
           url: URL.createObjectURL(result.blob),
+          mapBlob: result.blob,
+          sourceImage: origImage,
+          sourceBlob: origBlob,
+          preprocessor: usedPreprocessor,
+          edited: false,
         },
       };
     } catch {
       previewBySlot = {
         ...previewBySlot,
-        [slotId]: { promptId: null, status: "failed", url: prev?.url ?? null },
+        [slotId]: { ...prev, promptId: null, status: "failed" },
       };
     }
   }
@@ -606,13 +676,43 @@
   }
 
   async function preparePreprocessorImage(slot: ControlNetSlot) {
-    const preprocessor = activePreprocessorFor(slot);
-    if (!slot.image || !preprocessor) return;
-    const prev = previewBySlot[slot.id];
-    if (prev?.url?.startsWith("blob:")) URL.revokeObjectURL(prev.url);
+    const prev = previewBySlot[slot.id] ?? emptyPreviewState();
+    const presetPreprocessor =
+      slot.mode === "preset" && slot.preset
+        ? getPresetPreprocessor(slot.preset, generation.modelFamily)
+        : null;
+    const { inputImage, preprocessor } = resolveControlNetPrepareSource(
+      slot.image,
+      slot.preprocessor,
+      presetPreprocessor,
+      { sourceImage: prev.sourceImage, preprocessor: prev.preprocessor },
+    );
+    if (!inputImage || !preprocessor) return;
+
+    const origImage = prev.sourceImage ?? slot.image;
+    let origBlob = prev.sourceBlob;
+    if (!origBlob && slot.imagePreviewUrl) {
+      try {
+        const resp = await fetch(slot.imagePreviewUrl);
+        if (resp.ok) origBlob = await resp.blob();
+      } catch {
+        // Non-fatal
+      }
+    }
+
+    if (prev.url?.startsWith("blob:")) URL.revokeObjectURL(prev.url);
     previewBySlot = {
       ...previewBySlot,
-      [slot.id]: { promptId: null, status: "preparing", url: null },
+      [slot.id]: {
+        promptId: null,
+        status: "preparing",
+        url: null,
+        mapBlob: null,
+        sourceImage: origImage,
+        sourceBlob: origBlob,
+        preprocessor,
+        edited: false,
+      },
     };
     clearPreprocessorPreviewTimeout(slot.id);
 
@@ -621,7 +721,7 @@
       if (cur?.status === "preparing") {
         previewBySlot = {
           ...previewBySlot,
-          [slot.id]: { promptId: null, status: "failed", url: null },
+          [slot.id]: { ...cur, promptId: null, status: "failed" },
         };
       }
       preprocessorTimeouts.delete(slot.id);
@@ -629,28 +729,105 @@
     preprocessorTimeouts.set(slot.id, timer);
 
     try {
-      const result = await generateControlnetPreprocessorPreview(slot.image, preprocessor);
+      const result = await generateControlnetPreprocessorPreview(inputImage, preprocessor);
       const buffered = pendingPreprocessorEvents.get(result.prompt_id);
       if (buffered) {
         pendingPreprocessorEvents.delete(result.prompt_id);
         previewBySlot = {
           ...previewBySlot,
-          [slot.id]: { promptId: result.prompt_id, status: "preparing", url: null },
+          [slot.id]: { ...previewBySlot[slot.id], promptId: result.prompt_id },
         };
         await applyPreparedPreprocessorImage(slot.id, buffered);
       } else {
         previewBySlot = {
           ...previewBySlot,
-          [slot.id]: { promptId: result.prompt_id, status: "preparing", url: null },
+          [slot.id]: { ...previewBySlot[slot.id], promptId: result.prompt_id },
         };
       }
     } catch {
       clearPreprocessorPreviewTimeout(slot.id);
+      const cur = previewBySlot[slot.id] ?? emptyPreviewState();
       previewBySlot = {
         ...previewBySlot,
-        [slot.id]: { promptId: null, status: "failed", url: null },
+        [slot.id]: { ...cur, promptId: null, status: "failed" },
       };
     }
+  }
+
+  async function openSlotMapInEditor(slot: ControlNetSlot, fromPreview: boolean) {
+    const prev = previewBySlot[slot.id];
+    const label = slot.preset ?? prev?.preprocessor ?? slot.preprocessor ?? undefined;
+    if (fromPreview && prev?.mapBlob) {
+      imageEditor.openControlNetMap({
+        blob: prev.mapBlob,
+        name: buildDepthMapFilename(prev.sourceImage ?? slot.image),
+        guideBlob: prev.sourceBlob,
+        slotId: slot.id,
+        label,
+      });
+      return;
+    }
+    if (!slot.imagePreviewUrl) return;
+    let mapBlob: Blob | null = null;
+    try {
+      const resp = await fetch(slot.imagePreviewUrl);
+      if (resp.ok) mapBlob = await resp.blob();
+    } catch {
+      // Fall back to direct URL if fetch fails
+    }
+    imageEditor.openControlNetMap({
+      blob: mapBlob,
+      url: mapBlob ? null : slot.imagePreviewUrl,
+      name: slot.image || "controlnet_map.png",
+      guideBlob: prev?.sourceBlob ?? null,
+      slotId: slot.id,
+      label,
+    });
+  }
+
+  async function savePreviewMapToGallery(slot: ControlNetSlot) {
+    const prev = previewBySlot[slot.id];
+    if (!prev?.mapBlob) return;
+    try {
+      const bytes = Array.from(new Uint8Array(await prev.mapBlob.arrayBuffer()));
+      const filename = buildDepthMapFilename(prev.sourceImage ?? slot.image);
+      const saved = await saveToGalleryBytes(
+        bytes,
+        filename,
+        `controlmap_${Date.now()}`,
+        undefined,
+        prev.preprocessor ? { depth_preprocessor: prev.preprocessor } : undefined,
+        generation.metadataMode,
+        false,
+      );
+      await gallery.addPersistedImage(saved, undefined, false);
+      gallery.showToast(locale.t("generation.controlnet.map_saved"), "success");
+    } catch (e) {
+      console.error("Failed to save ControlNet map:", e);
+      gallery.showToast(locale.t("gallery.toast.failed_load"), "error");
+    }
+  }
+
+  function revertToOriginalImage(slot: ControlNetSlot) {
+    const prev = previewBySlot[slot.id];
+    if (!prev?.sourceImage) return;
+    const idx = slotIndexOf(slot.id);
+    if (idx < 0) return;
+    if (prev.preprocessor) {
+      generation.controlnetSlots[idx].preprocessor = prev.preprocessor;
+    } else if (slot.mode === "preset" && slot.preset) {
+      generation.controlnetSlots[idx].preprocessor = getPresetPreprocessor(
+        slot.preset,
+        generation.modelFamily,
+      );
+    }
+    generation.setControlNetSlotImage(
+      idx,
+      prev.sourceImage,
+      prev.sourceBlob ? URL.createObjectURL(prev.sourceBlob) : null,
+    );
+    resetPreprocessorPreview(slot.id);
+    generation.saveSettings();
   }
 
   function presetAvailable(presetId: string): boolean {
@@ -1077,7 +1254,8 @@
             {/if}
 
             <!-- Preprocessor Preview -->
-            {#if activePreprocessor && slot.image}
+            {#if (activePreprocessor || preview?.status === "ready" || preview?.status === "preparing" || preview?.status === "failed") && slot.image}
+              {@const bypassed = isControlNetMapBypassed(slot.preprocessor, preview?.status, preview?.edited)}
               <div class="space-y-1.5">
                 <div class="flex items-center justify-between gap-2">
                   <span class="text-xs text-neutral-400">
@@ -1092,8 +1270,12 @@
                         {locale.t("generation.controlnet.preprocessor_preparing")}
                       </span>
                     {:else if preview?.status === "ready"}
-                      <span class="text-xs text-green-400">
-                        {locale.t("generation.controlnet.preprocessor_ready")}
+                      <span class="text-xs {preview.edited ? 'text-indigo-300' : 'text-green-400'}">
+                        {preview.edited
+                          ? locale.t("generation.controlnet.map_edited")
+                          : bypassed
+                            ? locale.t("generation.controlnet.preprocessor_ready")
+                            : locale.t("generation.controlnet.preprocessor_ready")}
                       </span>
                       <button
                         type="button"
@@ -1127,12 +1309,37 @@
                   </div>
                 </div>
                 {#if preview?.url}
-                  <div class="rounded-lg border border-neutral-800 bg-neutral-950/60 p-1">
+                  <div class="rounded-lg border border-neutral-800 bg-neutral-950/60 p-1.5 space-y-1.5">
                     <img
                       src={preview.url}
                       alt={locale.t("controlnet.preprocessor_preview_alt")}
                       class="w-full max-h-32 object-contain rounded"
                     />
+                    <div class="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onclick={() => void openSlotMapInEditor(slot, true)}
+                        class="flex-1 py-1 rounded bg-neutral-800 hover:bg-neutral-700 text-[11px] text-neutral-200 transition-colors"
+                      >
+                        {locale.t("generation.controlnet.edit_map")}
+                      </button>
+                      <button
+                        type="button"
+                        onclick={() => void savePreviewMapToGallery(slot)}
+                        class="px-2.5 py-1 rounded bg-neutral-800 hover:bg-neutral-700 text-[11px] text-neutral-200 transition-colors"
+                      >
+                        {locale.t("generation.controlnet.save_map")}
+                      </button>
+                      {#if preview.sourceImage}
+                        <button
+                          type="button"
+                          onclick={() => revertToOriginalImage(slot)}
+                          class="px-2.5 py-1 rounded bg-neutral-800 hover:bg-neutral-700 text-[11px] text-neutral-300 transition-colors"
+                        >
+                          {locale.t("generation.controlnet.use_original")}
+                        </button>
+                      {/if}
+                    </div>
                   </div>
                 {/if}
               </div>
@@ -1187,6 +1394,15 @@
                     >
                       {locale.t("generation.controlnet.pick_gallery")}
                     </button>
+                    {#if slot.imagePreviewUrl}
+                      <button
+                        type="button"
+                        onclick={() => void openSlotMapInEditor(slot, false)}
+                        class="px-2.5 py-1 rounded bg-neutral-800 hover:bg-neutral-700 text-[11px] text-neutral-200 transition-colors"
+                      >
+                        {locale.t("generation.controlnet.edit_image")}
+                      </button>
+                    {/if}
                   </div>
                 </div>
               {:else}

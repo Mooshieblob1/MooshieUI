@@ -2,6 +2,8 @@
   import { portal } from "./lib/utils/portal.js";
   import Spinner from "./lib/components/ui/Spinner.svelte";
   import BgRemovalBanner from "./lib/components/ui/BgRemovalBanner.svelte";
+  import DepthMapBanner from "./lib/components/ui/DepthMapBanner.svelte";
+  import WorkspaceRecoveryBanner from "./lib/components/ui/WorkspaceRecoveryBanner.svelte";
   import { onMount, onDestroy, untrack } from "svelte";
   import { SvelteSet } from "svelte/reactivity";
   import {
@@ -38,6 +40,7 @@
   import { gallery, isVideoImage, GALLERY_MAX_RATING } from "./lib/stores/gallery.svelte.js";
   import { semantic } from "./lib/stores/semantic.svelte.js";
   import { bgRemoval } from "./lib/stores/bgRemoval.svelte.js";
+  import { depthMap } from "./lib/stores/depthMap.svelte.js";
   import { directorTools, directorToolsAvailable } from "./lib/stores/directorTools.svelte.js";
   import {
     naiImageEnhance,
@@ -1775,6 +1778,9 @@
         ? [
             { label: locale.t("gallery.edit"), action: () => imageEditor.open(image, image.url ?? null) },
             { label: locale.t("gallery.remove_bg"), action: () => void bgRemoval.runForGalleryImage(image, { openInLightbox: true }) },
+            ...(connection.connected
+              ? [{ label: locale.t("gallery.extract_depth"), action: () => void depthMap.runForGalleryImage(image, { openInLightbox: true }) }]
+              : []),
           ]
         : []),
       ...(!image.is_upscaled ? [{ label: locale.t("gallery.upscale"), action: () => upscaleImage(image) }] : []),
@@ -3264,6 +3270,9 @@
     // Check auth for browser mode LAN access (before any ipcInvoke calls)
     const authOk = await checkAuth();
     if (!authOk) return;
+
+    void imageEditor.refreshRecoverableDraft();
+    void canvas.refreshRecoverableDraft();
 
     // "Rerun setup" from Settings sets a one-shot flag and reloads. check_setup
     // would otherwise auto-recover the completion marker and skip the wizard, so
@@ -5186,6 +5195,13 @@
 />
 <ImageEditor onSwitchToGenerate={() => (currentPage = "generate")} />
 <BgRemovalBanner />
+<DepthMapBanner {userRole} />
+<WorkspaceRecoveryBanner
+  onRestoreCanvas={() => {
+    currentPage = "generate";
+    canvas.requestRecoveryRestore();
+  }}
+/>
 <PhotopeaEditor
   open={photopeaOpen}
   image={photopeaImage}
@@ -5596,6 +5612,21 @@
               <svg xmlns="http://www.w3.org/2000/svg" class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><line x1="20" y1="4" x2="8.12" y2="15.88"/><line x1="14.47" y1="14.48" x2="20" y2="20"/><line x1="8.12" y1="8.12" x2="12" y2="12"/></svg>
             {/if}
           </button>
+          {#if connection.connected}
+            <button
+              title={locale.t("gallery.extract_depth")}
+              aria-label={locale.t("gallery.extract_depth")}
+              disabled={depthMap.busy}
+              class="flex items-center justify-center w-8 h-8 rounded-lg bg-neutral-800/80 hover:bg-neutral-700 text-neutral-300 hover:text-neutral-100 disabled:opacity-40 transition-colors"
+              onclick={() => gallery.selectedImage && void depthMap.runForGalleryImage(gallery.selectedImage, { openInLightbox: true })}
+            >
+              {#if depthMap.running}
+                <Spinner size="h-4 w-4" />
+              {:else}
+                <svg xmlns="http://www.w3.org/2000/svg" class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m8 3 4 8 5-5 5 15H2L8 3z"/></svg>
+              {/if}
+            </button>
+          {/if}
         {/if}
         {#if !generation.isNovelAi && !generation.isComfyPartner && (!gallery.selectedImage || !isVideoImage(gallery.selectedImage))}
           <button
