@@ -536,7 +536,7 @@ export async function reconcileUntaggedDirectorReferences(
   const validIds = new Set(characters.map((c) => c.id));
   const uniqueImages = new Set<string>();
   for (const r of current) {
-    if (!r.image) continue;
+    if (!r.image || r.stitched_temporary) continue;
     if (novelAiReferenceBaseType(r.description) === NAI_REF_STYLE) continue;
     if (r.source_character_id && validIds.has(r.source_character_id)) continue;
     uniqueImages.add(r.image);
@@ -558,6 +558,7 @@ export async function reconcileUntaggedDirectorReferences(
   const next = latest.map((r) => {
     if (
       !r.image ||
+      r.stitched_temporary ||
       novelAiReferenceBaseType(r.description) === NAI_REF_STYLE ||
       (r.source_character_id && latestValidIds.has(r.source_character_id))
     ) {

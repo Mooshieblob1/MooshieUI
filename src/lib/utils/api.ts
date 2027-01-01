@@ -33,6 +33,8 @@ import type {
   SemanticIndexProgress,
   SemanticMatch,
   SemanticStatus,
+  StitchCharacterPrRequest,
+  StitchPrResult,
 } from "../types/index.js";
 
 export function getMusicAudioStyleCapabilities(): Promise<AudioStyleCapabilities> {
@@ -328,6 +330,22 @@ export async function novelaiCutoutReference(
   detectorModel?: string,
 ): Promise<NovelAiCutoutResult> {
   return ipcInvoke("novelai_cutout_reference", { image, detectorModel });
+}
+
+export async function novelaiStitchCharacterPrs(
+  request: StitchCharacterPrRequest,
+): Promise<{ stitch_id: string }> {
+  return ipcInvoke("novelai_stitch_character_prs", { request });
+}
+
+export async function novelaiCancelStitchPr(stitchId: string): Promise<void> {
+  return ipcInvoke("novelai_cancel_stitch_pr", { stitchId });
+}
+
+export async function novelaiTakeStitchPrResult(
+  stitchId: string,
+): Promise<StitchPrResult> {
+  return ipcInvoke("novelai_take_stitch_pr_result", { stitchId });
 }
 
 /**

@@ -261,7 +261,7 @@
 
   async function handleGenerate(fromKeyboard = false) {
     // Keyboard shortcuts reach this handler even when the button is disabled.
-    if (enhanceRecipes.isApplyingAtGenerate) return;
+    if (enhanceRecipes.isApplyingAtGenerate || stitchingPr) return;
     if (blockerReport.blockers.length > 0) {
       if (!repeatRunning) {
         blockerActionError = null;
@@ -972,7 +972,8 @@
   );
 
   const hasBlockers = $derived(blockerReport.blockers.length > 0);
-  const buttonDisabled = $derived((!canGenerate && !hasBlockers) || enhanceRecipes.isApplyingAtGenerate);
+  const stitchingPr = $derived(novelai.stitchPrJob !== null);
+  const buttonDisabled = $derived((!canGenerate && !hasBlockers) || enhanceRecipes.isApplyingAtGenerate || stitchingPr);
 
   const activeTurboWarning = $derived.by(() => {
     const w = blockerReport.warnings[0] ?? null;
@@ -1518,12 +1519,21 @@
     class="min-w-0 flex-1 rounded-xl transition-colors {compact ? 'py-3 px-2 truncate font-semibold text-sm' : 'h-11 px-3 font-bold text-[15px]'}
       {!buttonDisabled && !hasBlockers
         ? 'bg-indigo-600 hover:bg-indigo-500 text-white shadow-lg shadow-indigo-600/20'
-        : hasBlockers && !enhanceRecipes.isApplyingAtGenerate
+        : hasBlockers && !enhanceRecipes.isApplyingAtGenerate && !stitchingPr
           ? 'bg-neutral-800 hover:bg-neutral-700/80 border border-amber-500/40 text-amber-200 cursor-pointer'
           : 'bg-neutral-800 text-neutral-500 cursor-not-allowed'}"
   >
     {#if enhanceRecipes.isApplyingAtGenerate}
       {locale.t('prompt_assistant.recipe_applying')}
+    {:else if novelai.stitchPrJob}
+      <span class="tabular-nums">
+        {novelai.stitchPrJob.phase === "stitching"
+          ? locale.t("generation.novelai.reference.stitch_combining")
+          : locale.t("generation.novelai.reference.stitch_busy_button", {
+              current: String(novelai.stitchPrJob.current),
+              total: String(novelai.stitchPrJob.total),
+            })}
+      </span>
     {:else if autoStartPending}
       {locale.t('generation.blocker.starting_comfyui')}
     {:else if repeatRunning}
