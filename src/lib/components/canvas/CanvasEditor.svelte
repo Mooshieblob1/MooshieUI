@@ -8,6 +8,7 @@
   import { downloadModel } from "../../utils/api.js";
   import { ipcListen } from "../../utils/ipc.js";
   import { SAM3_MODEL_SPEC, hasSam3Checkpoint } from "../../utils/sam3.js";
+  import { formatRecoveryAge } from "../../utils/workspaceRecovery.js";
   import InfoTip from "../ui/InfoTip.svelte";
   import CanvasToolbar from "./CanvasToolbar.svelte";
   import CanvasStage from "./CanvasStage.svelte";
@@ -21,6 +22,7 @@
   let { showInpaintPreviewOverlay = true }: Props = $props();
 
   let stageRef: CanvasStage | undefined = $state();
+  let hasDrawnSinceMount = $state(false);
   let downloadingSam3 = $state(false);
   let sam3DlBytes = $state(0);
   let sam3DlTotal = $state(0);
@@ -37,6 +39,9 @@
     // Initialize canvas with generation dimensions if not already set
     if (canvas.layers.length === 0) {
       canvas.initCanvas(generation.width, generation.height);
+    }
+    if (!canvas.recoverableDraft && !canvas.pendingRecoveryRestore) {
+      void canvas.refreshRecoverableDraft();
     }
 
     let unlistenDl: (() => void) | null = null;
@@ -83,7 +88,7 @@
   }
 
   $effect(() => {
-    if (!canvas.isCanvasMode) return;
+    if (!canvas.isCanvasMode || canvas.pendingRecoveryRestore) return;
 
     const width = generation.width;
     const height = generation.height;
@@ -95,6 +100,12 @@
 
     if (canvas.canvasWidth !== width || canvas.canvasHeight !== height) {
       canvas.initCanvas(width, height);
+    }
+  });
+
+  $effect(() => {
+    if (canvas.pendingRecoveryRestore && stageRef) {
+      void stageRef.restoreFromRecovery();
     }
   });
 
@@ -110,6 +121,34 @@
 
 <div class="flex flex-col h-full rounded-xl border border-neutral-800 overflow-hidden">
   <CanvasToolbar />
+  {#if canvas.recoverableDraft && !canvas.pendingRecoveryRestore && !hasDrawnSinceMount}
+    {@const draftAge = formatRecoveryAge(canvas.recoverableDraft.savedAt)}
+    {@const draftAgeText = draftAge.unit === "just_now" ? locale.t("recovery.age_just_now") : locale.t(`recovery.age_${draftAge.unit}`, { count: String(draftAge.count) })}
+    <div class="flex items-center justify-between gap-2 px-3 py-1.5 bg-neutral-900/95 border-b border-neutral-800 text-xs">
+      <span class="text-neutral-200 truncate tabular-nums">
+        {locale.t("recovery.canvas_found", {
+          age: draftAgeText,
+          dims: `${canvas.recoverableDraft.canvasWidth}x${canvas.recoverableDraft.canvasHeight}`,
+        })}
+      </span>
+      <div class="flex items-center gap-1.5 shrink-0">
+        <button
+          type="button"
+          class="px-2.5 py-0.5 rounded bg-indigo-600 hover:bg-indigo-500 text-white text-[11px] font-medium transition-colors"
+          onclick={() => void stageRef?.restoreFromRecovery()}
+        >
+          {locale.t("recovery.restore")}
+        </button>
+        <button
+          type="button"
+          class="px-2 py-0.5 rounded text-neutral-400 hover:text-neutral-200 text-[11px] transition-colors"
+          onclick={() => void canvas.dismissRecoverableDraft()}
+        >
+          {locale.t("recovery.dismiss")}
+        </button>
+      </div>
+    </div>
+  {/if}
   {#if canvas.activeTool === "sam3"}
     <div class="flex flex-wrap items-center gap-2 px-3 py-1.5 bg-neutral-900/95 border-b border-neutral-800 text-xs">
       <span class="font-medium text-sky-300 flex items-center gap-1">
@@ -224,7 +263,7 @@
     </div>
   {/if}
   <div class="flex-1 min-h-0 relative">
-    <CanvasStage bind:this={stageRef} />
+    <CanvasStage bind:this={stageRef} onUserEdit={() => (hasDrawnSinceMount = true)} />
 
     {#if showInpaintPreviewOverlay && generation.mode === "inpainting" && progress.isGenerating}
       <div class="absolute inset-0 z-20 pointer-events-none">

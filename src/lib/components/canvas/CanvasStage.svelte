@@ -4,11 +4,21 @@
   import { generation } from "../../stores/generation.svelte.js";
   import { canvas, type ToolType } from "../../stores/canvas.svelte.js";
   import { canvasHistory } from "../../stores/canvasHistory.svelte.js";
+  import { gallery } from "../../stores/gallery.svelte.js";
+  import { locale } from "../../stores/locale.svelte.js";
   import { progress } from "../../stores/progress.svelte.js";
   import { shortcuts } from "../../stores/shortcuts.svelte.js";
+  import { uploadImageBytes } from "../../utils/api.js";
   import { isTypingTarget } from "../../utils/shortcuts.js";
   import { decodeSam3MaskToAlphaCanvas, tintAlphaMaskCanvas } from "../../utils/sam3.js";
+  import {
+    loadCanvasRecovery,
+    saveCanvasRecovery,
+    type CanvasRecoveryRecord,
+  } from "../../utils/workspaceRecovery.js";
   import ColorTooltip from "../ui/ColorTooltip.svelte";
+
+  let { onUserEdit = undefined }: { onUserEdit?: () => void } = $props();
 
   // Hide the editable inpaint mask while a finished result is being previewed, so
   // the clean output is visible. Keep it shown before any result, during a re-roll
@@ -82,17 +92,35 @@
   let containerW = 0;
   let containerH = 0;
 
+  // Workspace recovery autosave state
+  let recoveryTimer: ReturnType<typeof setTimeout> | null = null;
+  let recoveryDirty = false;
+  let recoverySeq = 0;
+
   onMount(() => {
     if (!containerEl) return;
     initStage();
     const observer = new ResizeObserver(handleResize);
     observer.observe(containerEl);
-    return () => observer.disconnect();
+    const onVisibility = () => {
+      if (document.visibilityState === "hidden" && recoveryDirty) {
+        void saveRecoveryNow();
+      }
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      observer.disconnect();
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
   });
 
   onDestroy(() => {
     if (tooltipRaf !== null) {
       cancelAnimationFrame(tooltipRaf);
+    }
+    if (recoveryTimer !== null) {
+      clearTimeout(recoveryTimer);
+      recoveryTimer = null;
     }
     canvas.isPointerOverStage = false;
     if (viewportRaf !== null) {
@@ -209,6 +237,7 @@
     canvasHistory.setRefs(konvaLayers, canvas.canvasWidth, canvas.canvasHeight);
     canvasHistory.setOnRestored((layerIds) => {
       for (const id of layerIds) scheduleThumbRefresh(id);
+      scheduleCanvasRecovery();
     });
 
     // Apply initial viewport
@@ -987,6 +1016,7 @@
     }
 
     let shouldAutoCommitMask = false;
+    let committedChange = false;
 
     if (isDrawing) {
       // Capture the layer the stroke lives on before clearing currentLine.
@@ -995,6 +1025,7 @@
       currentLine = null;
       activeStrokeTool = null;
       shouldAutoCommitMask = true;
+      committedChange = true;
       if (strokeLayerId) scheduleThumbRefresh(strokeLayerId);
     }
     
@@ -1030,6 +1061,7 @@
             kLayer.add(rect);
             kLayer.batchDraw();
             shouldAutoCommitMask = true;
+            committedChange = true;
             scheduleThumbRefresh(layer.id);
           }
         }
@@ -1067,6 +1099,7 @@
         kLayer.add(shape);
         kLayer.batchDraw();
         shouldAutoCommitMask = true;
+        committedChange = true;
         scheduleThumbRefresh(layer.id);
       }
       lassoPoints = [];
@@ -1082,10 +1115,14 @@
       moveStartPos = null;
       moveNodeStarts = [];
       canvas.endMove();
+      committedChange = true;
     }
 
     if (shouldAutoCommitMask) {
       void autoCommitMaskIfNeeded();
+    }
+    if (committedChange) {
+      scheduleCanvasRecovery();
     }
   }
 
@@ -1486,6 +1523,246 @@
     kLayer.batchDraw();
     scheduleThumbRefresh(layer.id);
     await autoCommitMaskIfNeeded();
+    scheduleCanvasRecovery();
+  }
+
+  function scheduleCanvasRecovery() {
+    recoveryDirty = true;
+    onUserEdit?.();
+    if (recoveryTimer !== null) clearTimeout(recoveryTimer);
+    recoveryTimer = setTimeout(() => {
+      recoveryTimer = null;
+      void saveRecoveryNow();
+    }, 1500);
+  }
+
+  async function exportKonvaLayerBlob(
+    kLayer: Konva.Layer | undefined,
+    width: number,
+    height: number,
+  ): Promise<Blob | null> {
+    if (!kLayer || kLayer.getChildren().length === 0) return null;
+    const origScale = kLayer.scaleX();
+    const origX = kLayer.x();
+    const origY = kLayer.y();
+    const origVisible = kLayer.visible();
+    let exported: HTMLCanvasElement;
+    kLayer.scaleX(1);
+    kLayer.scaleY(1);
+    kLayer.x(0);
+    kLayer.y(0);
+    kLayer.visible(true);
+    try {
+      exported = kLayer.toCanvas({
+        pixelRatio: 1,
+        width,
+        height,
+      });
+    } finally {
+      kLayer.scaleX(origScale);
+      kLayer.scaleY(origScale);
+      kLayer.x(origX);
+      kLayer.y(origY);
+      kLayer.visible(origVisible);
+    }
+    const ctx = exported.getContext("2d");
+    if (!ctx) return null;
+    const data = ctx.getImageData(0, 0, exported.width, exported.height).data;
+    let hasPixels = false;
+    for (let i = 3; i < data.length; i += 4) {
+      if (data[i] > 0) {
+        hasPixels = true;
+        break;
+      }
+    }
+    if (!hasPixels) return null;
+    return await new Promise<Blob | null>((resolve) => exported.toBlob(resolve, "image/png"));
+  }
+
+  async function exportReferenceBlob(): Promise<Blob | null> {
+    const img = refImageNode?.image() as
+      | HTMLImageElement
+      | HTMLCanvasElement
+      | undefined;
+    if (img) {
+      try {
+        const w =
+          "naturalWidth" in img && img.naturalWidth > 0
+            ? img.naturalWidth
+            : img.width || canvas.canvasWidth;
+        const h =
+          "naturalHeight" in img && img.naturalHeight > 0
+            ? img.naturalHeight
+            : img.height || canvas.canvasHeight;
+        if (w > 0 && h > 0) {
+          const off = document.createElement("canvas");
+          off.width = w;
+          off.height = h;
+          const ctx = off.getContext("2d");
+          if (ctx) {
+            ctx.drawImage(img, 0, 0, w, h);
+            const blob = await new Promise<Blob | null>((resolve) =>
+              off.toBlob(resolve, "image/png"),
+            );
+            if (blob) return blob;
+          }
+        }
+      } catch {
+        // Fall through to fetch if canvas draw fails
+      }
+    }
+    const url = canvas.effectiveReferenceImage;
+    if (url) {
+      try {
+        const resp = await fetch(url);
+        if (resp.ok) return await resp.blob();
+      } catch {
+        // Ignore fetch failure during autosave
+      }
+    }
+    return null;
+  }
+
+  export async function saveRecoveryNow(): Promise<boolean> {
+    if (!stage || canvas.layers.length === 0) return false;
+    const seq = ++recoverySeq;
+    const layersSnapshot = canvas.layers.map((l) => ({ ...l }));
+    const w = canvas.canvasWidth;
+    const h = canvas.canvasHeight;
+    const mode = generation.mode;
+    const inpaintDrawMode = canvas.inpaintDrawMode;
+    const activeLayerId = canvas.activeLayerId;
+    const uploadedInputName = generation.inputImage;
+
+    const layerBlobs: (Blob | null)[] = [];
+    for (const meta of layersSnapshot) {
+      const blob = await exportKonvaLayerBlob(konvaLayers.get(meta.id), w, h);
+      if (seq !== recoverySeq || !stage) return false;
+      layerBlobs.push(blob);
+    }
+
+    const referenceBlob = await exportReferenceBlob();
+    if (seq !== recoverySeq || !stage) return false;
+
+    const record: CanvasRecoveryRecord = {
+      meta: {
+        version: 1,
+        savedAt: Date.now(),
+        canvasWidth: w,
+        canvasHeight: h,
+        mode,
+        inpaintDrawMode,
+        layers: layersSnapshot,
+        activeLayerId,
+        uploadedInputName,
+        hasReferenceImage: Boolean(referenceBlob),
+      },
+      layerBlobs,
+      referenceBlob,
+    };
+    const ok = await saveCanvasRecovery(record);
+    if (ok) {
+      recoveryDirty = false;
+      canvas.recoverableDraft = null;
+    }
+    return ok;
+  }
+
+  export async function restoreFromRecovery(): Promise<boolean> {
+    const rec = await loadCanvasRecovery();
+    if (!rec || !stage) {
+      canvas.recoverableDraft = null;
+      canvas.pendingRecoveryRestore = false;
+      if (!rec) gallery.showToast(locale.t("recovery.restore_failed"), "error");
+      return false;
+    }
+
+    // Apply dimensions across both stores before any await so CanvasEditor's
+    // dimension-sync effect does not re-init and wipe restored layers.
+    generation.width = rec.meta.canvasWidth;
+    generation.height = rec.meta.canvasHeight;
+    if (rec.meta.mode === "inpainting" || rec.meta.mode === "img2img") {
+      generation.mode = rec.meta.mode;
+    }
+    canvas.inpaintDrawMode = rec.meta.inpaintDrawMode;
+    canvas.canvasWidth = rec.meta.canvasWidth;
+    canvas.canvasHeight = rec.meta.canvasHeight;
+    canvas.boundingBox = {
+      x: 0,
+      y: 0,
+      width: rec.meta.canvasWidth,
+      height: rec.meta.canvasHeight,
+      locked: false,
+    };
+    canvas.layers = rec.meta.layers.map((l) => ({ ...l }));
+    canvas.activeLayerId = rec.meta.activeLayerId;
+    canvas.layerThumbnails = {};
+    canvas.persistedMaskPreviewUrl = null;
+    historyDims = { w: rec.meta.canvasWidth, h: rec.meta.canvasHeight };
+
+    syncKonvaLayers();
+    drawCheckerboard();
+    canvasHistory.setRefs(konvaLayers, rec.meta.canvasWidth, rec.meta.canvasHeight);
+    canvasHistory.clear();
+
+    for (let i = 0; i < rec.meta.layers.length; i++) {
+      const layerMeta = rec.meta.layers[i];
+      const blob = rec.layerBlobs[i];
+      const kLayer = konvaLayers.get(layerMeta.id);
+      if (!kLayer) continue;
+      kLayer.destroyChildren();
+      if (blob) {
+        const url = URL.createObjectURL(blob);
+        try {
+          const img = await loadImageEl(url);
+          if (!stage || konvaLayers.get(layerMeta.id) !== kLayer) continue;
+          kLayer.add(
+            new Konva.Image({
+              image: img,
+              x: 0,
+              y: 0,
+              width: rec.meta.canvasWidth,
+              height: rec.meta.canvasHeight,
+              listening: false,
+            }),
+          );
+          kLayer.batchDraw();
+          scheduleThumbRefresh(layerMeta.id);
+        } finally {
+          URL.revokeObjectURL(url);
+        }
+      }
+    }
+
+    if (rec.referenceBlob) {
+      const refUrl = URL.createObjectURL(rec.referenceBlob);
+      canvas.setReferenceImage(refUrl);
+      try {
+        const buf = await rec.referenceBlob.arrayBuffer();
+        const uploaded = await uploadImageBytes(
+          Array.from(new Uint8Array(buf)),
+          "recovered_reference.png",
+          generation.isNovelAi || generation.isComfyPartner,
+        );
+        generation.inputImage = uploaded.name;
+      } catch {
+        generation.inputImage = rec.meta.uploadedInputName;
+      }
+    } else if (rec.meta.uploadedInputName) {
+      generation.inputImage = rec.meta.uploadedInputName;
+    }
+
+    recoveryDirty = false;
+    canvas.recoverableDraft = null;
+    canvas.pendingRecoveryRestore = false;
+
+    canvas.zoomToFit(containerW, containerH);
+    applyViewport();
+    if (generation.mode === "inpainting") {
+      await autoCommitMaskIfNeeded();
+    }
+    gallery.showToast(locale.t("recovery.restored"), "success");
+    return true;
   }
 
   // Public API for export
