@@ -3534,8 +3534,12 @@ const pl: Record<string, string> = {
   "artist_gallery.generate_preview_btn": "⚡ Generuj",
   "artist_gallery.generate_preview_running": "Generowanie…",
   "artist_gallery.generate_preview_title": "Wygeneruj ten podgląd lokalnie z tymi samymi parametrami co podglądy w CDN",
-  "artist_gallery.generate_preview_missing": "Brakujące modele: {models}",
+  "artist_gallery.generate_preview_missing": "Brakujące lokalne modele: {models}. Zainstaluj je lub dodaj klucz API NovelAI w Ustawieniach.",
+  "artist_gallery.generate_preview_missing_key": "Dodaj klucz API NovelAI w Ustawieniach lub zainstaluj lokalne modele: {models}",
+  "artist_gallery.generate_preview_title_novelai_free": "Wygeneruj ten podgląd za pomocą {model} (Za darmo z Opus)",
+  "artist_gallery.generate_preview_title_novelai_cost": "Wygeneruj ten podgląd za pomocą {model} (~{anlas} Anlas)",
   "artist_gallery.preview_queued": "Podgląd dla {tag} dodany do kolejki",
+  "artist_gallery.preview_queued_novelai": "Podgląd dla {tag} dodany do kolejki ({model})",
   "artist_gallery.preview_failed": "Generowanie podglądu nie powiodło się: {error}",
 
   // Gen params modal
@@ -3559,6 +3563,10 @@ const pl: Record<string, string> = {
   "artist_gallery.gen_params.quality": "Jakość",
   "artist_gallery.gen_params.positive_1": "Pozytywny Prompt (Obraz 1)",
   "artist_gallery.gen_params.positive_2": "Pozytywny Prompt (Obraz 2)",
+  "artist_gallery.gen_params.novelai_section": "Podgląd NovelAI",
+  "artist_gallery.gen_params.novelai_note": "Używane, gdy wybrano model NovelAI lub gdy brakuje powyższych lokalnych plików Anima i ustawiono klucz API NovelAI.",
+  "artist_gallery.gen_params.novelai_presets": "Presety",
+  "artist_gallery.gen_params.novelai_presets_value": "Standardowa jakość · Mocne UC",
 
   // Lightbox
   "artist_gallery.lightbox.aria": "Podgląd artysty: {tag}",

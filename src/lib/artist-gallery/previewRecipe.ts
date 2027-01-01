@@ -1,3 +1,18 @@
+import { stripArtistSigil } from "../utils/artistTag.js";
+import { estimateNovelAiCost } from "../utils/novelaiCost.js";
+import {
+  NAI_EFFORT_HIGH,
+  NAI_EFFORT_MEDIUM,
+  NAI_QUALITY_STANDARD,
+  NAI_UC_HEAVY,
+  NOVELAI_DEFAULTS,
+  NOVELAI_MEDIUM_EFFORT,
+  NOVELAI_MODELS,
+  naiV5Variant,
+  novelAiUsesMediumEffort,
+  type NovelAiModelInfo,
+} from "../utils/novelaiModels.js";
+
 /**
  * The exact recipe every CDN artist preview was rendered with.
  *
@@ -40,6 +55,31 @@ export const ARTIST_PREVIEW_RECIPE = {
   delivery: { format: "AVIF", width: 720, height: 926, quality: "80 (4:2:0)" },
 } as const;
 
+/**
+ * NovelAI Diffusion preview recipe used when a NovelAI model is selected or
+ * when the local Anima stack is missing and a NovelAI API key is configured.
+ * Dimensions and step count fit within the Opus 1 MP / 28-step free window.
+ */
+export const NOVELAI_ARTIST_PREVIEW_RECIPE = {
+  width: 832,
+  height: 1216,
+  steps: NOVELAI_DEFAULTS.steps,
+  cfg: 5.0,
+  sampler: NOVELAI_DEFAULTS.sampler,
+  noiseSchedule: NOVELAI_DEFAULTS.noiseSchedule,
+  cfgRescale: NOVELAI_DEFAULTS.cfgRescale,
+  qualityToggle: true,
+  qualityPreset: NAI_QUALITY_STANDARD,
+  ucPreset: NAI_UC_HEAVY,
+  /** `7243057331061028000 mod 2^32`, matching NovelAI's `resolve_seed` fold. */
+  seed: "1773040800",
+  negativePrompt: "nsfw, explicit, sensitive",
+  positivePrompts: [
+    "{artist_tag}, 1girl, solo, hatsune miku, straight-on, cowboy shot, school, serafuku, fence, long sleeves, outdoors, hamburger, eating, blue sky, plant, rating:general",
+    "{artist_tag}, 1girl, solo, umbrella, standing, holding umbrella, mouse girl, mouse ears, mouse tail, raincoat, yellow raincoat, rubber boots, yellow footwear, street, rain, raining, cowboy shot, black hair, long hair, blunt bangs, blunt ends, blue eyes, straight-on, rating:general",
+  ],
+} as const;
+
 export type ArtistPreviewVariant = 1 | 2;
 
 export interface ArtistPreviewStatus {
@@ -48,7 +88,43 @@ export interface ArtistPreviewStatus {
   src?: string;
   /** Recipe model filenames that are not installed. Set only when `state === "unavailable"`. */
   missing?: string[];
+  /** Backend that will handle `⚡ Generate` when `state === "idle"`. */
+  backend?: "anima" | "novelai";
+  /** Human-readable NovelAI model label when `backend === "novelai"`. */
+  modelLabel?: string;
+  /** Estimated Anlas cost when `backend === "novelai"`. */
+  estimatedAnlas?: number;
+  /** True when Opus covers the NovelAI preview at zero Anlas. */
+  freeOnOpus?: boolean;
+  /** True when a NovelAI model is selected without an API key and local Anima is missing. */
+  needsNovelAiKey?: boolean;
 }
+
+export interface ResolveArtistPreviewBackendInput {
+  selectedNovelAiModel: NovelAiModelInfo | null;
+  hasNovelAiKey: boolean;
+  missingAnimaModels: string[];
+  novelAiEffort: string;
+  isOpus: boolean;
+  opusAllowanceEmpty: boolean;
+}
+
+export type ArtistPreviewBackend =
+  | { kind: "anima" }
+  | {
+      kind: "novelai";
+      model: NovelAiModelInfo;
+      effort: typeof NAI_EFFORT_HIGH | typeof NAI_EFFORT_MEDIUM;
+      steps: number;
+      fallback: boolean;
+      estimatedAnlas: number;
+      freeOnOpus: boolean;
+    }
+  | {
+      kind: "unavailable";
+      missing: string[];
+      needsNovelAiKey: boolean;
+    };
 
 /**
  * Substitute the artist tag into a variant's positive prompt.
@@ -61,6 +137,107 @@ export interface ArtistPreviewStatus {
 export function artistPreviewPrompt(tag: string, variant: ArtistPreviewVariant): string {
   const raw = tag.replace(/^@+/, "");
   return ARTIST_PREVIEW_RECIPE.positivePrompts[variant - 1].replace("{artist_tag}", raw);
+}
+
+/**
+ * Format an artist tag for NovelAI preview prompts: strip any leading `@`,
+ * unescape Danbooru punctuation backslashes, and turn underscores into spaces.
+ */
+export function formatNovelAiArtistPreviewTag(tag: string): string {
+  return stripArtistSigil(tag.trim())
+    .replace(/\\([()[\]+-])/g, "$1")
+    .replace(/_/g, " ")
+    .trim();
+}
+
+/** Substitute the NovelAI-formatted artist tag into a variant's positive prompt. */
+export function novelAiArtistPreviewPrompt(
+  tag: string,
+  variant: ArtistPreviewVariant,
+): string {
+  const formatted = formatNovelAiArtistPreviewTag(tag);
+  return NOVELAI_ARTIST_PREVIEW_RECIPE.positivePrompts[variant - 1].replace(
+    "{artist_tag}",
+    formatted,
+  );
+}
+
+/**
+ * Pick which backend handles Artist Gallery preview generation:
+ * active NovelAI model (with key) -> local Anima recipe -> NovelAI V5 Full
+ * fallback (when local Anima files are missing and a key is set) -> unavailable.
+ */
+export function resolveArtistPreviewBackend(
+  input: ResolveArtistPreviewBackendInput,
+): ArtistPreviewBackend {
+  const buildNovelAi = (model: NovelAiModelInfo, fallback: boolean): ArtistPreviewBackend => {
+    const mediumEffort = novelAiUsesMediumEffort(model, input.novelAiEffort);
+    const effort = mediumEffort ? NAI_EFFORT_MEDIUM : NAI_EFFORT_HIGH;
+    const steps = mediumEffort
+      ? NOVELAI_MEDIUM_EFFORT.steps
+      : NOVELAI_ARTIST_PREVIEW_RECIPE.steps;
+    const opusExhausted = naiV5Variant(model.id) !== null && input.opusAllowanceEmpty;
+    const estimatedAnlas = estimateNovelAiCost({
+      width: NOVELAI_ARTIST_PREVIEW_RECIPE.width,
+      height: NOVELAI_ARTIST_PREVIEW_RECIPE.height,
+      steps,
+      nSamples: 1,
+      strength: 1,
+      isOpus: input.isOpus,
+      opusExhausted,
+      vibeEncodes: 0,
+      mediumEffort,
+      preciseReferences: 0,
+    });
+    return {
+      kind: "novelai",
+      model,
+      effort,
+      steps,
+      fallback,
+      estimatedAnlas,
+      freeOnOpus: estimatedAnlas === 0 && input.isOpus,
+    };
+  };
+
+  if (input.selectedNovelAiModel && input.hasNovelAiKey) {
+    return buildNovelAi(input.selectedNovelAiModel, false);
+  }
+  if (input.missingAnimaModels.length === 0) {
+    return { kind: "anima" };
+  }
+  if (input.hasNovelAiKey) {
+    return buildNovelAi(NOVELAI_MODELS[0], true);
+  }
+  return {
+    kind: "unavailable",
+    missing: input.missingAnimaModels,
+    needsNovelAiKey: input.selectedNovelAiModel !== null,
+  };
+}
+
+/** Build the tooltip text for an Artist Gallery `⚡ Generate` button. */
+export function artistPreviewTooltip(
+  st: ArtistPreviewStatus,
+  t: (key: string, params?: Record<string, string | number>) => string,
+): string {
+  if (st.state === "unavailable") {
+    const key = st.needsNovelAiKey
+      ? "artist_gallery.generate_preview_missing_key"
+      : "artist_gallery.generate_preview_missing";
+    return t(key, { models: (st.missing ?? []).join(", ") });
+  }
+  if (st.state === "idle" && st.backend === "novelai") {
+    const model = st.modelLabel ?? "NovelAI";
+    if (st.freeOnOpus) {
+      return t("artist_gallery.generate_preview_title_novelai_free", { model });
+    }
+    return t("artist_gallery.generate_preview_title_novelai_cost", {
+      model,
+      anlas: String(st.estimatedAnlas ?? 0),
+    });
+  }
+  return t("artist_gallery.generate_preview_title");
 }
 
 function basename(filename: string): string {

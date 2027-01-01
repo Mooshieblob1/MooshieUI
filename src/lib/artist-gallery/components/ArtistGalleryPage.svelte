@@ -16,11 +16,18 @@
   import { generation } from "../../stores/generation.svelte.js";
   import { stripArtistSigil } from "../../utils/artistTag.js";
   import { gallery } from "../../stores/gallery.svelte.js";
+  import { novelai } from "../../stores/novelai.svelte.js";
   import { detectArtistsInPrompt } from "../detection.js";
   import { cdnVariantCountOf, imageExtOf, imageIdForVariant } from "../variants.js";
-  import { ARTIST_PREVIEW_RECIPE } from "../previewRecipe.js";
+  import {
+    ARTIST_PREVIEW_RECIPE,
+    NOVELAI_ARTIST_PREVIEW_RECIPE,
+    artistPreviewTooltip,
+  } from "../previewRecipe.js";
   import type { ArtistPreviewStatus, ArtistPreviewVariant } from "../previewRecipe.js";
+  import InfoTip from "../../components/ui/InfoTip.svelte";
   import Skeleton from "../../components/ui/Skeleton.svelte";
+  import Spinner from "../../components/ui/Spinner.svelte";
 
   type ExplorerTab = "artists" | "characters";
 
@@ -100,6 +107,10 @@
   let active = $derived(store.lightboxEntry);
   let activeIndex = $derived(store.lightboxIndex);
   let searchDebounce: number | null = null;
+
+  $effect(() => {
+    if (novelai.apiKeyConfigured) void novelai.ensureSubscription();
+  });
 
   onMount(() => {
     // Also load artist search index in gallery store so the active check has access to the index.
@@ -939,16 +950,17 @@
                   <span class="text-xs text-neutral-500">{locale.t('artist_gallery.no_preview')}</span>
                   <button
                     type="button"
-                    class="rounded border border-neutral-700 bg-neutral-900/90 px-2 py-1 text-[10px] text-neutral-200 transition-colors hover:border-indigo-500 disabled:cursor-not-allowed disabled:opacity-40"
+                    class="inline-flex items-center gap-1 rounded border border-neutral-700 bg-neutral-900/90 px-2 py-1 text-[10px] text-neutral-200 transition-colors hover:border-indigo-500 disabled:cursor-not-allowed disabled:opacity-40"
                     disabled={st.state !== 'idle'}
                     onclick={(e) => { e.stopPropagation(); ongeneratePreview?.(hit.slug, hit.tag, pv); }}
-                    title={st.state === 'unavailable'
-                      ? locale.t('artist_gallery.generate_preview_missing', { models: (st.missing ?? []).join(', ') })
-                      : locale.t('artist_gallery.generate_preview_title')}
+                    title={artistPreviewTooltip(st, (k, p) => locale.t(k, p))}
                   >
-                    {st.state === 'running'
-                      ? locale.t('artist_gallery.generate_preview_running')
-                      : locale.t('artist_gallery.generate_preview_btn')}
+                    {#if st.state === 'running'}
+                      <Spinner size="h-3 w-3" />
+                      {locale.t('artist_gallery.generate_preview_running')}
+                    {:else}
+                      {locale.t('artist_gallery.generate_preview_btn')}
+                    {/if}
                   </button>
                 </div>
               {:else}
@@ -1118,6 +1130,7 @@
   </div>
 
 {#if active}
+  {@const activePreviewVariant: ArtistPreviewVariant = activeVariant >= 2 ? 2 : 1}
   <ArtistLightbox
     entry={active}
     onclose={closeLightbox}
@@ -1129,6 +1142,16 @@
     variant={activeVariant}
     canFlip={activeCanFlip}
     onflip={flipActiveVariant}
+    previewStatus={
+      !active.hasImage && previewStatus
+        ? previewStatus(active.slug, activePreviewVariant)
+        : undefined
+    }
+    ongeneratePreview={
+      !active.hasImage && ongeneratePreview
+        ? () => ongeneratePreview(active.slug, active.tag, activePreviewVariant)
+        : undefined
+    }
   />
 {/if}
 
@@ -1200,6 +1223,23 @@
         <section>
           <h3 class="mb-1 font-medium text-neutral-300">{locale.t('artist_gallery.gen_params.negative')}</h3>
           <p class="rounded bg-neutral-800 px-2 py-1.5 font-mono leading-relaxed text-neutral-200">{ARTIST_PREVIEW_RECIPE.negativePrompt}</p>
+        </section>
+        <section class="border-t border-neutral-800 pt-3">
+          <h3 class="mb-1 flex items-center font-medium text-neutral-300">
+            {locale.t('artist_gallery.gen_params.novelai_section')}
+            <InfoTip text={locale.t('artist_gallery.gen_params.novelai_note')} />
+          </h3>
+          <table class="w-full">
+            <tbody>
+              <tr><td class="py-0.5 pr-4 text-neutral-500">{locale.t('artist_gallery.gen_params.sampler')}</td><td class="text-neutral-200">{NOVELAI_ARTIST_PREVIEW_RECIPE.sampler}</td></tr>
+              <tr><td class="py-0.5 pr-4 text-neutral-500">{locale.t('artist_gallery.gen_params.scheduler')}</td><td class="text-neutral-200">{NOVELAI_ARTIST_PREVIEW_RECIPE.noiseSchedule}</td></tr>
+              <tr><td class="py-0.5 pr-4 text-neutral-500">{locale.t('artist_gallery.gen_params.steps')}</td><td class="text-neutral-200">{NOVELAI_ARTIST_PREVIEW_RECIPE.steps}</td></tr>
+              <tr><td class="py-0.5 pr-4 text-neutral-500">{locale.t('artist_gallery.gen_params.cfg_scale')}</td><td class="text-neutral-200">{NOVELAI_ARTIST_PREVIEW_RECIPE.cfg.toFixed(1)}</td></tr>
+              <tr><td class="py-0.5 pr-4 text-neutral-500">{locale.t('artist_gallery.gen_params.seed')}</td><td class="text-neutral-200">{NOVELAI_ARTIST_PREVIEW_RECIPE.seed}</td></tr>
+              <tr><td class="py-0.5 pr-4 text-neutral-500">{locale.t('artist_gallery.gen_params.resolution')}</td><td class="text-neutral-200">{NOVELAI_ARTIST_PREVIEW_RECIPE.width} × {NOVELAI_ARTIST_PREVIEW_RECIPE.height}</td></tr>
+              <tr><td class="py-0.5 pr-4 text-neutral-500">{locale.t('artist_gallery.gen_params.novelai_presets')}</td><td class="text-neutral-200">{locale.t('artist_gallery.gen_params.novelai_presets_value')}</td></tr>
+            </tbody>
+          </table>
         </section>
       </div>
     </div>

@@ -69,8 +69,10 @@ All image URLs in each shard are absolute, computed at build time from
 
 - `ArtistGalleryPage` accepts artist/character insertion callbacks and optional
   `ongeneratePreview` / `previewStatus` hooks for generating missing previews.
-- The shared preview recipe is exported from `previewRecipe.ts`; use it when
-  matching the CDN previews locally.
+- The shared preview recipe (`ARTIST_PREVIEW_RECIPE`) and the NovelAI preview
+  recipe (`NOVELAI_ARTIST_PREVIEW_RECIPE`, selected automatically when NovelAI
+  is active or when local Anima files are missing and a NovelAI API key is set)
+  are exported from `previewRecipe.ts`.
 - Style Creator consumes the artist index for candidate combinations. Single-artist
   picks become artist favourites with the standard Miku preview; multi-artist picks
   become Artist Styles with the generated thumbnail. Existing single-artist styles

@@ -14,7 +14,17 @@ export { default as ArtistLightbox } from "./components/ArtistLightbox.svelte";
 export { default as ArtistHoverPreview } from "./components/ArtistHoverPreview.svelte";
 export {
   ARTIST_PREVIEW_RECIPE,
+  NOVELAI_ARTIST_PREVIEW_RECIPE,
   artistPreviewPrompt,
+  artistPreviewTooltip,
+  formatNovelAiArtistPreviewTag,
   missingRecipeModels,
+  novelAiArtistPreviewPrompt,
+  resolveArtistPreviewBackend,
 } from "./previewRecipe.js";
-export type { ArtistPreviewStatus, ArtistPreviewVariant } from "./previewRecipe.js";
+export type {
+  ArtistPreviewBackend,
+  ArtistPreviewStatus,
+  ArtistPreviewVariant,
+  ResolveArtistPreviewBackendInput,
+} from "./previewRecipe.js";

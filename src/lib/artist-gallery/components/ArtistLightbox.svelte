@@ -3,9 +3,11 @@
   import type { ArtistEntry, ArtistImage } from "../types.js";
   import { formatPostCount } from "../counts.js";
   import { cachedSrc } from "../imageCache.js";
+  import { artistPreviewTooltip, type ArtistPreviewStatus } from "../previewRecipe.js";
   import { locale } from "../../stores/locale.svelte.js";
   import { generation } from "../../stores/generation.svelte.js";
   import { stripArtistSigil } from "../../utils/artistTag.js";
+  import Spinner from "../../components/ui/Spinner.svelte";
 
   interface Props {
     entry: ArtistEntry;
@@ -23,9 +25,13 @@
     canFlip?: boolean;
     /** Flip the active artist's variant. Routed through the same override path as the grid. */
     onflip?: () => void;
+    /** Status for a missing-CDN-preview artist's locally generated image or button. */
+    previewStatus?: ArtistPreviewStatus;
+    /** Generate a preview for an artist that lacks a CDN image. */
+    ongeneratePreview?: () => void;
   }
 
-  let { entry, onclose, oninsertTag, onprev, onnext, zoomed, ontogglezoom, variant = 1, canFlip = false, onflip }: Props = $props();
+  let { entry, onclose, oninsertTag, onprev, onnext, zoomed, ontogglezoom, variant = 1, canFlip = false, onflip, previewStatus, ongeneratePreview }: Props = $props();
 
   /** Index v2+: variants with confirmed images. Falls back to the v1 primary when absent. */
   const visibleImages = $derived(
@@ -36,14 +42,22 @@
         : []
   );
 
+  /** Total variants for flip math; falls back to 2 while the shard entry loads or local p1 exists. */
+  const variantTotal = $derived(Math.max(visibleImages.length, canFlip ? 2 : 1));
   /** Clamp the requested variant into the available range (1-based). */
   const clampedVariant = $derived(
-    Math.min(Math.max(1, variant), Math.max(1, visibleImages.length)),
+    Math.min(Math.max(1, variant), variantTotal),
   );
-  /** The single image shown for the current variant. */
-  const currentImage = $derived(visibleImages[clampedVariant - 1] ?? visibleImages[0]);
-  /** Total variants for flip math; falls back to 2 while the shard entry loads. */
-  const variantTotal = $derived(Math.max(visibleImages.length, canFlip ? 2 : 1));
+  /** The single CDN image shown for the current variant. */
+  const currentImage = $derived(
+    visibleImages.length > 0
+      ? (visibleImages[Math.min(clampedVariant, visibleImages.length) - 1] ?? visibleImages[0])
+      : undefined,
+  );
+  /** Image URL to display: CDN variant when present, or generated local preview. */
+  const displayImageUrl = $derived(
+    currentImage?.imageUrl || (previewStatus?.state === "ready" ? previewStatus.src ?? "" : ""),
+  );
   /** Variant the flip button switches to (wraps around). */
   const nextVariant = $derived(variantTotal >= 2 ? (clampedVariant % variantTotal) + 1 : clampedVariant);
 
@@ -133,12 +147,12 @@
       </button>
     {/if}
     <div class="flex w-full max-h-[92vh] flex-col items-center gap-3 overflow-y-auto p-4">
-    {#if currentImage}
+    {#if displayImageUrl}
       <div class="flex items-start justify-center">
         <img
-          use:cachedSrc={currentImage.imageUrl}
+          use:cachedSrc={displayImageUrl}
           use:flipImage={{ slug: entry.slug, variant: clampedVariant }}
-          alt="{entry.tag} {currentImage.variantId}"
+          alt="{entry.tag} {currentImage?.variantId ?? `p${clampedVariant}`}"
           class="max-h-[80vh] max-w-[92vw] w-auto rounded-lg border border-neutral-800 object-contain shadow-2xl"
           style="zoom: {zoomed ? 1.5 : 1}; transition: zoom 0.4s cubic-bezier(0.34, 1.56, 0.64, 1); cursor: {zoomed ? 'zoom-out' : 'zoom-in'};"
           onclick={toggleZoom}
@@ -146,9 +160,25 @@
       </div>
     {:else}
       <div
-        class="flex aspect-3/4 w-[60vh] max-w-[92vw] items-center justify-center rounded-lg border border-neutral-800 bg-neutral-900 text-sm text-neutral-500"
+        class="flex aspect-3/4 w-[60vh] max-w-[92vw] flex-col items-center justify-center gap-3 rounded-lg border border-neutral-800 bg-neutral-900 p-4 text-center text-sm text-neutral-500"
       >
-        {locale.t('artist_gallery.lightbox.no_preview')}
+        <span>{locale.t('artist_gallery.lightbox.no_preview')}</span>
+        {#if previewStatus && ongeneratePreview}
+          <button
+            type="button"
+            class="inline-flex items-center gap-1.5 rounded-md border border-neutral-700 bg-neutral-800 px-3 py-1.5 text-xs text-neutral-200 transition-colors hover:border-indigo-500 disabled:cursor-not-allowed disabled:opacity-40"
+            disabled={previewStatus.state !== 'idle'}
+            onclick={ongeneratePreview}
+            title={artistPreviewTooltip(previewStatus, (k, p) => locale.t(k, p))}
+          >
+            {#if previewStatus.state === 'running'}
+              <Spinner size="h-3.5 w-3.5" />
+              {locale.t('artist_gallery.generate_preview_running')}
+            {:else}
+              {locale.t('artist_gallery.generate_preview_btn')}
+            {/if}
+          </button>
+        {/if}
       </div>
     {/if}
 

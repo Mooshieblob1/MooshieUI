@@ -76,12 +76,16 @@ function hasCacheApi(): boolean {
   return typeof caches !== "undefined";
 }
 
+function isLocalImageUrl(url: string): boolean {
+  return url.startsWith("blob:") || url.startsWith("data:");
+}
+
 /**
  * Resolve a CDN image URL to a local blob URL, fetching and caching on first
  * access.  Returns the original URL as a fallback if caching fails.
  */
 export async function fetchCachedArtistImage(url: string): Promise<string> {
-  if (!url) return url;
+  if (!url || isLocalImageUrl(url)) return url;
 
   // Return existing in-memory blob URL from this session.
   const existing = _blobUrlMap.get(url);
@@ -217,11 +221,17 @@ export async function getArtistImageCacheCount(): Promise<number> {
  */
 export function cachedSrc(node: HTMLImageElement, url: string) {
   let active = true;
+  let seq = 0;
 
   async function apply(src: string) {
+    const mySeq = ++seq;
     if (!src) return;
+    if (isLocalImageUrl(src)) {
+      node.src = src;
+      return;
+    }
     const resolved = await fetchCachedArtistImage(src);
-    if (active) node.src = resolved;
+    if (active && mySeq === seq) node.src = resolved;
   }
 
   void apply(url);
