@@ -4100,6 +4100,48 @@ async fn dispatch_command(
                 .map_err(|e| e.to_string())?;
             serde_json::to_value(res).map_err(|e| e.to_string())
         }
+        "novelai_stitch_character_prs" => {
+            let request: crate::novelai::stitch_pr::StitchCharacterPrRequest =
+                serde_json::from_value(args["request"].clone())
+                    .map_err(|e| format!("Invalid stitch request: {}", e))?;
+            let model =
+                crate::novelai::stitch_pr::validate_request(&request).map_err(|e| e.to_string())?;
+            let credential = crate::novelai::resolve_credential(&state, username)
+                .await
+                .map_err(|e| e.to_string())?;
+            let stitch_id = request.stitch_id.trim().to_string();
+
+            let bg_state = Arc::clone(&state);
+            tokio::spawn(async move {
+                let sink = crate::novelai::EventSink::new(
+                    Arc::clone(&bg_state),
+                    #[cfg(feature = "desktop")]
+                    None,
+                );
+                crate::novelai::stitch_pr::run_stitch(bg_state, sink, request, model, credential)
+                    .await;
+            });
+
+            serde_json::to_value(crate::novelai::stitch_pr::StitchPrStartResponse { stitch_id })
+                .map_err(|e| e.to_string())
+        }
+        "novelai_cancel_stitch_pr" => {
+            let stitch_id = args["stitchId"]
+                .as_str()
+                .or_else(|| args["stitch_id"].as_str())
+                .unwrap_or("");
+            crate::novelai::stitch_pr::cancel(stitch_id);
+            Ok(serde_json::json!(null))
+        }
+        "novelai_take_stitch_pr_result" => {
+            let stitch_id = args["stitchId"]
+                .as_str()
+                .or_else(|| args["stitch_id"].as_str())
+                .unwrap_or("");
+            let res = crate::novelai::stitch_pr::take_result(stitch_id.trim())
+                .ok_or_else(|| "Stitched Precise Reference result was not found.".to_string())?;
+            serde_json::to_value(res).map_err(|e| e.to_string())
+        }
         // Cloud voice and video keys follow the NovelAI rule: a named
         // account manages only its own, so these are open to every account.
         "set_cloud_api_key" => {
@@ -11184,6 +11226,9 @@ mod nai_key_tests {
             "novelai_augment",
             "novelai_subscription",
             "novelai_cutout_reference",
+            "novelai_stitch_character_prs",
+            "novelai_cancel_stitch_pr",
+            "novelai_take_stitch_pr_result",
         ] {
             assert_eq!(min_role_for_command(command), UserRole::User);
         }

@@ -1,4 +1,4 @@
-import type { NovelAiSubscription } from "../types/index.js";
+import type { NovelAiSubscription, StitchCharacterPrRequest } from "../types/index.js";
 import {
   deleteNovelaiKey,
   getCachedConfig,
@@ -71,6 +71,25 @@ class NovelAiStore {
   /** Session-only bounded cache of background-cutout base64 PNGs keyed by source image base64. */
   sheetCutouts = $state<Record<string, string>>({});
   private sheetCutoutKeys: string[] = [];
+
+  /** Active temporary Stitch PR background job, if running. */
+  stitchPrJob = $state<{
+    id: string;
+    tabId: string | null;
+    phase: "generating" | "stitching";
+    current: number;
+    total: number;
+    currentLabel: string;
+    labels: string[];
+  } | null>(null);
+
+  /** Latest Stitch PR request for one-click Restitch (session-only, never persisted). */
+  lastStitchPrReplay = $state<{
+    request: StitchCharacterPrRequest;
+    characterIds: (string | null)[];
+    labels: string[];
+    tabId: string | null;
+  } | null>(null);
 
   getSheetCutout(src: string): string | undefined {
     return this.sheetCutouts[src];

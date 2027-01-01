@@ -3,6 +3,7 @@ import { enhancerSessions } from "./enhancerSessions.svelte.js";
 import { enhanceRecipes } from "./enhanceRecipes.svelte.js";
 import { gallery } from "./gallery.svelte.js";
 import { locale } from "./locale.svelte.js";
+import { novelai } from "./novelai.svelte.js";
 import { savedCharacters, type SavedCharacter } from "./savedCharacters.svelte.js";
 import { userScopedKey } from "../utils/ipc.js";
 import type { OpenRouterRecoveryKind } from "../utils/openrouterUi.js";
@@ -17,6 +18,15 @@ import {
   removeDirectorReferencesByImages,
   restoreDirectorReferences,
 } from "../utils/characterPreciseRef.js";
+import {
+  cancelActiveStitchPr,
+  runEnhanceStitchPr,
+  type StitchPrSlotInput,
+} from "../utils/enhanceStitchPr.js";
+import {
+  computeLeftToRightOrder,
+  resolveEnhanceBoxCharacters,
+} from "../utils/enhanceStitchPrLogic.js";
 import {
   effectiveCharacterPreciseReferences,
   matchCharacterCardsInText,
@@ -148,6 +158,18 @@ export interface NaiEnhanceCharacterRow extends NaiEnhanceRow {
   /** The box's own undesired content now, and what applying the row writes there. */
   ucBefore: string;
   ucAfter: string;
+  /** Saved character ID bound to this character box (null when unsaved/removed). */
+  sourceCharacterId: string | null;
+}
+
+export interface StitchSlotPreview {
+  boxIndex: number;
+  characterId: string | null;
+  label: string;
+  card: SavedCharacter | null;
+  hasCardPr: boolean;
+  guideEnabled: boolean;
+  guideRefCount: number;
 }
 
 export interface NaiEnhancePending {
@@ -178,6 +200,10 @@ export interface NaiEnhancePending {
   onApplied?: () => void;
   /** True when applying should preserve active Precise References on the generation panel. */
   preserveActiveRefs?: boolean;
+  /** Generate left-to-right neutral shots on Apply and stitch into one temporary Character PR (2+ characters). */
+  stitchPr: boolean;
+  /** Saved character IDs whose own card PR images should not guide their neutral stitch shot. */
+  disabledStitchGuideIds: string[];
 }
 
 /** Join main + extra prompt boxes with comments stripped, matching `prepareUserPrompts().rawPositive/rawNegative`. */
@@ -353,8 +379,14 @@ export interface ChatAnswerMeta {
   appliedRecipes?: { id: string; name: string; slug: string }[];
   /** Saved character IDs detected in this answer or its prompt request. */
   matchedCharacterIds?: string[];
-  /** Subset of `matchedCharacterIds` unchecked by the user for PR auto-attach on this answer. */
+  /** Subset of matchedCharacterIds unchecked by the user for PR auto-attach on this answer. */
   disabledCharacterRefIds?: string[];
+  /** Explicit per-box saved character ID bindings (indexed by CHAR n). */
+  boxCharacterIds?: (string | null)[];
+  /** Stitch PR enabled for this 2+ character V5 answer. */
+  stitchPr?: boolean;
+  /** Saved character IDs whose card PR guide is unchecked for Stitch PR on this answer. */
+  disabledStitchGuideIds?: string[];
   /** Saved character ID targeted by a direct character-chat answer. */
   characterTargetId?: string;
   /** How a direct character-chat proposal was applied to the card. */
@@ -390,6 +422,7 @@ interface ParkedTabChat {
   input: string;
   references: NaiEnhanceReference[];
   includeExisting: boolean;
+  stitchPr: boolean;
   lastAppliedFingerprint: LiveAppliedFingerprints;
   error: { flow: EnhanceFlow; text: string; recovery?: OpenRouterRecoveryKind | null } | null;
   meta: Record<number, ChatAnswerMeta>;
@@ -463,6 +496,12 @@ class EnhanceChatStore {
   /** General only, not saved: how long a prompt to write, and whether to add artist tags. */
   length = $state<EnhanceLength>("medium");
   includeArtists = $state(false);
+  /**
+   * V5 only: opt-in toggle to generate neutral white-background shots per
+   * character on Apply and stitch them left-to-right into one Character PR
+   * when an Enhance answer produces 2 or more characters.
+   */
+  stitchPr = $state(false);
 
   private openTabIds = new Set<string>();
   private parked = new Map<string, ParkedTabChat>();
@@ -500,6 +539,7 @@ class EnhanceChatStore {
         input: "",
         references: [],
         includeExisting: false,
+        stitchPr: false,
         lastAppliedFingerprint: emptyAppliedFingerprints(),
         error: null,
         meta: {},
@@ -518,6 +558,7 @@ class EnhanceChatStore {
         input: this.input,
         references: this.references,
         includeExisting: this.includeExisting,
+        stitchPr: this.stitchPr,
         lastAppliedFingerprint: { ...this.lastAppliedFingerprint },
         error: this.error,
         meta: this.meta,
@@ -526,6 +567,7 @@ class EnhanceChatStore {
       this.input = restored?.input ?? "";
       this.references = restored?.references ?? [];
       this.includeExisting = restored?.includeExisting ?? false;
+      this.stitchPr = restored?.stitchPr ?? false;
       this.lastAppliedFingerprint = restored
         ? { ...restored.lastAppliedFingerprint }
         : emptyAppliedFingerprints();
@@ -549,6 +591,9 @@ class EnhanceChatStore {
     }
     if (this.sending?.tabId && !this.openTabIds.has(this.sending.tabId)) {
       this.cancelRequest();
+    }
+    if (novelai.stitchPrJob?.tabId && !this.openTabIds.has(novelai.stitchPrJob.tabId)) {
+      cancelActiveStitchPr();
     }
   }
 
@@ -890,6 +935,7 @@ class EnhanceChatStore {
     this.meta = Object.fromEntries(Object.entries(this.meta).filter(([at]) => !gone.has(Number(at))));
     this.lastAppliedFingerprint[flow] = null;
     this.includeExisting = false;
+    if (flow === "nai") this.stitchPr = false;
     if (this.error?.flow === flow) this.error = null;
     if (this.view === "review" || this.view === "memory") this.backToChat();
   }
@@ -1089,7 +1135,7 @@ class EnhanceChatStore {
     }
   }
 
-  /** Toggle whether the active V5 review should attach `characterId`'s Precise References on apply. */
+  /** Toggle whether the active V5 review should attach character PRs on apply. */
   togglePendingCharacterRef(characterId: string): void {
     const p = this.pending;
     if (!p || !p.characterRefIds.includes(characterId)) return;
@@ -1106,6 +1152,175 @@ class EnhanceChatStore {
           ...m,
           disabledCharacterRefIds: p.characterRefIds.filter((id) => !selectedSet.has(id)),
         },
+      };
+    }
+  }
+
+  private resolveStitchCardsAndSlots(opts: {
+    boxes: readonly string[];
+    explicitIds?: readonly (string | null)[];
+    savedNames?: readonly (string | null)[];
+    requestText?: string;
+    disabledGuideIds?: readonly string[];
+    centers?: readonly ({ x: number; y: number } | undefined)[];
+    useCoords?: boolean;
+    displayBoxNumbers?: readonly number[];
+  }): StitchSlotPreview[] {
+    if (opts.boxes.length < 2) return [];
+    const allById = new Map(savedCharacters.characters.map((c) => [c.id, c]));
+    const explicitCards: (SavedCharacter | null)[] = opts.boxes.map((_, i) => {
+      const cid = opts.explicitIds?.[i] ?? null;
+      return cid ? (allById.get(cid) ?? null) : null;
+    });
+    const claimedIds = new Set(
+      explicitCards.filter((c): c is SavedCharacter => c !== null).map((c) => c.id),
+    );
+    const unresolvedIndices: number[] = [];
+    const unresolvedPrompts: string[] = [];
+    const unresolvedNames: (string | null)[] = [];
+    for (let i = 0; i < opts.boxes.length; i++) {
+      if (explicitCards[i]) continue;
+      unresolvedIndices.push(i);
+      unresolvedPrompts.push(opts.boxes[i] ?? "");
+      unresolvedNames.push(opts.savedNames?.[i] ?? null);
+    }
+    const fallbackPool = savedCharacters.currentCharacters.filter((c) => !claimedIds.has(c.id));
+    const fallbackResolved =
+      unresolvedPrompts.length > 0
+        ? resolveEnhanceBoxCharacters(
+            unresolvedPrompts,
+            unresolvedNames,
+            fallbackPool,
+            opts.requestText ? [opts.requestText] : [],
+            (n) => locale.t("prompt_assistant.nai_field_character", { index: String(n) }),
+          )
+        : [];
+    const cardsBySlot: (SavedCharacter | null)[] = [...explicitCards];
+    unresolvedIndices.forEach((origIdx, k) => {
+      const cid = fallbackResolved[k]?.characterId ?? null;
+      cardsBySlot[origIdx] = cid ? (allById.get(cid) ?? null) : null;
+    });
+
+    const disabledSet = new Set(opts.disabledGuideIds ?? []);
+    const order = computeLeftToRightOrder(
+      opts.boxes.map((prompt, i) => ({ prompt, center: opts.centers?.[i] })),
+      Boolean(opts.useCoords),
+    );
+    return order.map((origIdx) => {
+      const card = cardsBySlot[origIdx] ?? null;
+      const boxNumber = opts.displayBoxNumbers?.[origIdx] ?? origIdx + 1;
+      const guideRefCount = card ? effectiveCharacterPreciseReferences(card).length : 0;
+      const hasCardPr = guideRefCount > 0;
+      return {
+        boxIndex: origIdx,
+        characterId: card?.id ?? null,
+        label:
+          card?.name.trim() ||
+          locale.t("prompt_assistant.nai_field_character", { index: String(boxNumber) }),
+        card,
+        hasCardPr,
+        guideEnabled: hasCardPr && !disabledSet.has(card!.id),
+        guideRefCount,
+      };
+    });
+  }
+
+  /** Ordered left-to-right cast preview for Stitch PR on a 2+ character V5 answer. */
+  answerStitchSlots(at: number): StitchSlotPreview[] {
+    const parsed = this.naiFields(at);
+    if (!parsed || parsed.characters.length < 2) return [];
+    const m = this.meta[at];
+    const boxes = parsed.characters;
+    const explicitIds =
+      m?.boxCharacterIds && m.boxCharacterIds.length === boxes.length
+        ? m.boxCharacterIds
+        : undefined;
+    return this.resolveStitchCardsAndSlots({
+      boxes,
+      explicitIds,
+      savedNames: parsed.characterSavedNames,
+      requestText: m?.request?.text,
+      disabledGuideIds: m?.disabledStitchGuideIds,
+    });
+  }
+
+  /** Ordered left-to-right cast preview for Stitch PR inside the active V5 review. */
+  pendingStitchSlots(): StitchSlotPreview[] {
+    const p = this.pending;
+    if (!p) return [];
+    const live = p.characters.filter((c) => !c.removes && c.selected && c.after.trim() !== "");
+    if (live.length < 2) return [];
+    const existingChars = generation.novelaiSettings.characters;
+    return this.resolveStitchCardsAndSlots({
+      boxes: live.map((r) => r.after),
+      explicitIds: live.map((r) => r.sourceCharacterId),
+      disabledGuideIds: p.disabledStitchGuideIds,
+      centers: live.map((r) =>
+        r.targetIndex !== null ? existingChars[r.targetIndex]?.center : undefined,
+      ),
+      useCoords: generation.novelaiSettings.use_coords,
+      displayBoxNumbers: live.map((r, i) => (r.targetIndex ?? i) + 1),
+    });
+  }
+
+  /** Toggle Stitch PR on V5 chat answer `at` (and sync active review if matching). */
+  toggleAnswerStitchPr(at: number): void {
+    const m = this.meta[at] ?? {};
+    const next = !m.stitchPr;
+    this.meta = {
+      ...this.meta,
+      [at]: { ...m, stitchPr: next },
+    };
+    if (this.pending?.answerAt === at) {
+      this.pending = { ...this.pending, stitchPr: next };
+    }
+  }
+
+  /** Toggle Stitch PR inside the active V5 review (and sync its source answer if present). */
+  togglePendingStitchPr(): void {
+    const p = this.pending;
+    if (!p) return;
+    const next = !p.stitchPr;
+    this.pending = { ...p, stitchPr: next };
+    if (p.answerAt !== undefined) {
+      const m = this.meta[p.answerAt] ?? {};
+      this.meta = {
+        ...this.meta,
+        [p.answerAt]: { ...m, stitchPr: next },
+      };
+    }
+  }
+
+  /** Toggle whether `characterId`'s own PR guides its neutral Stitch PR shot on answer `at`. */
+  toggleAnswerStitchGuide(at: number, characterId: string): void {
+    const m = this.meta[at] ?? {};
+    const disabled = new Set(m.disabledStitchGuideIds ?? []);
+    if (disabled.has(characterId)) disabled.delete(characterId);
+    else disabled.add(characterId);
+    const list = [...disabled];
+    this.meta = {
+      ...this.meta,
+      [at]: { ...m, disabledStitchGuideIds: list },
+    };
+    if (this.pending?.answerAt === at) {
+      this.pending = { ...this.pending, disabledStitchGuideIds: list };
+    }
+  }
+
+  /** Toggle whether `characterId`'s own PR guides its neutral Stitch PR shot in active review. */
+  togglePendingStitchGuide(characterId: string): void {
+    const p = this.pending;
+    if (!p) return;
+    const disabled = new Set(p.disabledStitchGuideIds);
+    if (disabled.has(characterId)) disabled.delete(characterId);
+    else disabled.add(characterId);
+    const list = [...disabled];
+    this.pending = { ...p, disabledStitchGuideIds: list };
+    if (p.answerAt !== undefined) {
+      const m = this.meta[p.answerAt] ?? {};
+      this.meta = {
+        ...this.meta,
+        [p.answerAt]: { ...m, disabledStitchGuideIds: list },
       };
     }
   }
@@ -1313,6 +1528,16 @@ class EnhanceChatStore {
     const refCards = this.matchedPreciseRefCards(at);
     const characterRefIds = refCards.map((c) => c.id);
     const selectedCharacterRefIds = characterRefIds.filter((id) => !disabled.has(id));
+    const boxCharacterIds =
+      m?.boxCharacterIds && m.boxCharacterIds.length === parsed.characters.length
+        ? m.boxCharacterIds
+        : resolveEnhanceBoxCharacters(
+            parsed.characters,
+            parsed.characterSavedNames ?? [],
+            savedCharacters.currentCharacters,
+            m?.request?.text ? [m.request.text] : [],
+            (n) => locale.t("prompt_assistant.nai_field_character", { index: String(n) }),
+          ).map((r) => r.characterId);
     return {
       variant,
       language: m?.language ?? resolveNaiLanguage(generation.naiEnhanceLanguage, parsed.base),
@@ -1325,6 +1550,8 @@ class EnhanceChatStore {
       answerAt: at,
       onApplied: undefined,
       preserveActiveRefs: m?.preserveActiveRefs,
+      stitchPr: Boolean(m?.stitchPr && parsed.characters.length >= 2),
+      disabledStitchGuideIds: [...(m?.disabledStitchGuideIds ?? [])],
       base: { before: generation.positivePrompt, after: parsed.base, selected: true },
       uc: { before: generation.negativePrompt, after: parsed.uc, selected: true },
       characters: [
@@ -1340,6 +1567,7 @@ class EnhanceChatStore {
             ucAfter:
               parsed.characterUcs[i] ??
               (m?.clearMissingCharacterUcs ? "" : (target?.box.negative_prompt ?? "")),
+            sourceCharacterId: boxCharacterIds[i] ?? null,
           };
         }),
         // Boxes the answer came back short of. The base prompt it wrote
@@ -1358,6 +1586,7 @@ class EnhanceChatStore {
             removes: true,
             ucBefore: box.negative_prompt ?? "",
             ucAfter: "",
+            sourceCharacterId: null,
           })),
       ],
     };
@@ -1467,6 +1696,8 @@ class EnhanceChatStore {
       characterRefIds: [],
       selectedCharacterRefIds: [],
       preserveActiveRefs: true,
+      stitchPr: false,
+      disabledStitchGuideIds: [],
       base: { before: base, after: base, selected: false },
       uc: { before: uc, after: uc, selected: false },
       characters: enabledBoxes.map(({ box, index }) => ({
@@ -1477,6 +1708,7 @@ class EnhanceChatStore {
         removes: false,
         ucBefore: box.negative_prompt,
         ucAfter: box.negative_prompt,
+        sourceCharacterId: box.source_character_id ?? null,
       })),
     };
     const fields = outfitFields(pending);
@@ -1563,14 +1795,58 @@ class EnhanceChatStore {
           ...chars[row.targetIndex],
           prompt: row.after,
           negative_prompt: row.ucAfter,
+          source_character_id: row.sourceCharacterId ?? undefined,
         };
       } else if (chars.length < novelAiMaxCharacters(generation.checkpoint)) {
-        chars.push({ ...createNovelAiCharacter(), prompt: row.after, negative_prompt: row.ucAfter });
+        chars.push({
+          ...createNovelAiCharacter(),
+          prompt: row.after,
+          negative_prompt: row.ucAfter,
+          source_character_id: row.sourceCharacterId ?? undefined,
+        });
       }
     }
-    generation.updateNovelAiSettings({
-      characters: chars.filter((_, i) => !dropped.has(i)),
-    });
+    const finalChars = chars.filter((_, i) => !dropped.has(i));
+    const enabledEntries = finalChars
+      .map((box, idx) => ({ box, idx }))
+      .filter(({ box }) => box.enabled !== false && box.prompt.trim() !== "");
+    const shouldStitch = Boolean(
+      p.stitchPr &&
+        enabledEntries.length >= 2 &&
+        generation.isNovelAi &&
+        generation.supportsNovelAiPreciseReference &&
+        !p.preserveActiveRefs,
+    );
+
+    let orderedStitchSlots: StitchSlotPreview[] = [];
+    if (shouldStitch) {
+      orderedStitchSlots = this.resolveStitchCardsAndSlots({
+        boxes: enabledEntries.map((e) => e.box.prompt),
+        explicitIds: enabledEntries.map((e) => e.box.source_character_id ?? null),
+        disabledGuideIds: p.disabledStitchGuideIds,
+        centers: enabledEntries.map((e) => e.box.center),
+        useCoords: generation.novelaiSettings.use_coords,
+      });
+      const reorderedEntries = orderedStitchSlots.map((slot) => ({
+        box: {
+          ...enabledEntries[slot.boxIndex].box,
+          source_character_id:
+            slot.characterId ?? enabledEntries[slot.boxIndex].box.source_character_id ?? undefined,
+        },
+      }));
+      reorderedEntries.forEach(({ box }, k) => {
+        const nextBox = { ...box };
+        if (!generation.novelaiSettings.use_coords) {
+          nextBox.center = {
+            x: Number(((k + 0.5) / reorderedEntries.length).toFixed(2)),
+            y: 0.5,
+          };
+        }
+        finalChars[enabledEntries[k].idx] = nextBox;
+      });
+    }
+
+    generation.updateNovelAiSettings({ characters: finalChars });
     // After the rows, so the avoids land on the undesired content the answer
     // wrote rather than being overwritten by it.
     if (this.curate) generation.applyNovelAiCurate();
@@ -1578,7 +1854,50 @@ class EnhanceChatStore {
     this.lastAppliedFingerprint.nai = livePromptFingerprint("nai", this.livePromptSnapshot());
     this.includeExisting = false;
 
-    if (generation.isNovelAi && generation.supportsNovelAiPreciseReference && this.snapshot && !p.preserveActiveRefs) {
+    if (shouldStitch && this.snapshot) {
+      const pruned = pruneUnrelatedAttachedCharacterReferences(new Set(), {
+        pruneUnlinkedCharacterRefs: true,
+      });
+      if (pruned.length > 0) {
+        this.snapshot.removedCharacterRefs = [
+          ...(this.snapshot.removedCharacterRefs ?? []),
+          ...pruned,
+        ];
+      }
+      const applySnap = this.snapshot;
+      const applyTabId = this.activeTabId;
+      const stitchInputSlots: StitchPrSlotInput[] = orderedStitchSlots.map((slot, k) => {
+        const liveBox = finalChars[enabledEntries[k].idx];
+        return {
+          label:
+            slot.card?.name.trim() ||
+            locale.t("prompt_assistant.nai_field_character", { index: String(k + 1) }),
+          boxPrompt: liveBox.prompt,
+          boxNegative: liveBox.negative_prompt,
+          card: slot.card,
+          useGuidePr: slot.guideEnabled,
+        };
+      });
+      void runEnhanceStitchPr({
+        slots: stitchInputSlots,
+        tabId: applyTabId,
+        isTabStillActive: () =>
+          !applyTabId || !this.activeTabId || this.activeTabId === applyTabId,
+        onAttachImage: (image) => {
+          if (this.snapshot === applySnap && applySnap) {
+            applySnap.addedDirectorRefImages = [
+              ...(applySnap.addedDirectorRefImages ?? []),
+              image,
+            ];
+          }
+        },
+      });
+    } else if (
+      generation.isNovelAi &&
+      generation.supportsNovelAiPreciseReference &&
+      this.snapshot &&
+      !p.preserveActiveRefs
+    ) {
       const promptChanged = p.base.selected || p.characters.some((c) => c.selected);
       const byId = new Map(savedCharacters.characters.map((c) => [c.id, c]));
       const cards = p.selectedCharacterRefIds
@@ -1695,6 +2014,7 @@ class EnhanceChatStore {
    * conversation keeps the answer: it can be applied again from there.
    */
   undo(): void {
+    cancelActiveStitchPr();
     const snap = this.snapshot;
     if (snap) {
       const prev = snap.curate;
