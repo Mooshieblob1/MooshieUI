@@ -117,6 +117,8 @@ export interface NaiPromptContext {
   ragContext?: string;
   /** Request structured JSON output instead of labelled plain-text sections. */
   structuredJson?: boolean;
+  /** Instruct multi-character output for left-to-right stitched Precise Reference. */
+  stitchPr?: boolean;
   /**
    * Non-empty live prompt boxes passed as loose context when `existing` is null
    * (i.e. "Include current prompt" is not ticked). Never emits `(empty)`.
@@ -704,6 +706,22 @@ Rules:
 - Put only literal in-image lettering inside "text" (separate bubbles/signs with a blank line).
 - If this is a chat question with no prompt edit requested, put your answer in "reply" and leave "base_tags" and "base_prose" as "".`;
 
+function stitchPrDirective(
+  enabled: boolean | undefined,
+  structuredJson: boolean | undefined,
+): string {
+  if (!enabled) return "";
+  const savedBindingLine = structuredJson
+    ? `- Inside each entry of "characters", when that character corresponds to an entry in SAVED CHARACTERS, include "saved_character": "<exact saved character name>" (or "" for original or unnamed characters).`
+    : `- Immediately after each CHAR n (and its CHAR n UC if present), when that character corresponds to an entry in SAVED CHARACTERS, emit a line: CHAR n SAVED: <exact saved character name> (using the exact name from SAVED CHARACTERS). Omit that line for original or unnamed characters not in SAVED CHARACTERS.`;
+  return `MULTI-CHARACTER STITCHED REFERENCE (when there are 2 or more characters)
+- Order CHAR 1, CHAR 2, ... strictly from left to right as the characters appear in the image composition.
+- Give matching horizontal placement cues in both the BASE prose and each CHAR n box (for example: on the left, in the center, on the right; or first from left, second from left, third from left for 4 or more).
+- Keep each character's core visual identity anchors (gender, hair, eyes, body, signature features) and their scene outfit inside their own CHAR n box, and list the other characters' distinctive garments and traits in CHAR n UC so every box strictly adheres to its character in the combined reference image.
+${savedBindingLine}
+- For a single character or a no-human scene, write the prompt normally and ignore these multi-character stitch rules.`;
+}
+
 /**
  * The V5 system prompt split into its static ~4.7k-token specification prefix
  * (eligible for prompt caching on Anthropic and OpenRouter Anthropic models)
@@ -714,6 +732,7 @@ export function naiRewriteSystemPromptParts(ctx: NaiPromptContext): { cached: st
   const outputBlock = ctx.structuredJson ? JSON_OUTPUT_CONTRACT : OUTPUT_CONTRACT;
   const liveBlock = ctx.existing ? "" : livePromptContextBlock(ctx.livePrompt, !!ctx.inSession);
   const hasLivePrompt = liveBlock !== "";
+  const stitchBlock = stitchPrDirective(ctx.stitchPr, ctx.structuredJson);
 
   if (tier === "full") {
     const cached = [
@@ -729,6 +748,7 @@ export function naiRewriteSystemPromptParts(ctx: NaiPromptContext): { cached: st
       .join("\n\n");
     const dynamic = [
       ctx.savedCharacters ?? "",
+      stitchBlock,
       ctx.ragContext ?? "",
       liveBlock,
       sourceFidelity(ctx.existing, ctx.references.length > 0, !!ctx.inSession, hasLivePrompt),
@@ -766,6 +786,7 @@ export function naiRewriteSystemPromptParts(ctx: NaiPromptContext): { cached: st
     .join("\n\n");
   const dynamic = [
     ctx.savedCharacters ?? "",
+    stitchBlock,
     ctx.ragContext ?? "",
     liveBlock,
     sourceFidelity(ctx.existing, ctx.references.length > 0, !!ctx.inSession, hasLivePrompt),

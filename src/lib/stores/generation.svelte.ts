@@ -4471,10 +4471,11 @@ class GenerationStore {
         steps: this.novelAiFaceDetailSteps,
       },
       multi_char_pr: { ...this.novelaiSettings.multi_char_pr },
-      characters: characters.map((c) => ({
-        ...c,
-        prompt: translatePromptWeightSyntax(c.prompt, "novelai"),
-        negative_prompt: translatePromptWeightSyntax(c.negative_prompt, "novelai"),
+      characters: characters.map(({ prompt, negative_prompt, center, enabled }) => ({
+        prompt: translatePromptWeightSyntax(prompt, "novelai"),
+        negative_prompt: translatePromptWeightSyntax(negative_prompt, "novelai"),
+        center,
+        enabled,
       })),
       model: this.checkpoint,
       action,

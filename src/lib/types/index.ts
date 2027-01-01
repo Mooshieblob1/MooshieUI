@@ -138,6 +138,8 @@ export interface NovelAiCharacter {
   /** Normalised 0..1 grid centre. Only sent when `use_coords` is on. */
   center: NovelAiCoord;
   enabled: boolean;
+  /** Frontend-only provenance: saved MooshieUI character id bound to this box. */
+  source_character_id?: string;
 }
 
 export interface NovelAiVibe {
@@ -206,6 +208,52 @@ export interface NovelAiDirectorReference {
   sheet_y?: number | null;
   /** Relative size fraction (`0.20..1.35`) on the combined multi-character sheet. */
   sheet_scale?: number | null;
+  /** Frontend-only: temporary stitched PR generated on Enhance apply. */
+  stitched_temporary?: boolean;
+  /** Frontend-only: ordered saved character ids (or null for unsaved) in a stitched PR. */
+  stitched_character_ids?: (string | null)[];
+  /** Frontend-only: ordered character labels in a stitched PR. */
+  stitched_character_labels?: string[];
+}
+
+export interface StitchCharacterShot {
+  label: string;
+  positive_prompt: string;
+  negative_prompt: string;
+  character_prompt?: string | null;
+  character_negative?: string | null;
+  guide_references: NovelAiDirectorReference[];
+}
+
+export interface StitchCharacterPrRequest {
+  stitch_id: string;
+  model: string;
+  steps: number;
+  cfg: number;
+  sampler: string;
+  noise_schedule: string;
+  cfg_rescale: number;
+  quality_toggle: boolean;
+  quality_preset: number;
+  uc_preset: number;
+  legacy_uc: boolean;
+  shots: StitchCharacterShot[];
+}
+
+export interface StitchPrStatusEvent {
+  stitch_id: string;
+  phase: "generating" | "stitching" | "done" | "cancelled" | "error";
+  current: number;
+  total: number;
+  label: string;
+  error?: string | null;
+}
+
+export interface StitchPrResult {
+  image: string;
+  width: number;
+  height: number;
+  count: number;
 }
 
 /**
