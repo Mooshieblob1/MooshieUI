@@ -1,5 +1,33 @@
 # Changelog
 
+## What's New in v2.4.33
+
+### Characters & NovelAI
+- **Enhance multi-character Stitch PR**: added an opt-in **Stitch PR** toggle in NovelAI V5 Enhance (composer, 2+ character answer cards, and Review panel) that generates neutral full-body shots on white and stitches characters left to right into one temporary Character Precise Reference, with 1-to-1 saved character box binding, **Restitch**, and live progress with Cancel and Undo.
+- **Character + sheet options modal**: **Create character + sheet** and **Character + sheet** now keep scene, pose, and action text out of turnaround sheets, and open a modal to choose **3-view** (`1216 x 832`) or **4-view** (`1408 x 704`) layouts, prompt chunks, Artist Styles, artist tags, and optional Style Precise References.
+
+### ComfyUI v0.50.0 Nodes & Upscaling
+- **EasyCache, Torch Compile, and Seamless tiling**: added ComfyUI v0.50.0+ **EasyCache** (with **EasyCache reuse threshold**), **Torch Compile** (`inductor (default)` and `cudagraphs` backends), and **Seamless tiling** (`Off`, `Both`, `X`, `Y`) for image workflows, plus **EasyCache** and **Torch Compile** for local video workflows.
+- **1-click local Remove background**: added **Remove background** in Gallery (tile menu and bulk **Process**), Image Editor top bar (undoable layer edit), and MCP (`remove_background`) using ComfyUI v0.50.0+ `RemoveBackground` / BiRefNet with in-app **Download BiRefNet**.
+- **Multi-ControlNet stacking**: click **+ Add ControlNet** in the ControlNet panel to stack up to 4 independent ControlNet layers (**Layer 1** to **Layer 4**), each with its own toggle, intent/model/preprocessor, reference image or **Gallery** picker, strength slider, and start%/end% range.
+- **Kandinsky ImageSR 2.0**: added **Kandinsky ImageSR 2.0** tiled diffusion super-resolution (1x to 4x) in the Refiner panel and Gallery bulk upscale with **Creativity** (0 to 8), **Tile size**, in-app **Download Kandinsky ImageSR 2.0 (~4.0 GB)**, and MCP `upscale_image` (`method: "kandinsky_sr"`).
+
+### Video Generation
+- **1-click Extend video and clip merge**: right-click a gallery video tile or open its player and pick **Extend video** to extract the final frame into Video mode and stitch the continuation via **Merge with previous clip**.
+- **Context Windows**: added ComfyUI native **Context Windows** (**Window frames** and **Overlap frames**) on local **MiniMax H3**, **LTX-2.5**, and **Wan 2.2** so longer clips fit cleanly in VRAM.
+- **Wan 2.2 Audio Lip-Sync (S2V)**: added local **Audio Lip-Sync (S2V)** mode under **Wan 2.2** (16 fps lip-synced video up to 15 s from **Lip-sync audio** and wav2vec2 **Audio encoder**) plus **Send voice to local Wan S2V** on voice takes in **Anime Scenes**.
+
+### Music Generation
+- **ACE Music V1 Flash and YuE2 bridge**: added local **ACE Music V1 Flash** (up to 600 s, Flash INT8 `6.44 GiB` download, ABC score planning, and **Source recording** SheetSage2 transcription) with an optional **Render with YuE2** bridge into a **YuE2 renderer checkpoint**.
+- **ACE-Step 1.5 audio editing, timbre, and LoRAs**: added **Generation mode** (**Original**, **Cover**, **Repaint** with **Start (s)**/**End (s)**, and **Extend** with **Extend (+s)**), optional **Reference timbre**, and up to 10 **Music LoRAs**, plus full MCP `generate_music` parity.
+
+### Gallery, UX & MCP
+- **Gallery bulk Process**: added a **Process** menu to the Gallery multi-select bar for sequential **Upscale / Refine** (**SeedVR2**, **ImageSR 2.0**, or **Upscale model**), **Remove Background**, and **Tag Images** (with **Copy tags**).
+- **Per-model parameter memory, Command palette, and Prompt Diff**: added **Remember parameters per model** (on by default in **Settings > Quality Tags**, 200-entry LRU with toast **Reset to defaults**), global **Command palette** (`Ctrl+K` / `Cmd+K`, bound as **Open command palette**), and the **Diff** toggle in the bottom panel **Prompts** tab.
+- **MCP semantic search and interrogation**: added `semantic_search_gallery` (local CLIP search by query or reference image) and headless `interrogate_image` (`tags` / `describe`), alongside `seamless_tiling`, `remove_background`, `kandinsky_sr`, and `ace_music_flash`.
+
+---
+
 ## What's New in v2.4.32
 
 ### Characters & NovelAI
