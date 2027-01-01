@@ -49,6 +49,7 @@ export interface CharacterPreciseReferenceData {
   strength?: number;
   fidelity?: number;
   galleryFilename?: string;
+  framing?: "full_body" | "upper_body" | "portrait" | "sheet";
 }
 
 /** Structural slice of a character card read by Precise Reference helpers. */

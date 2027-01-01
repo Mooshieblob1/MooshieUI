@@ -1,5 +1,12 @@
 import type { NovelAiSubscription, StitchCharacterPrRequest } from "../types/index.js";
 import {
+  deleteStitchPrCacheEntry,
+  loadStitchPrCache,
+  saveStitchPrCacheEntry,
+  STITCH_PR_CACHE_MAX,
+  type CachedStitchEntry,
+} from "../utils/stitchPrCache.js";
+import {
   deleteNovelaiKey,
   getCachedConfig,
   getConfig,
@@ -83,13 +90,75 @@ class NovelAiStore {
     labels: string[];
   } | null>(null);
 
-  /** Latest Stitch PR request for one-click Restitch (session-only, never persisted). */
+  /** Latest Stitch PR request/slots for one-click Restitch (session-only, never persisted). */
   lastStitchPrReplay = $state<{
     request: StitchCharacterPrRequest;
+    slots?: Array<{
+      label: string;
+      boxPrompt: string;
+      boxNegative: string;
+      characterId: string | null;
+      useGuidePr: boolean;
+      isDirectCanon: boolean;
+      canonTag: string | null;
+    }>;
     characterIds: (string | null)[];
     labels: string[];
     tabId: string | null;
   } | null>(null);
+
+  /** Combined multi-character Stitch PR image cache hydrated from IndexedDB. */
+  stitchPrCache = $state<Record<string, CachedStitchEntry>>({});
+  private stitchCacheKeys: string[] = [];
+  private stitchCacheHydrated = false;
+
+  hydrateStitchCache(): void {
+    if (this.stitchCacheHydrated || typeof indexedDB === "undefined") return;
+    this.stitchCacheHydrated = true;
+    void loadStitchPrCache().then((entries) => {
+      if (entries.length === 0) return;
+      const merged: Record<string, CachedStitchEntry> = { ...this.stitchPrCache };
+      for (const entry of entries) {
+        if (!merged[entry.key] || entry.updatedAt > merged[entry.key].updatedAt) {
+          merged[entry.key] = entry;
+        }
+      }
+      const sortedKeys = Object.values(merged)
+        .sort((a, b) => a.updatedAt - b.updatedAt)
+        .map((e) => e.key);
+      while (sortedKeys.length > STITCH_PR_CACHE_MAX) {
+        const drop = sortedKeys.shift();
+        if (drop) delete merged[drop];
+      }
+      this.stitchCacheKeys = sortedKeys;
+      this.stitchPrCache = merged;
+    });
+  }
+
+  getCachedStitch(key: string): CachedStitchEntry | null {
+    if (!this.stitchCacheHydrated) this.hydrateStitchCache();
+    return this.stitchPrCache[key] ?? null;
+  }
+
+  setCachedStitch(entry: CachedStitchEntry): void {
+    const next = { ...this.stitchPrCache, [entry.key]: entry };
+    this.stitchCacheKeys = [...this.stitchCacheKeys.filter((k) => k !== entry.key), entry.key];
+    while (this.stitchCacheKeys.length > STITCH_PR_CACHE_MAX) {
+      const evicted = this.stitchCacheKeys.shift();
+      if (evicted) delete next[evicted];
+    }
+    this.stitchPrCache = next;
+    void saveStitchPrCacheEntry(entry);
+  }
+
+  deleteCachedStitch(key: string): void {
+    if (!this.stitchPrCache[key]) return;
+    const next = { ...this.stitchPrCache };
+    delete next[key];
+    this.stitchCacheKeys = this.stitchCacheKeys.filter((k) => k !== key);
+    this.stitchPrCache = next;
+    void deleteStitchPrCacheEntry(key);
+  }
 
   getSheetCutout(src: string): string | undefined {
     return this.sheetCutouts[src];

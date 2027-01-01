@@ -82,6 +82,19 @@ export interface CharacterPreciseReference {
   fidelity?: number;
   /** Persisted gallery filename when sourced from a gallery or generated image, for full-res export. */
   galleryFilename?: string;
+  /** Original generation framing preset when created by MooshieUI. */
+  framing?: CharacterRefFraming;
+}
+
+/** Stitch-only individual full-body reference saved for multi-character Stitch PR. */
+export interface CharacterStitchReference {
+  /** Downscaled thumbnail data URL for Character Edit / Stitch UI preview. */
+  thumbnail: string;
+  /** Reference-sized WebP data URL reused ONLY when stitching multiple characters. */
+  reference: string;
+  /** Whether created automatically during Stitch PR or explicitly set by the user. */
+  source?: "generated" | "manual";
+  updatedAt: number;
 }
 
 /** In-flight portrait or reference generation claim tied to a card. */
@@ -92,6 +105,13 @@ export interface CharacterImageClaim {
   enablePr?: boolean;
   framing?: CharacterRefFraming;
 }
+
+const VALID_REF_FRAMINGS = new Set<CharacterRefFraming>([
+  "full_body",
+  "upper_body",
+  "portrait",
+  "sheet",
+]);
 
 const VALID_REF_DESCRIPTIONS = new Set<string>([
   NAI_REF_CHARACTER,
@@ -136,6 +156,11 @@ export interface SavedCharacter {
    * picture (`reference ?? thumbnail`).
    */
   preciseReferences?: CharacterPreciseReference[];
+  /**
+   * Stitch-only individual neutral reference reused across multi-character
+   * Stitch PR runs. Never attached as a regular Precise Reference.
+   */
+  stitchReference?: CharacterStitchReference;
   /**
    * The card this one is a variant of (another outfit or look of the same
    * character), or null for a character of its own. Always a top-level card:
@@ -200,6 +225,25 @@ function sanitizeRefNumber(value: unknown, min: number, max: number, fallback: n
     : fallback;
 }
 
+function sanitizeRefFraming(value: unknown): CharacterRefFraming | undefined {
+  return typeof value === "string" && VALID_REF_FRAMINGS.has(value as CharacterRefFraming)
+    ? (value as CharacterRefFraming)
+    : undefined;
+}
+
+function sanitizeStitchReference(raw: unknown, fallbackNow: number): CharacterStitchReference | undefined {
+  if (!raw || typeof raw !== "object") return undefined;
+  const r = raw as Record<string, unknown>;
+  const thumb = typeof r.thumbnail === "string" && r.thumbnail.startsWith("data:image/") ? r.thumbnail : null;
+  const ref = typeof r.reference === "string" && r.reference.startsWith("data:image/") ? r.reference : null;
+  const image = ref ?? thumb;
+  const thumbnail = thumb ?? ref;
+  if (!image || !thumbnail) return undefined;
+  const source = r.source === "manual" ? "manual" : "generated";
+  const updatedAt = typeof r.updatedAt === "number" && Number.isFinite(r.updatedAt) ? r.updatedAt : fallbackNow;
+  return { thumbnail, reference: image, source, updatedAt };
+}
+
 function sanitizePreciseReferences(raw: unknown): CharacterPreciseReference[] {
   if (!Array.isArray(raw)) return [];
   const out: CharacterPreciseReference[] = [];
@@ -213,6 +257,7 @@ function sanitizePreciseReferences(raw: unknown): CharacterPreciseReference[] {
     const thumbnail = thumb ?? ref;
     if (!image || !thumbnail) continue;
     const galleryFilename = sanitizeGalleryFilename(r.galleryFilename);
+    const framing = sanitizeRefFraming(r.framing);
     out.push({
       id: typeof r.id === "string" && r.id ? r.id : newId(),
       thumbnail,
@@ -221,6 +266,7 @@ function sanitizePreciseReferences(raw: unknown): CharacterPreciseReference[] {
       strength: sanitizeRefNumber(r.strength, 0, 5, 1.0),
       fidelity: sanitizeRefNumber(r.fidelity, 0, 1, 1.0),
       ...(galleryFilename ? { galleryFilename } : {}),
+      ...(framing ? { framing } : {}),
     });
   }
   return out;
@@ -235,6 +281,7 @@ function sanitize(raw: unknown): SavedCharacter | null {
   if (!c.name.trim() || !c.architecture) return null;
   const now = Date.now();
   const preciseReferences = sanitizePreciseReferences(c.preciseReferences);
+  const stitchReference = sanitizeStitchReference(c.stitchReference, now);
   const thumbnail = typeof c.thumbnail === "string" && c.thumbnail.startsWith("data:image/") ? c.thumbnail : null;
   const thumbnailGalleryFilename = thumbnail ? sanitizeGalleryFilename(c.thumbnailGalleryFilename) : undefined;
   return {
@@ -248,6 +295,7 @@ function sanitize(raw: unknown): SavedCharacter | null {
     ...(thumbnailGalleryFilename ? { thumbnailGalleryFilename } : {}),
     usePreciseReference: typeof c.usePreciseReference === "boolean" ? c.usePreciseReference : false,
     ...(preciseReferences.length > 0 ? { preciseReferences } : {}),
+    ...(stitchReference ? { stitchReference } : {}),
     parentId: typeof c.parentId === "string" && c.parentId ? c.parentId : null,
     memory: sanitizeMemory(c.memory),
     ...(typeof c.expression === "string" && c.expression.trim() ? { expression: c.expression.trim().slice(0, 200) } : {}),
@@ -280,6 +328,7 @@ export interface NewCharacter {
   thumbnailGalleryFilename?: string;
   usePreciseReference?: boolean;
   preciseReferences?: CharacterPreciseReference[];
+  stitchReference?: CharacterStitchReference;
   parentId?: string | null;
   memory?: CharacterMemoryFile[];
 }
@@ -391,6 +440,7 @@ class SavedCharactersStore {
       for (let n = 2; taken.has(name.toLowerCase()); n++) name = `${item.name.trim()} ${n}`;
       taken.add(name.toLowerCase());
       const cleanRefs = item.preciseReferences ? sanitizePreciseReferences(item.preciseReferences) : [];
+      const cleanStitchRef = item.stitchReference ? sanitizeStitchReference(item.stitchReference, now) : undefined;
       const thumbnail = item.thumbnail ?? null;
       const thumbnailGalleryFilename = thumbnail ? sanitizeGalleryFilename(item.thumbnailGalleryFilename) : undefined;
       created.push({
@@ -404,6 +454,7 @@ class SavedCharactersStore {
         ...(thumbnailGalleryFilename ? { thumbnailGalleryFilename } : {}),
         usePreciseReference: typeof item.usePreciseReference === "boolean" ? item.usePreciseReference : false,
         ...(cleanRefs.length > 0 ? { preciseReferences: cleanRefs } : {}),
+        ...(cleanStitchRef ? { stitchReference: cleanStitchRef } : {}),
         parentId: item.parentId ?? null,
         memory: item.memory ? cloneMemory(item.memory) : [],
         createdAt: now,
@@ -560,6 +611,25 @@ class SavedCharactersStore {
   }
 
   /**
+   * Set or clear card `id`'s stitch-only individual character reference.
+   * Never attaches to `director_references` and never bumps `updatedAt`.
+   */
+  setStitchReference(id: string, stitchRef: CharacterStitchReference | null): void {
+    const card = this.characters.find((c) => c.id === id);
+    if (!card) return;
+    const clean = stitchRef ? sanitizeStitchReference(stitchRef, Date.now()) : undefined;
+    if (!clean && !card.stitchReference) return;
+    this.characters = this.characters.map((c) => {
+      if (c.id !== id) return c;
+      const next: SavedCharacter = { ...c };
+      if (clean) next.stitchReference = clean;
+      else delete next.stitchReference;
+      return next;
+    });
+    this.saveSettings();
+  }
+
+  /**
    * Append one or more Precise Reference images onto card `id` (up to `NOVELAI_MAX_DIRECTOR_REFERENCES`),
    * deduplicating exact reference data URLs. Does not bump `updatedAt`.
    */
@@ -572,6 +642,7 @@ class SavedCharactersStore {
       strength?: number;
       fidelity?: number;
       galleryFilename?: string;
+      framing?: CharacterRefFraming;
     }>,
     opts?: { enablePr?: boolean },
   ): { added: CharacterPreciseReference[]; duplicates: number; hitCap: boolean } {
@@ -596,6 +667,7 @@ class SavedCharactersStore {
         continue;
       }
       const cleanGallery = sanitizeGalleryFilename(item.galleryFilename);
+      const cleanFraming = sanitizeRefFraming(item.framing);
       const entry: CharacterPreciseReference = {
         id: newId(),
         thumbnail: item.thumbnail,
@@ -604,6 +676,7 @@ class SavedCharactersStore {
         strength: sanitizeRefNumber(item.strength, 0, 5, 1.0),
         fidelity: sanitizeRefNumber(item.fidelity, 0, 1, 1.0),
         ...(cleanGallery ? { galleryFilename: cleanGallery } : {}),
+        ...(cleanFraming ? { framing: cleanFraming } : {}),
       };
       nextRefs.push(entry);
       added.push(entry);
@@ -875,6 +948,9 @@ class SavedCharactersStore {
       memory: cloneMemory(c.memory),
       ...(c.preciseReferences
         ? { preciseReferences: c.preciseReferences.map((r) => ({ ...r })) }
+        : {}),
+      ...(c.stitchReference
+        ? { stitchReference: { ...c.stitchReference } }
         : {}),
     }));
   }
@@ -1265,6 +1341,7 @@ class SavedCharactersStore {
         ...c,
         reference: null,
         preciseReferences: undefined,
+        stitchReference: undefined,
       }));
       try {
         localStorage.setItem(

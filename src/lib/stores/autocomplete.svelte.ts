@@ -56,6 +56,10 @@ class AutocompleteStore {
   private _aliasFirstChar: Map<string, SearchEntry[]> = new Map();
   /** Normalized known tag names + aliases for spell-check membership tests. */
   private _knownTagSet: Set<string> = new Set();
+  /** Normalized category-4 character tags + aliases. */
+  private _characterTagSet: Set<string> = new Set();
+  /** Normalized category-3 copyright/series tags + aliases. */
+  private _copyrightTagSet: Set<string> = new Set();
   /** Bumps every rebuild so a stale chunked build can abort itself. */
   private _indexVersion = 0;
   private _isAnima = false;
@@ -82,13 +86,18 @@ class AutocompleteStore {
     nameBuckets: Map<string, SearchEntry[]>,
     aliasBuckets: Map<string, SearchEntry[]>,
     knownSet: Set<string>,
+    characterSet: Set<string>,
+    copyrightSet: Set<string>,
   ): SearchEntry {
     const nameLower = tag.n.toLowerCase();
     const aliasesLower = tag.a ? tag.a.map((alias) => alias.toLowerCase()) : [];
     const entry: SearchEntry = { tag, nameLower, aliasesLower };
 
     if (nameLower.length > 0) {
-      knownSet.add(this.normalizeQuery(nameLower));
+      const normName = this.normalizeQuery(nameLower);
+      knownSet.add(normName);
+      if (tag.c === 4) characterSet.add(normName);
+      else if (tag.c === 3) copyrightSet.add(normName);
       const key = nameLower.charAt(0);
       let bucket = nameBuckets.get(key);
       if (!bucket) {
@@ -102,7 +111,10 @@ class AutocompleteStore {
       const seen = new Set<string>();
       for (const alias of aliasesLower) {
         if (alias.length === 0) continue;
-        knownSet.add(this.normalizeQuery(alias));
+        const normAlias = this.normalizeQuery(alias);
+        knownSet.add(normAlias);
+        if (tag.c === 4) characterSet.add(normAlias);
+        else if (tag.c === 3) copyrightSet.add(normAlias);
         const key = alias.charAt(0);
         if (seen.has(key)) continue;
         seen.add(key);
@@ -131,16 +143,27 @@ class AutocompleteStore {
     const nameBuckets = new Map<string, SearchEntry[]>();
     const aliasBuckets = new Map<string, SearchEntry[]>();
     const knownSet = new Set<string>();
+    const characterSet = new Set<string>();
+    const copyrightSet = new Set<string>();
 
     if (tags.length <= SYNC_THRESHOLD) {
       const entries: SearchEntry[] = new Array(tags.length);
       for (let i = 0; i < tags.length; i++) {
-        entries[i] = this.indexOne(tags[i], nameBuckets, aliasBuckets, knownSet);
+        entries[i] = this.indexOne(
+          tags[i],
+          nameBuckets,
+          aliasBuckets,
+          knownSet,
+          characterSet,
+          copyrightSet,
+        );
       }
       this._searchEntries = entries;
       this._nameFirstChar = nameBuckets;
       this._aliasFirstChar = aliasBuckets;
       this._knownTagSet = knownSet;
+      this._characterTagSet = characterSet;
+      this._copyrightTagSet = copyrightSet;
       return;
     }
 
@@ -150,7 +173,14 @@ class AutocompleteStore {
       if (version !== this._indexVersion) return;
       const end = Math.min(start + CHUNK, tags.length);
       for (let i = start; i < end; i++) {
-        entries[i] = this.indexOne(tags[i], nameBuckets, aliasBuckets, knownSet);
+        entries[i] = this.indexOne(
+          tags[i],
+          nameBuckets,
+          aliasBuckets,
+          knownSet,
+          characterSet,
+          copyrightSet,
+        );
       }
       if (end < tags.length) {
         setTimeout(() => buildChunk(end), 0);
@@ -161,8 +191,18 @@ class AutocompleteStore {
       this._nameFirstChar = nameBuckets;
       this._aliasFirstChar = aliasBuckets;
       this._knownTagSet = knownSet;
+      this._characterTagSet = characterSet;
+      this._copyrightTagSet = copyrightSet;
     };
     buildChunk(0);
+  }
+
+  get characterTagSet(): ReadonlySet<string> {
+    return this._characterTagSet;
+  }
+
+  get copyrightTagSet(): ReadonlySet<string> {
+    return this._copyrightTagSet;
   }
 
   private setTags(tags: TagEntry[]) {

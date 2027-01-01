@@ -40,15 +40,20 @@
     type MemoryChange,
   } from "../../utils/characterMemory.js";
   import { effectiveCharacterPreciseReferences } from "../../utils/characterPreciseRefLogic.js";
+  import { resolveCharacterStitchSource } from "../../utils/enhanceStitchPrLogic.js";
   import { exportCharacterImage } from "../../utils/characterImageExport.js";
   import {
     blobsToCharacterImages,
+    outputImagesToBlobs,
     outputImagesToCharacterImages,
     readImageBlobsFromClipboard,
     tauriDropFiles,
     tauriPathsToFiles,
   } from "../../utils/characterReferenceInput.js";
-  import { currentImageToCharacterThumbnail } from "../../utils/characterThumbnail.js";
+  import {
+    blobToCharacterStitchReference,
+    currentImageToCharacterThumbnail,
+  } from "../../utils/characterThumbnail.js";
   import { PRECISE_REFERENCE_COST } from "../../utils/novelaiCost.js";
   import {
     NAI_REF_OUTFIT,
@@ -130,9 +135,11 @@
   let nameDraft = $state("");
   let importInput = $state<HTMLInputElement | null>(null);
   let refFileInput = $state<HTMLInputElement | null>(null);
-  let refPickerOpen = $state(false);
+  let stitchFileInput = $state<HTMLInputElement | null>(null);
+  let pickerTarget = $state<"ref" | "stitch" | null>(null);
   let refDragOver = $state(false);
   let refBusy = $state(false);
+  let stitchBusy = $state(false);
   let zoomedItem = $state<{
     src: string;
     name: string;
@@ -146,6 +153,7 @@
   );
   const liveRefs = $derived(liveCard.preciseReferences ?? []);
   const effectiveRefs = $derived(effectiveCharacterPreciseReferences(liveCard));
+  const resolvedStitchSource = $derived(resolveCharacterStitchSource(liveCard));
   const showReferences = $derived(
     character.architecture === NOVELAI_ARCHITECTURE ||
       generation.isNovelAi ||
@@ -455,7 +463,7 @@
   }
 
   async function addRefFromGallery(images: OutputImage[]) {
-    refPickerOpen = false;
+    pickerTarget = null;
     if (images.length === 0 || refBusy) return;
     refBusy = true;
     try {
@@ -580,9 +588,61 @@
     });
   }
 
+  async function setStitchRefFromBlob(blob: Blob) {
+    if (stitchBusy) return;
+    stitchBusy = true;
+    try {
+      const imgs = await blobToCharacterStitchReference(blob);
+      if (!imgs) {
+        gallery.showToast(locale.t("generation.novelai.reference.toast_failed"), "error");
+        return;
+      }
+      savedCharacters.setStitchReference(liveCard.id, {
+        thumbnail: imgs.thumbnail,
+        reference: imgs.reference,
+        source: "manual",
+        updatedAt: Date.now(),
+      });
+      gallery.showToast(locale.t("characters.references.stitch_updated"), "success");
+    } finally {
+      stitchBusy = false;
+    }
+  }
+
+  async function addStitchRefFromClipboard() {
+    const blobs = await readImageBlobsFromClipboard();
+    if (blobs.length === 0) {
+      gallery.showToast(locale.t("common.no_clipboard_image"), "info");
+      return;
+    }
+    await setStitchRefFromBlob(blobs[0]);
+  }
+
+  async function addStitchRefFromGallery(images: OutputImage[]) {
+    pickerTarget = null;
+    if (images.length === 0 || stitchBusy) return;
+    const blobs = await outputImagesToBlobs([images[0]]);
+    if (blobs.length === 0) {
+      gallery.showToast(locale.t("generation.novelai.reference.toast_failed"), "error");
+      return;
+    }
+    await setStitchRefFromBlob(blobs[0]);
+  }
+
+  function clearStitchRef() {
+    const prev = liveCard.stitchReference ? { ...liveCard.stitchReference } : null;
+    if (!prev) return;
+    savedCharacters.setStitchReference(liveCard.id, null);
+    gallery.showToast(locale.t("characters.references.stitch_cleared"), "info", {
+      actionLabel: locale.t("characters.undo"),
+      onAction: () => savedCharacters.setStitchReference(liveCard.id, prev),
+      durationMs: 6000,
+    });
+  }
+
   $effect(() => {
     const handler = (event: ClipboardEvent) => {
-      if (tab !== "references" || !showReferences || refPickerOpen || zoomedItem || refBusyOrFull) return;
+      if (tab !== "references" || !showReferences || pickerTarget !== null || zoomedItem || refBusyOrFull) return;
       const el = event.target as HTMLElement | null;
       if (el && (el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.isContentEditable)) return;
       event.preventDefault();
@@ -602,7 +662,7 @@
         zoomedItem = null;
         return;
       }
-      if (refPickerOpen) return;
+      if (pickerTarget !== null) return;
       close();
     };
     document.addEventListener("keydown", onKey);
@@ -796,7 +856,7 @@
             <button
               type="button"
               class="text-indigo-400 hover:text-indigo-300"
-              onclick={() => { refPickerOpen = true; }}
+              onclick={() => { pickerTarget = "ref"; }}
             >{locale.t("generation.novelai.reference.from_gallery")}</button>
             <span class="text-neutral-700">|</span>
             <button
@@ -986,6 +1046,113 @@
               {locale.t("characters.references.empty")}
             </div>
           {/if}
+
+          <div class="mt-1 border-t border-neutral-800/80 pt-3 flex flex-col gap-2">
+            <div class="flex items-center gap-2">
+              <span class="inline-flex items-center gap-1.5 text-xs font-medium text-neutral-200">
+                {locale.t("characters.references.stitch_title")}
+                <InfoTip text={locale.t("characters.references.stitch_tip")} />
+              </span>
+              {#if resolvedStitchSource}
+                <span class="ml-auto text-[11px] text-neutral-400">
+                  {locale.t(
+                    resolvedStitchSource.kind === "saved_stitch"
+                      ? liveCard.stitchReference?.source === "manual"
+                        ? "characters.references.stitch_custom"
+                        : "characters.references.stitch_saved"
+                      : "characters.references.stitch_from_frontal",
+                  )}
+                </span>
+              {/if}
+            </div>
+
+            {#if resolvedStitchSource}
+              <div class="rounded-lg border border-neutral-800 bg-neutral-900/50 p-2.5 flex items-center gap-3">
+                <button
+                  type="button"
+                  class="shrink-0 w-14 h-14 rounded overflow-hidden border border-neutral-800 hover:border-indigo-500/70 cursor-zoom-in {CHECKERBOARD_CLASS}"
+                  title={locale.t("generation.novelai.reference.zoom")}
+                  onclick={() => {
+                    zoomedItem = {
+                      src: resolvedStitchSource.reference,
+                      name: liveCard.name,
+                      kind: "reference",
+                    };
+                  }}
+                >
+                  <img src={resolvedStitchSource.thumbnail} alt="" class="w-full h-full object-cover" />
+                </button>
+                <div class="flex flex-wrap items-center gap-2 text-[11px]">
+                  <button
+                    type="button"
+                    disabled={stitchBusy}
+                    class="text-emerald-400/90 hover:text-emerald-300 disabled:opacity-45"
+                    onclick={() => void addStitchRefFromClipboard()}
+                  >{locale.t("generation.image.ctrl_v_paste")}</button>
+                  <span class="text-neutral-700">|</span>
+                  <button
+                    type="button"
+                    disabled={stitchBusy}
+                    class="text-neutral-300 hover:text-white disabled:opacity-45"
+                    onclick={() => stitchFileInput?.click()}
+                  >{locale.t("generation.image.select_image")}</button>
+                  <span class="text-neutral-700">|</span>
+                  <button
+                    type="button"
+                    disabled={stitchBusy}
+                    class="text-indigo-400 hover:text-indigo-300 disabled:opacity-45"
+                    onclick={() => { pickerTarget = "stitch"; }}
+                  >{locale.t("generation.novelai.reference.from_gallery")}</button>
+                </div>
+                {#if liveCard.stitchReference}
+                  <button
+                    type="button"
+                    class="ml-auto shrink-0 px-2 py-0.5 text-[11px] rounded text-neutral-400 hover:text-red-400 hover:bg-neutral-800"
+                    onclick={clearStitchRef}
+                  >{locale.t("characters.references.stitch_clear")}</button>
+                {/if}
+              </div>
+            {:else}
+              <div class="rounded-lg border border-dashed border-neutral-800 bg-neutral-950/40 px-3 py-2 flex flex-wrap items-center gap-2 text-[11px]">
+                <span class="text-neutral-500">{locale.t("characters.references.stitch_empty")}</span>
+                <div class="ml-auto flex items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={stitchBusy}
+                    class="text-emerald-400/90 hover:text-emerald-300 disabled:opacity-45"
+                    onclick={() => void addStitchRefFromClipboard()}
+                  >{locale.t("generation.image.ctrl_v_paste")}</button>
+                  <span class="text-neutral-700">|</span>
+                  <button
+                    type="button"
+                    disabled={stitchBusy}
+                    class="text-neutral-300 hover:text-white disabled:opacity-45"
+                    onclick={() => stitchFileInput?.click()}
+                  >{locale.t("generation.image.select_image")}</button>
+                  <span class="text-neutral-700">|</span>
+                  <button
+                    type="button"
+                    disabled={stitchBusy}
+                    class="text-indigo-400 hover:text-indigo-300 disabled:opacity-45"
+                    onclick={() => { pickerTarget = "stitch"; }}
+                  >{locale.t("generation.novelai.reference.from_gallery")}</button>
+                </div>
+              </div>
+            {/if}
+            <input
+              bind:this={stitchFileInput}
+              type="file"
+              accept="image/*"
+              class="hidden"
+              aria-hidden="true"
+              tabindex="-1"
+              onchange={(e) => {
+                const picked = e.currentTarget.files?.[0];
+                if (picked) void setStitchRefFromBlob(picked);
+                e.currentTarget.value = "";
+              }}
+            />
+          </div>
         </div>
       {:else if tab === "details" || !showMemory}
         <div class="min-h-0 flex-1 overflow-y-auto flex flex-col gap-3">
@@ -1289,14 +1456,21 @@
   </div>
 </div>
 
-{#if refPickerOpen}
+{#if pickerTarget !== null}
   <GalleryPickerModal
     open={true}
-    multiple
-    max={Math.max(1, NOVELAI_MAX_DIRECTOR_REFERENCES - liveRefs.length)}
-    title={locale.t("generation.novelai.reference.gallery_pick_title")}
-    onselect={(images) => void addRefFromGallery(images)}
-    onclose={() => { refPickerOpen = false; }}
+    multiple={pickerTarget === "ref"}
+    max={pickerTarget === "ref" ? Math.max(1, NOVELAI_MAX_DIRECTOR_REFERENCES - liveRefs.length) : 1}
+    title={locale.t(
+      pickerTarget === "stitch"
+        ? "characters.references.stitch_gallery_title"
+        : "generation.novelai.reference.gallery_pick_title",
+    )}
+    onselect={(images) =>
+      pickerTarget === "stitch"
+        ? void addStitchRefFromGallery(images)
+        : void addRefFromGallery(images)}
+    onclose={() => { pickerTarget = null; }}
   />
 {/if}
 

@@ -4119,9 +4119,15 @@ async fn dispatch_command(
                     .map_err(|e| format!("Invalid stitch request: {}", e))?;
             let model =
                 crate::novelai::stitch_pr::validate_request(&request).map_err(|e| e.to_string())?;
-            let credential = crate::novelai::resolve_credential(&state, username)
-                .await
-                .map_err(|e| e.to_string())?;
+            let credential = if crate::novelai::stitch_pr::needs_generation(&request) {
+                Some(
+                    crate::novelai::resolve_credential(&state, username)
+                        .await
+                        .map_err(|e| e.to_string())?,
+                )
+            } else {
+                None
+            };
             let stitch_id = request.stitch_id.trim().to_string();
 
             let bg_state = Arc::clone(&state);

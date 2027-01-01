@@ -712,8 +712,9 @@ function stitchPrDirective(
 ): string {
   if (!enabled) return "";
   const savedBindingLine = structuredJson
-    ? `- Inside each entry of "characters", when that character corresponds to an entry in SAVED CHARACTERS, include "saved_character": "<exact saved character name>" (or "" for original or unnamed characters).`
-    : `- Immediately after each CHAR n (and its CHAR n UC if present), when that character corresponds to an entry in SAVED CHARACTERS, emit a line: CHAR n SAVED: <exact saved character name> (using the exact name from SAVED CHARACTERS). Omit that line for original or unnamed characters not in SAVED CHARACTERS.`;
+    ? `- Inside each entry of "characters", when that character corresponds to an entry in SAVED CHARACTERS, include "saved_character": "<exact saved character name>" (or "" for original or unnamed characters). Also include "canon_character": true ONLY when that character is an established existing canon character depicted in their standard canon look (set false or omit for original characters, unnamed characters, or alternate/AU variants of a canon character).`
+    : `- Immediately after each CHAR n (and its CHAR n UC if present), when that character corresponds to an entry in SAVED CHARACTERS, emit a line: CHAR n SAVED: <exact saved character name> (using the exact name from SAVED CHARACTERS). Omit that line for original or unnamed characters not in SAVED CHARACTERS.
+- If CHAR n is an established existing canon character depicted in their standard canon look (not an original character and not an alternate/AU variant), also emit a line: CHAR n CANON: true.`;
   return `MULTI-CHARACTER STITCHED REFERENCE (when there are 2 or more characters)
 - Order CHAR 1, CHAR 2, ... strictly from left to right as the characters appear in the image composition.
 - Give matching horizontal placement cues in both the BASE prose and each CHAR n box (for example: on the left, in the center, on the right; or first from left, second from left, third from left for 4 or more).

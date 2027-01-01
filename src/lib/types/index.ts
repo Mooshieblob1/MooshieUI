@@ -223,6 +223,7 @@ export interface StitchCharacterShot {
   character_prompt?: string | null;
   character_negative?: string | null;
   guide_references: NovelAiDirectorReference[];
+  preexisting_image?: string | null;
 }
 
 export interface StitchCharacterPrRequest {
@@ -254,6 +255,7 @@ export interface StitchPrResult {
   width: number;
   height: number;
   count: number;
+  shot_images?: (string | null)[];
 }
 
 /**

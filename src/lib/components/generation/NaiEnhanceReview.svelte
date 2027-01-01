@@ -87,16 +87,22 @@
       );
   });
   const cardNameById = $derived(new Map(savedCharacters.characters.map((c) => [c.id, c.name])));
-  const stitchSlots = $derived(
+  const stitchPlan = $derived(
     generation.isNovelAi && generation.supportsNovelAiPreciseReference
-      ? enhanceChat.pendingStitchSlots()
-      : [],
+      ? enhanceChat.pendingStitchPlan()
+      : null,
   );
-  const stitchActive = $derived(Boolean(pending?.stitchPr && stitchSlots.length >= 2));
+  const stitchSlots = $derived(stitchPlan?.slots ?? []);
+  const stitchSkippedCanon = $derived(Boolean(pending?.stitchPr && stitchPlan?.allDirectCanon));
+  const stitchActive = $derived(
+    Boolean(pending?.stitchPr && !stitchPlan?.allDirectCanon && stitchSlots.length >= 2),
+  );
   const stitchEstAnlas = $derived(
     stitchActive
       ? estimateStitchPrAnlas({
           guideRefCounts: stitchSlots.map((s) => (s.guideEnabled ? s.guideRefCount : 0)),
+          reusedSlots: stitchSlots.map((s) => s.reusesImage),
+          skipAll: Boolean(stitchPlan?.cachedHit || stitchPlan?.allDirectCanon),
           steps: generation.steps,
           isOpus: novelai.isOpus,
           opusExhausted: Boolean(naiV5Variant(generation.checkpoint)) && novelai.opusAllowanceEmpty,
@@ -309,20 +315,44 @@
               <input
                 type="checkbox"
                 class="accent-indigo-500"
-                checked={stitchActive}
+                checked={Boolean(pending.stitchPr)}
                 onchange={() => enhanceChat.togglePendingStitchPr()}
               />
               {locale.t("prompt_assistant.nai_stitch_pr")}
             </label>
             <InfoTip text={locale.t("prompt_assistant.nai_stitch_pr_tip")} />
           </span>
-          {#if stitchActive}
+          {#if stitchSkippedCanon}
+            <span class="inline-flex items-center gap-1 text-[11px] text-neutral-400">
+              <span>{locale.t("prompt_assistant.nai_stitch_pr_canon_skipped")}</span>
+              <InfoTip text={locale.t("prompt_assistant.nai_stitch_pr_canon_skipped_tip")} />
+            </span>
+          {:else if stitchActive}
             <div class="flex flex-wrap items-center gap-1">
               {#each stitchSlots as slot, idx (`${slot.boxIndex}:${slot.characterId ?? idx}`)}
                 {#if idx > 0}
                   <span class="text-neutral-500" aria-hidden="true">→</span>
                 {/if}
-                {#if slot.hasCardPr && slot.card}
+                {#if slot.reusesImage && slot.stitchSource}
+                  <span class="inline-flex items-center gap-1 px-1 py-0.5 text-neutral-200">
+                    <span class="tabular-nums text-neutral-500">{idx + 1}.</span>
+                    <img src={slot.stitchSource.thumbnail} alt="" class="h-4 w-4 rounded-sm object-cover" />
+                    <span>{slot.label}</span>
+                    <span class="text-[10px] text-emerald-300/80">
+                      ({locale.t(
+                        slot.stitchSource.kind === "saved_stitch"
+                          ? "prompt_assistant.nai_stitch_pr_saved_ref"
+                          : "prompt_assistant.nai_stitch_pr_frontal_ref",
+                      )})
+                    </span>
+                  </span>
+                {:else if slot.isDirectCanon}
+                  <span class="inline-flex items-center gap-1 px-1 py-0.5 text-neutral-300">
+                    <span class="tabular-nums text-neutral-500">{idx + 1}.</span>
+                    <span>{slot.label}</span>
+                    <span class="text-[10px] text-neutral-500">({locale.t("prompt_assistant.nai_stitch_pr_canon")})</span>
+                  </span>
+                {:else if slot.hasCardPr && slot.card}
                   {@const guideCard = slot.card}
                   <label
                     class="inline-flex cursor-pointer items-center gap-1 rounded border px-1.5 py-0.5 transition-colors {slot.guideEnabled
@@ -350,8 +380,10 @@
                 {/if}
               {/each}
             </div>
-            <span class="ml-auto text-[10px] tabular-nums text-neutral-400">
-              {locale.t("prompt_assistant.nai_stitch_pr_est", { anlas: String(stitchEstAnlas) })}
+            <span class="ml-auto text-[10px] tabular-nums {stitchPlan?.cachedHit ? 'text-emerald-300/90' : 'text-neutral-400'}">
+              {stitchPlan?.cachedHit
+                ? locale.t("prompt_assistant.nai_stitch_pr_cached")
+                : locale.t("prompt_assistant.nai_stitch_pr_est", { anlas: String(stitchEstAnlas) })}
             </span>
           {/if}
         </div>

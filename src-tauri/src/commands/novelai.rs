@@ -220,7 +220,11 @@ pub async fn novelai_stitch_character_prs(
     request: novelai::stitch_pr::StitchCharacterPrRequest,
 ) -> Result<novelai::stitch_pr::StitchPrStartResponse, AppError> {
     let model = novelai::stitch_pr::validate_request(&request)?;
-    let credential = novelai::resolve_credential(state.inner(), None).await?;
+    let credential = if novelai::stitch_pr::needs_generation(&request) {
+        Some(novelai::resolve_credential(state.inner(), None).await?)
+    } else {
+        None
+    };
     let stitch_id = request.stitch_id.trim().to_string();
 
     let bg_state = Arc::clone(state.inner());

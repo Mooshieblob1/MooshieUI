@@ -7,7 +7,7 @@ import { gallery } from "../stores/gallery.svelte.js";
 import { generation } from "../stores/generation.svelte.js";
 import { locale } from "../stores/locale.svelte.js";
 import { novelai } from "../stores/novelai.svelte.js";
-import type { SavedCharacter } from "../stores/savedCharacters.svelte.js";
+import { savedCharacters, type SavedCharacter } from "../stores/savedCharacters.svelte.js";
 import type {
   NovelAiDirectorReference,
   StitchCharacterPrRequest,
@@ -25,8 +25,18 @@ import {
   clampCharacterReferenceFidelity,
   clampCharacterReferenceStrength,
 } from "./characterPreciseRefLogic.js";
-import { characterReferenceBase64 } from "./characterThumbnail.js";
-import { buildNeutralFullBodyShotPrompt } from "./enhanceStitchPrLogic.js";
+import {
+  base64PngToCharacterStitchReference,
+  characterReferenceBase64,
+} from "./characterThumbnail.js";
+import {
+  buildNeutralFullBodyShotPrompt,
+  buildStitchCacheKey,
+  fnv1a64Hex,
+  isAllDirectCanonCast,
+  resolveCharacterStitchSource,
+  type ResolvedCharacterStitchSource,
+} from "./enhanceStitchPrLogic.js";
 import { ipcListen } from "./ipc.js";
 import {
   NAI_REF_CHARACTER,
@@ -41,6 +51,9 @@ export interface StitchPrSlotInput {
   boxNegative: string;
   card: SavedCharacter | null;
   useGuidePr: boolean;
+  isDirectCanon: boolean;
+  canonTag: string | null;
+  stitchSource: ResolvedCharacterStitchSource | null;
 }
 
 let activeUnlisten: (() => void) | null = null;
@@ -54,6 +67,90 @@ function stopListening(): void {
 
 function nextStitchId(): string {
   return `stitch-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+}
+
+function extractBareBase64(dataUrlOrB64: string): string {
+  const trimmed = dataUrlOrB64.trim();
+  if (!trimmed.startsWith("data:")) return trimmed;
+  const comma = trimmed.indexOf(",");
+  return comma === -1 ? trimmed : trimmed.slice(comma + 1).trim();
+}
+
+function currentStitchCanvasMode(): "bucket" | "letterbox" {
+  return generation.novelAiModel?.preciseReferenceFidelity ? "letterbox" : "bucket";
+}
+
+function computeGuideFingerprint(card: SavedCharacter | null, guideEnabled: boolean): string | null {
+  if (!card || !guideEnabled) return null;
+  const refs = effectiveCharacterPreciseReferences(card);
+  if (refs.length === 0) return null;
+  return `g:${fnv1a64Hex(refs.map((r) => r.reference || r.thumbnail).join("|"))}`;
+}
+
+function computeCacheKeyForSlots(
+  slots: readonly StitchPrSlotInput[],
+  canvasMode: "bucket" | "letterbox",
+): string {
+  const byId = new Map(savedCharacters.characters.map((c) => [c.id, c]));
+  return buildStitchCacheKey(
+    slots.map((slot) => {
+      const liveCard = slot.card ? (byId.get(slot.card.id) ?? slot.card) : null;
+      const source = liveCard ? resolveCharacterStitchSource(liveCard) : slot.stitchSource;
+      return {
+        cardId: liveCard?.id ?? null,
+        stitchSourceFingerprint: source?.fingerprint ?? null,
+        isDirectCanon: slot.isDirectCanon,
+        canonTag: slot.canonTag,
+        boxPrompt: slot.boxPrompt,
+        cardPrompt: liveCard?.prompt ?? null,
+        guideEnabled: slot.useGuidePr,
+        guideFingerprint: computeGuideFingerprint(liveCard, slot.useGuidePr),
+      };
+    }),
+    canvasMode,
+  );
+}
+
+function toReplaySlots(slots: readonly StitchPrSlotInput[]) {
+  return slots.map((s) => ({
+    label: s.label,
+    boxPrompt: s.boxPrompt,
+    boxNegative: s.boxNegative,
+    characterId: s.card?.id ?? null,
+    useGuidePr: s.useGuidePr,
+    isDirectCanon: s.isDirectCanon,
+    canonTag: s.canonTag,
+  }));
+}
+
+function attachCombinedStitchToGeneration(opts: {
+  image: string;
+  characterIds: (string | null)[];
+  labels: string[];
+}): void {
+  const kept = generation.novelaiSettings.director_references.filter(
+    (r) =>
+      !r.stitched_temporary &&
+      (r.source_character_id === undefined ||
+        novelAiReferenceBaseType(r.description) === NAI_REF_STYLE),
+  );
+  const stitchedEntry: NovelAiDirectorReference = {
+    image: opts.image,
+    description: NAI_REF_CHARACTER,
+    strength: 1.0,
+    fidelity: 1.0,
+    enabled: true,
+    auto_attached: true,
+    stitched_temporary: true,
+    stitched_character_ids: opts.characterIds,
+    stitched_character_labels: opts.labels,
+  };
+  const nextRefs = [...kept, stitchedEntry].slice(0, NOVELAI_MAX_DIRECTOR_REFERENCES);
+  generation.updateNovelAiSettings({
+    director_references: nextRefs,
+    vibes: [],
+  });
+  generation.saveSettings();
 }
 
 async function encodeSlotGuideRefs(
@@ -98,6 +195,8 @@ export function cancelActiveStitchPr(): void {
 
 async function startStitchRequest(params: {
   request: StitchCharacterPrRequest;
+  slots: readonly StitchPrSlotInput[];
+  canvasMode: "bucket" | "letterbox";
   characterIds: (string | null)[];
   labels: string[];
   tabId: string | null;
@@ -107,18 +206,21 @@ async function startStitchRequest(params: {
   cancelActiveStitchPr();
 
   const stitchId = params.request.stitch_id;
-  const total = params.request.shots.length;
+  const totalToGenerate = params.request.shots.filter(
+    (s) => !s.preexisting_image || !s.preexisting_image.trim(),
+  ).length;
   novelai.stitchPrJob = {
     id: stitchId,
     tabId: params.tabId,
-    phase: "generating",
-    current: 1,
-    total,
-    currentLabel: params.labels[0] ?? "",
+    phase: totalToGenerate > 0 ? "generating" : "stitching",
+    current: totalToGenerate > 0 ? 1 : params.request.shots.length,
+    total: totalToGenerate > 0 ? totalToGenerate : params.request.shots.length,
+    currentLabel: totalToGenerate > 0 ? (params.labels[0] ?? "") : "",
     labels: params.labels,
   };
   novelai.lastStitchPrReplay = {
     request: params.request,
+    slots: toReplaySlots(params.slots),
     characterIds: params.characterIds,
     labels: params.labels,
     tabId: params.tabId,
@@ -183,35 +285,52 @@ async function startStitchRequest(params: {
             const res = await novelaiTakeStitchPrResult(stitchId);
             if (novelai.stitchPrJob?.id !== stitchId) return;
             cleanup();
+
+            // Persist each newly generated individual pre-stitched shot onto its non-canon saved card.
+            if (Array.isArray(res.shot_images)) {
+              const now = Date.now();
+              for (let i = 0; i < params.slots.length; i++) {
+                const slot = params.slots[i];
+                const shotB64 = res.shot_images[i];
+                if (!shotB64 || !slot?.card || slot.isDirectCanon) continue;
+                const liveCard = savedCharacters.characters.find((c) => c.id === slot.card!.id);
+                if (!liveCard) continue;
+                // Keep manual custom stitch references intact unless explicitly replaced/cleared.
+                if (liveCard.stitchReference?.source === "manual") continue;
+                const imgs = await base64PngToCharacterStitchReference(shotB64);
+                if (!imgs) continue;
+                savedCharacters.setStitchReference(liveCard.id, {
+                  thumbnail: imgs.thumbnail,
+                  reference: imgs.reference,
+                  source: "generated",
+                  updatedAt: now,
+                });
+              }
+            }
+
+            // Store the combined stitch in the position-keyed cache after card stitch references settle.
+            const finalCacheKey = computeCacheKeyForSlots(params.slots, params.canvasMode);
+            novelai.setCachedStitch({
+              key: finalCacheKey,
+              image: res.image,
+              width: res.width,
+              height: res.height,
+              characterIds: [...params.characterIds],
+              labels: [...params.labels],
+              updatedAt: Date.now(),
+            });
+
             if (params.isTabStillActive && !params.isTabStillActive()) {
               return;
             }
             if (!generation.isNovelAi || !generation.supportsNovelAiPreciseReference) {
               return;
             }
-            const kept = generation.novelaiSettings.director_references.filter(
-              (r) =>
-                !r.stitched_temporary &&
-                (r.source_character_id === undefined ||
-                  novelAiReferenceBaseType(r.description) === NAI_REF_STYLE),
-            );
-            const stitchedEntry: NovelAiDirectorReference = {
+            attachCombinedStitchToGeneration({
               image: res.image,
-              description: NAI_REF_CHARACTER,
-              strength: 1.0,
-              fidelity: 1.0,
-              enabled: true,
-              auto_attached: true,
-              stitched_temporary: true,
-              stitched_character_ids: params.characterIds,
-              stitched_character_labels: params.labels,
-            };
-            const nextRefs = [...kept, stitchedEntry].slice(0, NOVELAI_MAX_DIRECTOR_REFERENCES);
-            generation.updateNovelAiSettings({
-              director_references: nextRefs,
-              vibes: [],
+              characterIds: params.characterIds,
+              labels: params.labels,
             });
-            generation.saveSettings();
             params.onAttachImage?.(res.image);
             gallery.showToast(
               locale.t("generation.novelai.reference.stitch_ready", {
@@ -248,7 +367,8 @@ async function startStitchRequest(params: {
 
 /**
  * Build neutral full-body shot requests for `slots` (ordered left-to-right),
- * invoke the backend stitcher, and attach the combined temporary `Character`
+ * reuse any cached combined stitch or per-character stitch/frontal references,
+ * invoke the backend stitcher when needed, and attach the combined `Character`
  * Precise Reference image upon completion.
  */
 export async function runEnhanceStitchPr(params: {
@@ -256,29 +376,87 @@ export async function runEnhanceStitchPr(params: {
   tabId: string | null;
   isTabStillActive?: () => boolean;
   onAttachImage?: (image: string) => void;
+  forceFresh?: boolean;
 }): Promise<boolean> {
   if (params.slots.length < 2) return false;
+  if (isAllDirectCanonCast(params.slots)) return false;
   if (!generation.isNovelAi || !generation.supportsNovelAiPreciseReference) return false;
   const model = generation.novelAiModel;
   if (!model) return false;
 
+  const canvasMode = currentStitchCanvasMode();
+  const characterIds = params.slots.map((s) => s.card?.id ?? null);
+  const labels = params.slots.map((s) => s.label);
+  const cacheKey = computeCacheKeyForSlots(params.slots, canvasMode);
+
+  if (!params.forceFresh) {
+    const cached = novelai.getCachedStitch(cacheKey);
+    if (cached) {
+      if (!params.isTabStillActive || params.isTabStillActive()) {
+        attachCombinedStitchToGeneration({
+          image: cached.image,
+          characterIds,
+          labels,
+        });
+        params.onAttachImage?.(cached.image);
+      }
+      novelai.lastStitchPrReplay = {
+        request: {
+          stitch_id: nextStitchId(),
+          model: generation.checkpoint,
+          steps: Math.max(1, Math.min(28, Math.round(generation.steps))),
+          cfg: generation.cfg,
+          sampler: generation.novelaiSettings.sampler,
+          noise_schedule: generation.novelaiSettings.noise_schedule,
+          cfg_rescale: generation.novelaiSettings.cfg_rescale,
+          quality_toggle: generation.novelaiSettings.quality_toggle,
+          quality_preset: generation.novelaiSettings.quality_preset,
+          uc_preset: generation.novelaiSettings.uc_preset,
+          legacy_uc: generation.novelaiSettings.legacy_uc,
+          shots: [],
+        },
+        slots: toReplaySlots(params.slots),
+        characterIds,
+        labels,
+        tabId: params.tabId,
+      };
+      gallery.showToast(
+        locale.t("generation.novelai.reference.stitch_reused", {
+          names: labels.join(", "),
+        }),
+        "success",
+      );
+      return true;
+    }
+  }
+
   const useCharacterBox = Boolean(model.v4Prompt);
   const shots: StitchCharacterShot[] = [];
-  const characterIds: (string | null)[] = [];
-  const labels: string[] = [];
 
   for (const slot of params.slots) {
+    const canReuseSlot = !params.forceFresh && Boolean(slot.stitchSource?.reference);
+    if (canReuseSlot && slot.stitchSource) {
+      shots.push({
+        label: slot.label,
+        positive_prompt: "",
+        negative_prompt: "",
+        character_prompt: null,
+        character_negative: null,
+        guide_references: [],
+        preexisting_image: extractBareBase64(slot.stitchSource.reference),
+      });
+      continue;
+    }
+
     const built = buildNeutralFullBodyShotPrompt({
-      boxPrompt: slot.boxPrompt,
-      boxNegative: slot.boxNegative,
-      savedCard: slot.card
-        ? { prompt: slot.card.prompt, negative: slot.card.negative }
-        : null,
+      boxPrompt: slot.card?.prompt.trim() || slot.boxPrompt,
+      boxNegative: slot.card?.negative || slot.boxNegative,
+      savedCard: null,
       useCharacterBox,
     });
     const guideRefs =
-      slot.card && slot.useGuidePr
-        ? await encodeSlotGuideRefs(slot.card, built.hasSceneOutfit)
+      !slot.isDirectCanon && slot.card && slot.useGuidePr
+        ? await encodeSlotGuideRefs(slot.card, false)
         : [];
     shots.push({
       label: slot.label,
@@ -287,9 +465,8 @@ export async function runEnhanceStitchPr(params: {
       character_prompt: useCharacterBox ? built.characterPrompt : null,
       character_negative: useCharacterBox ? built.characterNegative : null,
       guide_references: guideRefs,
+      preexisting_image: null,
     });
-    characterIds.push(slot.card?.id ?? null);
-    labels.push(slot.label);
   }
 
   const stitchId = nextStitchId();
@@ -311,6 +488,8 @@ export async function runEnhanceStitchPr(params: {
 
   return await startStitchRequest({
     request,
+    slots: params.slots,
+    canvasMode,
     characterIds,
     labels,
     tabId: params.tabId,
@@ -327,12 +506,38 @@ export async function restitchLastPr(opts?: {
   const replay = novelai.lastStitchPrReplay;
   if (!replay || novelai.stitchPrJob !== null) return false;
   if (!generation.isNovelAi || !generation.supportsNovelAiPreciseReference) return false;
+
+  if (replay.slots && replay.slots.length >= 2) {
+    const byId = new Map(savedCharacters.characters.map((c) => [c.id, c]));
+    const refreshedSlots: StitchPrSlotInput[] = replay.slots.map((s) => {
+      const card = s.characterId ? (byId.get(s.characterId) ?? null) : null;
+      return {
+        label: s.label,
+        boxPrompt: s.boxPrompt,
+        boxNegative: s.boxNegative,
+        card,
+        useGuidePr: s.useGuidePr,
+        isDirectCanon: s.isDirectCanon,
+        canonTag: s.canonTag,
+        stitchSource: card ? resolveCharacterStitchSource(card) : null,
+      };
+    });
+    return await runEnhanceStitchPr({
+      slots: refreshedSlots,
+      tabId: opts?.tabId ?? replay.tabId,
+      isTabStillActive: opts?.isTabStillActive,
+      forceFresh: true,
+    });
+  }
+
   const freshRequest: StitchCharacterPrRequest = {
     ...replay.request,
     stitch_id: nextStitchId(),
   };
   return await startStitchRequest({
     request: freshRequest,
+    slots: [],
+    canvasMode: currentStitchCanvasMode(),
     characterIds: replay.characterIds,
     labels: replay.labels,
     tabId: opts?.tabId ?? replay.tabId,
