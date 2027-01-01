@@ -485,6 +485,7 @@ export interface GenerationParams {
   /** Post-model-upscale downscale ratio (<= 1.0) applied when the target-scale cap is
    *  enabled, so the diffusion refine pass never runs at more than the requested scale. */
   upscale_model_downscale_ratio: number;
+  upscale_creativity?: number;
   upscale_denoise: number;
   upscale_steps: number;
   upscale_tile_size: number;
@@ -535,6 +536,7 @@ export interface GenerationParams {
   /** Reuse the positive prompt for each detected face instead of a generic prompt. */
   facefix_auto_prompt: boolean;
   controlnet: ControlNetPayload | null;
+  controlnets?: ControlNetPayload[];
   model_architecture: string;
   is_sdxl_like?: boolean;
   is_vpred_model?: boolean;

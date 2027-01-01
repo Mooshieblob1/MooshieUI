@@ -211,6 +211,8 @@ pub struct GenerationParams {
     /// requested scale even though the upscale model's native factor is higher.
     #[serde(default = "default_upscale_model_downscale_ratio")]
     pub upscale_model_downscale_ratio: f64,
+    #[serde(default = "default_upscale_creativity")]
+    pub upscale_creativity: f64,
     pub upscale_denoise: f64,
     pub upscale_steps: u32,
     pub upscale_tile_size: u32,
@@ -443,9 +445,12 @@ pub struct GenerationParams {
     /// Aspect ratio override (`1:1`, `16:9`, `auto`, ...) for Comfy Partner image models.
     #[serde(default)]
     pub comfy_partner_aspect_ratio: String,
-    /// Optional ControlNet parameters
+    /// Optional ControlNet parameters (legacy single-slot; slot 0 mirrors controlnets[0])
     #[serde(default)]
     pub controlnet: Option<ControlNetParam>,
+    /// Multi-ControlNet stack (up to 4 layers). Takes precedence over `controlnet` when non-empty.
+    #[serde(default)]
+    pub controlnets: Vec<ControlNetParam>,
     /// Detected model architecture from the frontend (e.g. "sd3", "sdxl", "sd15", "illustrious", "unknown")
     #[serde(default)]
     pub model_architecture: String,
@@ -1140,6 +1145,10 @@ fn default_torch_compile_backend() -> String {
 
 fn default_seamless_tiling() -> String {
     "off".to_string()
+}
+
+fn default_upscale_creativity() -> f64 {
+    4.0
 }
 
 #[cfg(test)]

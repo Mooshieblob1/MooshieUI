@@ -493,6 +493,7 @@ export async function generateCharacterPortrait(
   params.upscale_enabled = false;
   params.save_pre_upscale_image = false;
   params.controlnet = null;
+  params.controlnets = [];
   params.positive_regions = [];
   params.style_transfer_enabled = false;
   params.style_ref_enabled = false;

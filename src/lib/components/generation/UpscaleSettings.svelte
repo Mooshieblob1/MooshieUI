@@ -7,10 +7,15 @@
   import { onMount } from "svelte";
   import InfoTip from "../ui/InfoTip.svelte";
   import EditableValue from "../ui/EditableValue.svelte";
+  import Spinner from "../ui/Spinner.svelte";
   import { scrollCapture } from "../../utils/scrollCapture.js";
   import {
     recommendedUpscaleModels as recommendedModels,
     extractScaleFromModel,
+    KANDINSKY_SR_REQUIRED_FILES,
+    hasKandinskySrModels,
+    hasKandinskySrUnet,
+    hasKandinskySrVae,
   } from "../../utils/upscalers.js";
 
   let downloading = $state<string | null>(null);
@@ -45,6 +50,30 @@
       for (const f of seedvr2Files) {
         downloading = f.filename;
         await downloadModel(f.url, f.category, f.filename);
+      }
+      await models.refresh();
+    } catch (e) {
+      downloadError = `Download failed: ${e}`;
+    } finally {
+      downloading = null;
+    }
+  }
+
+  const kandinskySrInstalled = $derived(
+    hasKandinskySrModels(models.diffusionModels, models.vaes)
+  );
+
+  async function downloadKandinskySr() {
+    downloadError = null;
+    try {
+      const missing = KANDINSKY_SR_REQUIRED_FILES.filter((f) =>
+        f.category === "diffusion_models"
+          ? !hasKandinskySrUnet(models.diffusionModels)
+          : !hasKandinskySrVae(models.vaes)
+      );
+      for (const f of missing) {
+        downloading = f.filename;
+        await downloadModel(f.url, f.category, f.filename, undefined, f.sha256);
       }
       await models.refresh();
     } catch (e) {
@@ -187,7 +216,7 @@
 
     <!-- Method -->
     <div>
-      <label class="block text-xs text-neutral-400 mb-1">{locale.t('generation.upscale.method')}<InfoTip text={generation.upscaleMethod === "seedvr2" ? locale.t('generation.upscale.seedvr2_note') : locale.t('generation.upscale.method_tip')} /></label>
+      <label class="block text-xs text-neutral-400 mb-1">{locale.t('generation.upscale.method')}<InfoTip text={generation.upscaleMethod === "seedvr2" ? locale.t('generation.upscale.seedvr2_note') : generation.upscaleMethod === "kandinsky_sr" ? locale.t('generation.upscale.kandinsky_sr_note') : locale.t('generation.upscale.method_tip')} /></label>
       <select
         bind:value={generation.upscaleMethod}
         class="w-full bg-neutral-800 border border-neutral-700 rounded-lg px-3 py-2 text-sm text-neutral-100 focus:outline-none focus:border-indigo-500 transition-colors"
@@ -195,10 +224,11 @@
         <option value="model">{locale.t('generation.upscale.method_model_option')}</option>
         <option value="algorithmic">{locale.t('generation.upscale.method_algorithmic_option')}</option>
         <option value="seedvr2">{locale.t('generation.upscale.method_seedvr2_option')}</option>
+        <option value="kandinsky_sr">{locale.t('generation.upscale.method_kandinsky_sr_option')}</option>
       </select>
     </div>
 
-    {#if generation.upscaleMethod === "algorithmic" || generation.upscaleMethod === "seedvr2"}
+    {#if generation.upscaleMethod === "algorithmic" || generation.upscaleMethod === "seedvr2" || generation.upscaleMethod === "kandinsky_sr"}
       <!-- Scale -->
       <div use:scrollCapture>
         <label class="flex items-center justify-between text-xs text-neutral-400 mb-1">
@@ -227,10 +257,56 @@
           {locale.t('generation.upscale.seedvr2_download')}
         </button>
       {/if}
+    {:else if generation.upscaleMethod === "kandinsky_sr"}
+      {#if !kandinskySrInstalled}
+        <button
+          class="w-full rounded-lg bg-neutral-800 border border-neutral-700 px-3 py-2 text-xs text-neutral-100 hover:border-indigo-500 transition-colors disabled:opacity-50"
+          disabled={downloading !== null}
+          onclick={downloadKandinskySr}
+        >
+          {locale.t('generation.upscale.kandinsky_sr_download')}
+        </button>
+      {/if}
+
+      <div use:scrollCapture>
+        <label class="flex items-center justify-between text-xs text-neutral-400 mb-1">
+          <span>{locale.t('generation.upscale.creativity')}<InfoTip text={locale.t('generation.upscale.creativity_tip')} /></span>
+          <EditableValue value={generation.upscaleCreativity} min={0} max={8} step={0.25} decimals={2} onchange={(v) => generation.upscaleCreativity = v} />
+        </label>
+        <input
+          type="range"
+          bind:value={generation.upscaleCreativity}
+          min="0"
+          max="8"
+          step="0.25"
+          class="w-full accent-indigo-500"
+        />
+      </div>
+
+      <div use:scrollCapture>
+        <label class="flex items-center justify-between text-xs text-neutral-400 mb-1">
+          <span>{locale.t('generation.upscale.tile_size')}<InfoTip text={locale.t('generation.upscale.tile_size_tip')} /></span>
+          <EditableValue value={generation.upscaleTileSize} min={512} max={2048} step={64} suffix="px" onchange={(v) => generation.upscaleTileSize = v} />
+        </label>
+        <input
+          type="range"
+          bind:value={generation.upscaleTileSize}
+          min="512"
+          max="2048"
+          step="64"
+          class="w-full accent-indigo-500"
+        />
+      </div>
+    {/if}
+
+    {#if generation.upscaleMethod === "seedvr2" || generation.upscaleMethod === "kandinsky_sr"}
       {#if downloading}
         <div class="bg-neutral-800/80 rounded-lg px-3 py-2">
           <div class="flex items-center justify-between text-[11px] text-neutral-400 mb-1">
-            <span class="truncate mr-2">{locale.t('generation.upscale.downloading', { model: downloading || '' })}</span>
+            <span class="flex items-center gap-1.5 truncate mr-2">
+              <Spinner size="h-3 w-3" />
+              <span class="truncate">{locale.t('generation.upscale.downloading', { model: downloading || '' })}</span>
+            </span>
             {#if dlTotal > 0}
               <span class="shrink-0 tabular-nums">{locale.formatBytes(dlBytes)} / {locale.formatBytes(dlTotal)} ({dlPercent}%)</span>
             {/if}
@@ -241,10 +317,6 @@
                 class="bg-indigo-400 h-full rounded-full transition-[width] duration-300 ease-out"
                 style="width: {dlPercent}%"
               ></div>
-            </div>
-          {:else}
-            <div class="w-full bg-neutral-700 rounded-full h-1.5 overflow-hidden">
-              <div class="bg-indigo-400 h-full rounded-full w-1/3 animate-pulse"></div>
             </div>
           {/if}
         </div>
@@ -330,9 +402,8 @@
       {/if}
     {/if}
 
-    <!-- Refine-pass knobs don't apply to SeedVR2: its KSampler settings are -->
-    <!-- pinned by the model (1 step, cfg 1, denoise 1) and VAE tiling is baked in. -->
-    {#if generation.upscaleMethod !== "seedvr2"}
+    <!-- Refine-pass knobs don't apply to SeedVR2 or Kandinsky ImageSR 2.0. -->
+    {#if generation.upscaleMethod !== "seedvr2" && generation.upscaleMethod !== "kandinsky_sr"}
     <div class="grid grid-cols-2 gap-3">
       <!-- Denoise -->
       <div use:scrollCapture>

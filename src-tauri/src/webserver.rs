@@ -3651,6 +3651,19 @@ async fn dispatch_command(
                 &params,
             )
             .await?;
+            crate::comfyui::nodes::verify_controlnet_nodes_for_generation(
+                &state.http_client,
+                &target_base_url,
+                target_auth.as_deref(),
+                &params,
+            )
+            .await?;
+            crate::comfyui::nodes::verify_kandinsky_sr_for_generation(
+                &state,
+                preferred_worker,
+                &mut params,
+            )
+            .await?;
             {
                 // Skipped for a remote ComfyUI or remote worker, whose LoRAs live on that server.
                 let config = state.config.read().await;
@@ -3724,7 +3737,7 @@ async fn dispatch_command(
                 params.steps,
                 params.mode,
             );
-            if params.controlnet.as_ref().is_some_and(|cn| cn.enabled)
+            if !crate::templates::controlnet::active_controlnets(&params).is_empty()
                 || params.facefix_enabled
                 || !params.loras.is_empty()
             {

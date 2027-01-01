@@ -85,11 +85,15 @@ pub(super) fn without_full_image_model_patch(
     workflow: &Map<String, Value>,
     model: (String, u32),
 ) -> (String, u32) {
-    workflow
-        .get(&model.0)
+    let mut current = model;
+    while let Some(inner) = workflow
+        .get(&current.0)
         .filter(|node| node["class_type"] == "AnimaLLLiteApply")
         .and_then(|node| link(&node["inputs"]["model"]))
-        .unwrap_or(model)
+    {
+        current = inner;
+    }
+    current
 }
 
 /// Appends MooshieFaceDetailer node to an existing workflow.
