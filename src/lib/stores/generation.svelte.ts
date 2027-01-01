@@ -143,7 +143,9 @@ import type {
   RegionalPromptSelection,
   RegionalPromptStrategy,
   ResumeStage,
+  SeamlessTilingMode,
   SparseAttentionMode,
+  TorchCompileBackend,
   VideoAspectRatio,
   VideoEngine,
   VideoVariant,
@@ -907,6 +909,13 @@ class GenerationStore {
   sparseAttentionKeepPercent = $state(20);
   sparseAttentionTau = $state(1.3);
   sparseAttentionRefOnly = $state(false);
+  easycacheEnabled = $state(false);
+  easycacheThreshold = $state(0.2);
+  easycacheStart = $state(0.15);
+  easycacheEnd = $state(0.95);
+  torchCompileEnabled = $state(false);
+  torchCompileBackend = $state<TorchCompileBackend>("inductor");
+  seamlessTiling = $state<SeamlessTilingMode>("off");
   /**
    * FluxGuidance value (used by Flux Dev / Flux 2 Klein family). Replaces
    * CFG for those models since they're guidance-distilled and ignore CFG.
@@ -3604,6 +3613,36 @@ class GenerationStore {
     if (typeof saved.sparseAttentionRefOnly === "boolean") {
       this.sparseAttentionRefOnly = saved.sparseAttentionRefOnly;
     }
+    if (typeof saved.easycacheEnabled === "boolean") {
+      this.easycacheEnabled = saved.easycacheEnabled;
+    }
+    if (typeof saved.easycacheThreshold === "number" && Number.isFinite(saved.easycacheThreshold)) {
+      this.easycacheThreshold = Math.max(0.0, Math.min(3.0, saved.easycacheThreshold));
+    }
+    if (typeof saved.easycacheStart === "number" && Number.isFinite(saved.easycacheStart)) {
+      this.easycacheStart = Math.max(0.0, Math.min(1.0, saved.easycacheStart));
+    }
+    if (typeof saved.easycacheEnd === "number" && Number.isFinite(saved.easycacheEnd)) {
+      this.easycacheEnd = Math.max(0.0, Math.min(1.0, saved.easycacheEnd));
+    }
+    if (typeof saved.torchCompileEnabled === "boolean") {
+      this.torchCompileEnabled = saved.torchCompileEnabled;
+    }
+    if (saved.torchCompileBackend === "inductor" || saved.torchCompileBackend === "cudagraphs") {
+      this.torchCompileBackend = saved.torchCompileBackend;
+    } else if (saved.torchCompileBackend !== undefined) {
+      this.torchCompileBackend = "inductor";
+    }
+    if (
+      saved.seamlessTiling === "off" ||
+      saved.seamlessTiling === "both" ||
+      saved.seamlessTiling === "x" ||
+      saved.seamlessTiling === "y"
+    ) {
+      this.seamlessTiling = saved.seamlessTiling;
+    } else if (saved.seamlessTiling !== undefined) {
+      this.seamlessTiling = "off";
+    }
     if (saved.fluxGuidance !== undefined) this.fluxGuidance = saved.fluxGuidance;
     if (saved.krea2UncensoredEncoder !== undefined) this.krea2UncensoredEncoder = saved.krea2UncensoredEncoder;
     if (saved.useSplitModel !== undefined) this.useSplitModel = saved.useSplitModel;
@@ -4039,6 +4078,13 @@ class GenerationStore {
         sparseAttentionKeepPercent: this.sparseAttentionKeepPercent,
         sparseAttentionTau: this.sparseAttentionTau,
         sparseAttentionRefOnly: this.sparseAttentionRefOnly,
+        easycacheEnabled: this.easycacheEnabled,
+        easycacheThreshold: this.easycacheThreshold,
+        easycacheStart: this.easycacheStart,
+        easycacheEnd: this.easycacheEnd,
+        torchCompileEnabled: this.torchCompileEnabled,
+        torchCompileBackend: this.torchCompileBackend,
+        seamlessTiling: this.seamlessTiling,
         fluxGuidance: this.fluxGuidance,
         krea2UncensoredEncoder: this.krea2UncensoredEncoder,
         useSplitModel: this.useSplitModel,
@@ -4272,6 +4318,13 @@ class GenerationStore {
       sparseAttentionKeepPercent: this.sparseAttentionKeepPercent,
       sparseAttentionTau: this.sparseAttentionTau,
       sparseAttentionRefOnly: this.sparseAttentionRefOnly,
+      easycacheEnabled: this.easycacheEnabled,
+      easycacheThreshold: this.easycacheThreshold,
+      easycacheStart: this.easycacheStart,
+      easycacheEnd: this.easycacheEnd,
+      torchCompileEnabled: this.torchCompileEnabled,
+      torchCompileBackend: this.torchCompileBackend,
+      seamlessTiling: this.seamlessTiling,
       fluxGuidance: this.fluxGuidance,
       krea2UncensoredEncoder: this.krea2UncensoredEncoder,
       useSplitModel: this.useSplitModel,
@@ -5391,6 +5444,13 @@ class GenerationStore {
       sparse_attention_keep_percent: this.sparseAttentionKeepPercent,
       sparse_attention_tau: this.sparseAttentionTau,
       sparse_attention_ref_only: this.sparseAttentionRefOnly,
+      easycache_enabled: this.easycacheEnabled,
+      easycache_threshold: this.easycacheThreshold,
+      easycache_start: this.easycacheStart,
+      easycache_end: this.easycacheEnd,
+      torch_compile_enabled: this.torchCompileEnabled,
+      torch_compile_backend: this.torchCompileBackend,
+      seamless_tiling: this.seamlessTiling,
       flux_guidance: this.fluxGuidance,
       upscale_positive_prompt: upscalePositivePrompt,
       upscale_negative_prompt: upscaleNegativePrompt,

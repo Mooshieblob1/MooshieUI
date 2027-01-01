@@ -1,6 +1,7 @@
 <script lang="ts">
   import { portal } from "./lib/utils/portal.js";
   import Spinner from "./lib/components/ui/Spinner.svelte";
+  import BgRemovalBanner from "./lib/components/ui/BgRemovalBanner.svelte";
   import { onMount, onDestroy, untrack } from "svelte";
   import { SvelteSet } from "svelte/reactivity";
   import {
@@ -36,6 +37,7 @@
   import { idle } from "./lib/stores/idle.svelte.js";
   import { gallery, isVideoImage, GALLERY_MAX_RATING } from "./lib/stores/gallery.svelte.js";
   import { semantic } from "./lib/stores/semantic.svelte.js";
+  import { bgRemoval } from "./lib/stores/bgRemoval.svelte.js";
   import { directorTools, directorToolsAvailable } from "./lib/stores/directorTools.svelte.js";
   import {
     naiImageEnhance,
@@ -1667,7 +1669,10 @@
           ]
         : []),
       ...(!isVideoImage(image)
-        ? [{ label: locale.t("gallery.edit"), action: () => imageEditor.open(image, image.url ?? null) }]
+        ? [
+            { label: locale.t("gallery.edit"), action: () => imageEditor.open(image, image.url ?? null) },
+            { label: locale.t("gallery.remove_bg"), action: () => void bgRemoval.runForGalleryImage(image, { openInLightbox: true }) },
+          ]
         : []),
       ...(!image.is_upscaled ? [{ label: locale.t("gallery.upscale"), action: () => upscaleImage(image) }] : []),
       ...(directorToolsAvailable() && !isVideoImage(image)
@@ -5035,6 +5040,7 @@
   }}
 />
 <ImageEditor onSwitchToGenerate={() => (currentPage = "generate")} />
+<BgRemovalBanner />
 <PhotopeaEditor
   open={photopeaOpen}
   image={photopeaImage}
@@ -5431,6 +5437,21 @@
         >
           <svg xmlns="http://www.w3.org/2000/svg" class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 2v14a2 2 0 0 0 2 2h14"/><path d="M18 22V8a2 2 0 0 0-2-2H2"/></svg>
         </button>
+        {#if gallery.selectedImage && !isVideoImage(gallery.selectedImage)}
+          <button
+            title={locale.t("gallery.remove_bg")}
+            aria-label={locale.t("gallery.remove_bg")}
+            disabled={bgRemoval.busy}
+            class="flex items-center justify-center w-8 h-8 rounded-lg bg-neutral-800/80 hover:bg-neutral-700 text-neutral-300 hover:text-neutral-100 disabled:opacity-40 transition-colors"
+            onclick={() => gallery.selectedImage && void bgRemoval.runForGalleryImage(gallery.selectedImage, { openInLightbox: true })}
+          >
+            {#if bgRemoval.running}
+              <Spinner size="h-4 w-4" />
+            {:else}
+              <svg xmlns="http://www.w3.org/2000/svg" class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><line x1="20" y1="4" x2="8.12" y2="15.88"/><line x1="14.47" y1="14.48" x2="20" y2="20"/><line x1="8.12" y1="8.12" x2="12" y2="12"/></svg>
+            {/if}
+          </button>
+        {/if}
         {#if !generation.isNovelAi && !generation.isComfyPartner && (!gallery.selectedImage || !isVideoImage(gallery.selectedImage))}
           <button
             title={locale.t("gallery.use_as_control")}

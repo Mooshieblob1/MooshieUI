@@ -216,6 +216,9 @@ pub fn build_params(params: &GenerationParams, input_filename: &str) -> Option<G
     out.apg_enabled = false;
     out.vpred_rescale_cfg = false;
     out.anima_teacache_enabled = false;
+    out.easycache_enabled = false;
+    out.torch_compile_enabled = false;
+    out.seamless_tiling = "off".to_string();
     out.sparse_attention = String::new();
     out.sparse_attention_ref_only = false;
     out.moody_moss_hd = false;

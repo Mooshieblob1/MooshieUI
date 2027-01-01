@@ -515,6 +515,24 @@ pub struct GenerationParams {
     /// conditioning/reference tokens remain dense while generated frames sparsify.
     #[serde(default)]
     pub sparse_attention_ref_only: bool,
+    /// Native ComfyUI v0.50.0 EasyCache step-reuse acceleration.
+    #[serde(default)]
+    pub easycache_enabled: bool,
+    #[serde(default = "default_easycache_threshold")]
+    pub easycache_threshold: f64,
+    #[serde(default = "default_easycache_start")]
+    pub easycache_start: f64,
+    #[serde(default = "default_easycache_end")]
+    pub easycache_end: f64,
+    /// Native ComfyUI v0.50.0 TorchCompileModel acceleration.
+    #[serde(default)]
+    pub torch_compile_enabled: bool,
+    #[serde(default = "default_torch_compile_backend")]
+    pub torch_compile_backend: String,
+    /// Native ComfyUI v0.50.0 SeamlessTiling + SeamlessTilingVAE mode
+    /// (`""` / `"off"` | `"both"` | `"x"` | `"y"`).
+    #[serde(default = "default_seamless_tiling")]
+    pub seamless_tiling: String,
     /// FluxGuidance value for Flux Dev / Flux 2 Klein family. Default 3.5.
     #[serde(default = "default_flux_guidance")]
     pub flux_guidance: f32,
@@ -1117,6 +1135,26 @@ fn default_sparse_attention_tau() -> f64 {
 
 fn default_ideogram_snapback() -> bool {
     true
+}
+
+fn default_easycache_threshold() -> f64 {
+    0.2
+}
+
+fn default_easycache_start() -> f64 {
+    0.15
+}
+
+fn default_easycache_end() -> f64 {
+    0.95
+}
+
+fn default_torch_compile_backend() -> String {
+    "inductor".to_string()
+}
+
+fn default_seamless_tiling() -> String {
+    "off".to_string()
 }
 
 #[cfg(test)]

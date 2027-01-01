@@ -261,6 +261,10 @@ pub fn build(params: &GenerationParams, seed: i64, include_metadata: bool) -> Va
         true,
         false,
     );
+    let (model_id, _) =
+        super::append_easycache_node(&mut workflow, &mut next_id, (model_id, 0), params);
+    let (model_id, _) =
+        super::append_torch_compile_node(&mut workflow, &mut next_id, (model_id, 0), params);
     let model_id = if params.video_context_windows {
         let ctx_len = snap_ltx_context_length(params.video_context_length);
         let ctx_overlap = snap_ltx_context_overlap(params.video_context_overlap, ctx_len);

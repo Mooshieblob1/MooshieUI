@@ -114,24 +114,39 @@
   const APG_NODE_INPUTS = ["eta", "norm_threshold", "momentum"];
   const SPARSE_ATTN_NODE_CLASS = "BlockSparseAttention";
   const SPARSE_ATTN_NODE_INPUTS = ["selection", "min_tokens", "sink_conditioning"];
+  const EASYCACHE_NODE_CLASS = "EasyCache";
+  const EASYCACHE_NODE_INPUTS = ["reuse_threshold", "start_percent", "end_percent"];
+  const TORCH_COMPILE_NODE_CLASS = "TorchCompileModel";
+  const TORCH_COMPILE_NODE_INPUTS = ["backend"];
+  const SEAMLESS_TILING_NODE_CLASS = "SeamlessTiling";
+  const SEAMLESS_TILING_NODE_INPUTS = ["tile_x", "tile_y"];
 
   // null = not probed yet. An unreachable ComfyUI must not read as
   // "unsupported", or the notes below would fire while merely disconnected.
   let nagAvailable = $state<boolean | null>(null);
   let apgAvailable = $state<boolean | null>(null);
   let sparseAttnAvailable = $state<boolean | null>(null);
+  let easycacheAvailable = $state<boolean | null>(null);
+  let torchCompileAvailable = $state<boolean | null>(null);
+  let seamlessTilingAvailable = $state<boolean | null>(null);
 
   $effect(() => {
     if (!connection.connected) return;
     void (async () => {
-      const [nag, apg, sparse] = await Promise.all([
+      const [nag, apg, sparse, easy, compile, tiling] = await Promise.all([
         checkNodeAvailable(NAG_NODE_CLASS, NAG_NODE_INPUTS).catch(() => null),
         checkNodeAvailable(APG_NODE_CLASS, APG_NODE_INPUTS).catch(() => null),
         checkNodeAvailable(SPARSE_ATTN_NODE_CLASS, SPARSE_ATTN_NODE_INPUTS).catch(() => null),
+        checkNodeAvailable(EASYCACHE_NODE_CLASS, EASYCACHE_NODE_INPUTS).catch(() => null),
+        checkNodeAvailable(TORCH_COMPILE_NODE_CLASS, TORCH_COMPILE_NODE_INPUTS).catch(() => null),
+        checkNodeAvailable(SEAMLESS_TILING_NODE_CLASS, SEAMLESS_TILING_NODE_INPUTS).catch(() => null),
       ]);
       nagAvailable = nag;
       apgAvailable = apg;
       sparseAttnAvailable = sparse;
+      easycacheAvailable = easy;
+      torchCompileAvailable = compile;
+      seamlessTilingAvailable = tiling;
       // A setting persisted from another install would still inject the node
       // and break the run, so clear it once the probe says it is missing.
       let cleared = false;
@@ -145,6 +160,18 @@
       }
       if (sparse === false && generation.sparseAttention !== "") {
         generation.sparseAttention = "";
+        cleared = true;
+      }
+      if (easy === false && generation.easycacheEnabled) {
+        generation.easycacheEnabled = false;
+        cleared = true;
+      }
+      if (compile === false && generation.torchCompileEnabled) {
+        generation.torchCompileEnabled = false;
+        cleared = true;
+      }
+      if (tiling === false && generation.seamlessTiling !== "off") {
+        generation.seamlessTiling = "off";
         cleared = true;
       }
       if (cleared) generation.saveSettings();
@@ -1172,7 +1199,10 @@
         type="checkbox"
         id="anima-teacache"
         bind:checked={generation.animaTeacacheEnabled}
-        onchange={() => generation.saveSettings()}
+        onchange={() => {
+          if (generation.animaTeacacheEnabled) generation.easycacheEnabled = false;
+          generation.saveSettings();
+        }}
         disabled={generation.pauseResumeActive}
         class="w-4 h-4 accent-indigo-500 rounded disabled:opacity-50"
       />
@@ -1242,6 +1272,125 @@
           />
         </div>
       {/if}
+    </div>
+
+    <!-- EasyCache (ComfyUI v0.50.0 step-reuse caching) -->
+    <div class="space-y-2">
+      <div class="flex items-center gap-2">
+        <input
+          type="checkbox"
+          id="easycache-enabled"
+          bind:checked={generation.easycacheEnabled}
+          onchange={() => {
+            if (generation.easycacheEnabled) generation.animaTeacacheEnabled = false;
+            generation.saveSettings();
+          }}
+          disabled={easycacheAvailable === false || generation.pauseResumeActive || (generation.isAnima && generation.animaTeacacheEnabled)}
+          class="w-4 h-4 accent-indigo-500 rounded disabled:opacity-40 disabled:cursor-not-allowed"
+        />
+        <label
+          for="easycache-enabled"
+          class="flex items-center text-xs {easycacheAvailable === false || generation.pauseResumeActive || (generation.isAnima && generation.animaTeacacheEnabled) ? 'text-neutral-600' : 'text-neutral-400'}"
+        >
+          {locale.t('generation.sampler.easycache_label')}<InfoTip text={locale.t('generation.sampler.easycache_tip')} />
+        </label>
+      </div>
+      {#if generation.easycacheEnabled && !(generation.isAnima && generation.animaTeacacheEnabled)}
+        <div use:scrollCapture>
+          <label class="flex items-center justify-between text-xs text-neutral-400 mb-1">
+            <span>{locale.t('generation.sampler.easycache_threshold')}<InfoTip text={locale.t('generation.sampler.easycache_threshold_tip')} /></span>
+            <EditableValue
+              value={generation.easycacheThreshold}
+              min={0}
+              max={3}
+              step={0.01}
+              decimals={2}
+              onchange={(v) => {
+                generation.easycacheThreshold = Math.max(0, Math.min(3, v));
+                generation.saveSettings();
+              }}
+            />
+          </label>
+          <input
+            type="range"
+            bind:value={generation.easycacheThreshold}
+            onchange={() => generation.saveSettings()}
+            min="0"
+            max="3"
+            step="0.01"
+            class="w-full accent-indigo-500"
+          />
+        </div>
+      {/if}
+    </div>
+
+    <!-- Torch Compile (ComfyUI v0.50.0 TorchCompileModel) -->
+    <div class="space-y-2">
+      <div class="flex items-center gap-2">
+        <input
+          type="checkbox"
+          id="torch-compile-enabled"
+          bind:checked={generation.torchCompileEnabled}
+          onchange={() => generation.saveSettings()}
+          disabled={torchCompileAvailable === false}
+          class="w-4 h-4 accent-indigo-500 rounded disabled:opacity-40 disabled:cursor-not-allowed"
+        />
+        <label
+          for="torch-compile-enabled"
+          class="flex items-center text-xs {torchCompileAvailable === false ? 'text-neutral-600' : 'text-neutral-400'}"
+        >
+          {locale.t('generation.sampler.torch_compile_label')}<InfoTip text={locale.t('generation.sampler.torch_compile_tip')} />
+        </label>
+      </div>
+      {#if generation.torchCompileEnabled}
+        <div>
+          <label for="torch-compile-backend" class="flex items-center text-xs text-neutral-400 mb-1">
+            {locale.t('generation.sampler.torch_compile_backend')}
+          </label>
+          <select
+            id="torch-compile-backend"
+            bind:value={generation.torchCompileBackend}
+            onchange={() => generation.saveSettings()}
+            class="w-full bg-neutral-800 border border-neutral-700 rounded-lg px-2 py-1.5 text-xs text-neutral-100 focus:outline-none focus:border-indigo-500 transition-colors"
+          >
+            <option value="inductor">{locale.t('generation.sampler.torch_compile_inductor')}</option>
+            <option value="cudagraphs">{locale.t('generation.sampler.torch_compile_cudagraphs')}</option>
+          </select>
+        </div>
+      {/if}
+    </div>
+
+    <!-- Seamless Tiling (ComfyUI v0.50.0 SeamlessTiling + SeamlessTilingVAE) -->
+    <div>
+      <span class="flex items-center text-xs {seamlessTilingAvailable === false ? 'text-neutral-600' : 'text-neutral-400'} mb-1">
+        {locale.t('generation.sampler.seamless_tiling')}<InfoTip text={locale.t('generation.sampler.seamless_tiling_tip')} />
+      </span>
+      <div
+        role="group"
+        aria-label={locale.t('generation.sampler.seamless_tiling')}
+        class="grid grid-cols-4 gap-1 rounded-lg border border-neutral-700 bg-neutral-900 p-0.5"
+      >
+        {#each [
+          { value: 'off', label: locale.t('generation.sampler.seamless_tiling_off') },
+          { value: 'both', label: locale.t('generation.sampler.seamless_tiling_both') },
+          { value: 'x', label: locale.t('generation.sampler.seamless_tiling_x') },
+          { value: 'y', label: locale.t('generation.sampler.seamless_tiling_y') },
+        ] as opt}
+          <button
+            type="button"
+            disabled={seamlessTilingAvailable === false}
+            onclick={() => {
+              generation.seamlessTiling = opt.value as "off" | "both" | "x" | "y";
+              generation.saveSettings();
+            }}
+            class="px-2 py-1 rounded-md text-xs font-medium transition-colors disabled:opacity-40 disabled:cursor-not-allowed {generation.seamlessTiling === opt.value
+              ? 'bg-indigo-600 text-white'
+              : 'text-neutral-300 hover:bg-neutral-800'}"
+          >
+            {opt.label}
+          </button>
+        {/each}
+      </div>
     </div>
   {/if}
 

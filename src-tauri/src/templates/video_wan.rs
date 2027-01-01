@@ -285,6 +285,8 @@ fn build_expert_chain(
     *next_id += 1;
     let (out_id, _) =
         super::append_sparse_attention_node(workflow, next_id, (shift_id, 0), params, true, false);
+    let (out_id, _) = super::append_easycache_node(workflow, next_id, (out_id, 0), params);
+    let (out_id, _) = super::append_torch_compile_node(workflow, next_id, (out_id, 0), params);
     if params.video_context_windows {
         let ctx_len = snap_wan_context_length(params.video_context_length);
         let ctx_overlap = snap_wan_context_overlap(params.video_context_overlap, ctx_len);

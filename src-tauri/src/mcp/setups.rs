@@ -336,6 +336,8 @@ pub struct Overrides {
     pub transparent_background: Option<bool>,
     /// Enable iterative self-correction review passes (SenseNova U1.6; ignored by others).
     pub self_correction: Option<bool>,
+    /// Native ComfyUI v0.50.0 seamless tiling mode (`"off"`, `"both"`, `"x"`, `"y"`).
+    pub seamless_tiling: Option<String>,
     pub outpaint_top: Option<u32>,
     pub outpaint_bottom: Option<u32>,
     pub outpaint_left: Option<u32>,
@@ -488,6 +490,15 @@ pub fn apply(base: &GenerationParams, o: &Overrides) -> Result<GenerationParams,
     }
     if let Some(sc) = o.self_correction {
         p.self_correction = sc;
+    }
+    if let Some(ref tiling) = o.seamless_tiling {
+        let norm = tiling.trim().to_ascii_lowercase();
+        if !matches!(norm.as_str(), "off" | "both" | "x" | "y") {
+            return Err(format!(
+                "invalid seamless_tiling \"{tiling}\": expected \"off\", \"both\", \"x\", or \"y\""
+            ));
+        }
+        p.seamless_tiling = norm;
     }
     for (name, val, target) in [
         ("outpaint_top", o.outpaint_top, &mut p.outpaint_top),
@@ -754,6 +765,32 @@ mod tests {
         base.self_correction = true;
         assert!(apply(&base, &o(None)).unwrap().self_correction);
         assert!(!apply(&base, &o(Some(false))).unwrap().self_correction);
+    }
+
+    #[test]
+    fn seamless_tiling_is_validated_and_applied_or_kept() {
+        let mut base = GenerationParams {
+            model_architecture: "flux".into(),
+            ..Default::default()
+        };
+        let o = |tiling: Option<&str>| Overrides {
+            prompt: "tileable brick texture".into(),
+            seamless_tiling: tiling.map(str::to_string),
+            ..Default::default()
+        };
+        assert_eq!(
+            apply(&base, &o(Some("Both"))).unwrap().seamless_tiling,
+            "both"
+        );
+        assert_eq!(apply(&base, &o(Some("x"))).unwrap().seamless_tiling, "x");
+        assert_eq!(apply(&base, &o(Some("y"))).unwrap().seamless_tiling, "y");
+        base.seamless_tiling = "both".into();
+        assert_eq!(apply(&base, &o(None)).unwrap().seamless_tiling, "both");
+        assert_eq!(
+            apply(&base, &o(Some("off"))).unwrap().seamless_tiling,
+            "off"
+        );
+        assert!(apply(&base, &o(Some("radial"))).is_err());
     }
 
     #[test]

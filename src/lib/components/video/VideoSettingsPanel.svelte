@@ -1326,6 +1326,7 @@
       generation.saveSettings();
     } else if (teacacheReady) {
       generation.videoTeacacheEnabled = true;
+      generation.easycacheEnabled = false;
       generation.saveSettings();
     } else {
       void installTeacache();
@@ -1360,6 +1361,7 @@
 
       teacacheInstalled = true;
       generation.videoTeacacheEnabled = true;
+      generation.easycacheEnabled = false;
       generation.saveSettings();
     } catch (e) {
       teacacheInstallError = String(e);
@@ -3894,6 +3896,57 @@
       <p class="text-[11px] text-red-400">
         {locale.t("generation.video.teacache_install_failed", { error: teacacheInstallError })}
       </p>
+    {/if}
+  </div>
+
+  <!-- EasyCache (ComfyUI v0.50.0) -->
+  <div class="space-y-2">
+    <div class="flex items-center gap-2">
+      <input
+        type="checkbox"
+        id="video-easycache-enabled"
+        bind:checked={generation.easycacheEnabled}
+        onchange={() => {
+          if (generation.easycacheEnabled) generation.videoTeacacheEnabled = false;
+          generation.saveSettings();
+        }}
+        disabled={generation.videoTeacacheEnabled}
+        class="w-4 h-4 accent-indigo-500 rounded disabled:opacity-40 disabled:cursor-not-allowed"
+      />
+      <label
+        for="video-easycache-enabled"
+        class="flex items-center text-xs {generation.videoTeacacheEnabled ? 'text-neutral-600' : 'text-neutral-400'}"
+      >
+        {locale.t("generation.sampler.easycache_label")}<InfoTip
+          text={locale.t("generation.sampler.easycache_tip")}
+        />
+      </label>
+    </div>
+
+    <div class="flex items-center gap-2">
+      <input
+        type="checkbox"
+        id="video-torch-compile-enabled"
+        bind:checked={generation.torchCompileEnabled}
+        onchange={() => generation.saveSettings()}
+        class="w-4 h-4 accent-indigo-500 rounded"
+      />
+      <label for="video-torch-compile-enabled" class="flex items-center text-xs text-neutral-400">
+        {locale.t("generation.sampler.torch_compile_label")}<InfoTip
+          text={locale.t("generation.sampler.torch_compile_tip")}
+        />
+      </label>
+    </div>
+    {#if generation.torchCompileEnabled}
+      <select
+        aria-label={locale.t("generation.sampler.torch_compile_backend")}
+        bind:value={generation.torchCompileBackend}
+        onchange={() => generation.saveSettings()}
+        class="w-full bg-neutral-800 border border-neutral-700 rounded-lg px-2 py-1.5 text-xs text-neutral-100 focus:outline-none focus:border-indigo-500 transition-colors"
+      >
+        <option value="inductor">{locale.t("generation.sampler.torch_compile_inductor")}</option>
+        <option value="cudagraphs">{locale.t("generation.sampler.torch_compile_cudagraphs")}</option>
+      </select>
     {/if}
   </div>
 

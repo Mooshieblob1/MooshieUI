@@ -8032,6 +8032,46 @@ async fn dispatch_command(
             .map_err(|e| e.to_string())?;
             serde_json::to_value(result).map_err(|e| e.to_string())
         }
+        "get_bg_removal_status" => {
+            let result = commands::bg_removal::status(&state)
+                .await
+                .map_err(|e| e.to_string())?;
+            serde_json::to_value(result).map_err(|e| e.to_string())
+        }
+        "remove_background_image" => {
+            let gallery_filename = args
+                .get("galleryFilename")
+                .and_then(|v| v.as_str())
+                .map(str::to_string);
+            let input_base64 = args
+                .get("inputBase64")
+                .and_then(|v| v.as_str())
+                .map(str::to_string);
+            let model = args
+                .get("model")
+                .and_then(|v| v.as_str())
+                .map(str::to_string);
+            let resolution = args
+                .get("resolution")
+                .and_then(|v| v.as_u64())
+                .and_then(|n| u32::try_from(n).ok());
+            let save_to_gallery = args
+                .get("saveToGallery")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            let result = commands::bg_removal::remove_background(
+                &state,
+                gallery_filename,
+                input_base64,
+                model,
+                resolution,
+                save_to_gallery,
+                username,
+            )
+            .await
+            .map_err(|e| e.to_string())?;
+            serde_json::to_value(result).map_err(|e| e.to_string())
+        }
         "probe_video_export" => {
             let cap = crate::commands::video_export::probe_export_inner(&state).await;
             serde_json::to_value(cap).map_err(|e| e.to_string())
@@ -9897,7 +9937,7 @@ pub(crate) fn save_to_gallery_in_dir(
 // ---------------------------------------------------------------------------
 
 /// Compute total size of files in a directory (non-recursive, images only).
-fn dir_usage_bytes(dir: &std::path::Path) -> u64 {
+pub(crate) fn dir_usage_bytes(dir: &std::path::Path) -> u64 {
     if !dir.exists() {
         return 0;
     }
@@ -11415,6 +11455,14 @@ mod lan_access_scope_tests {
         );
         assert_eq!(
             min_role_for_command("load_gallery_image_png"),
+            UserRole::User
+        );
+        assert_eq!(
+            min_role_for_command("get_bg_removal_status"),
+            UserRole::User
+        );
+        assert_eq!(
+            min_role_for_command("remove_background_image"),
             UserRole::User
         );
     }
