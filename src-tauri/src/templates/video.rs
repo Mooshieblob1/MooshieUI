@@ -870,10 +870,10 @@ pub fn build(params: &GenerationParams, seed: i64, include_metadata: bool) -> Va
     // hangs off it. Taking MODEL from the loader instead would bypass the lazy
     // `model`/`model_ref2va` evaluation entirely.
     let uses_director = timeline_data.is_some();
-    let model_link = if uses_director {
-        json!([h3_id.as_str(), 0])
+    let model_source = if uses_director {
+        (h3_id.clone(), 0)
     } else {
-        json!([model_source_id.as_str(), 0])
+        (model_source_id.clone(), 0)
     };
     let (conditioning_slot, latent_slot) = if uses_director { (1, 2) } else { (0, 1) };
 
@@ -913,7 +913,9 @@ pub fn build(params: &GenerationParams, seed: i64, include_metadata: bool) -> Va
     // both consumers, so both pick up the wrapped model transparently.
     // PDD is excluded: TeaCache returns the previous step's final output, and
     // with PDD that output came from a different block of heads.
-    let model_link =
+    // EasyCache (ComfyUI v0.50.0) only attaches when TeaCache is off so the two
+    // step-reuse caches never stack.
+    let model_source =
         if params.video_teacache_enabled && acceleration(params) != "vdn" && !is_pdd_preset(params)
         {
             let teacache_id = next_id.to_string();
@@ -922,7 +924,7 @@ pub fn build(params: &GenerationParams, seed: i64, include_metadata: bool) -> Va
                 json!({
                     "class_type": "MiniMaxH3TeaCache",
                     "inputs": {
-                        "model": model_link,
+                        "model": [model_source.0.as_str(), model_source.1],
                         "rel_l1_thresh": 0.15,
                         "start_step": 2,
                         "end_step": -2,
@@ -931,10 +933,16 @@ pub fn build(params: &GenerationParams, seed: i64, include_metadata: bool) -> Va
                 }),
             );
             next_id += 1;
-            json!([teacache_id.as_str(), 0])
+            (teacache_id, 0)
+        } else if !params.video_teacache_enabled {
+            super::append_easycache_node(&mut workflow, &mut next_id, model_source, params)
         } else {
-            model_link
+            model_source
         };
+
+    let model_source =
+        super::append_torch_compile_node(&mut workflow, &mut next_id, model_source, params);
+    let model_link = json!([model_source.0.as_str(), model_source.1]);
 
     // Live preview wraps the sampler's step callback, so it sits on the model
     // both the scheduler and guider receive. It changes no sampling math.
@@ -2727,5 +2735,40 @@ mod tests {
         assert_eq!(vsa[0]["inputs"]["selection"], "vsa");
         assert_eq!(vsa[0]["inputs"]["selection.keep_percent"], 10.0);
         assert_eq!(vsa[0]["inputs"]["sink_conditioning"], "exact_kv_and_rows");
+    }
+
+    #[test]
+    fn easycache_and_torch_compile_wire_into_h3_without_stacking_with_teacache() {
+        let mut p = video_params("fl2va");
+        p.easycache_enabled = true;
+        p.easycache_threshold = 0.25;
+        p.easycache_start = 0.2;
+        p.easycache_end = 0.9;
+        p.torch_compile_enabled = true;
+        p.torch_compile_backend = "inductor".into();
+        p.video_teacache_enabled = false;
+        let wf = build(&p, 7, false);
+        let ec = nodes_of_class(&wf, "EasyCache");
+        let tc = nodes_of_class(&wf, "TorchCompileModel");
+        assert_eq!(ec.len(), 1);
+        assert_eq!(ec[0]["inputs"]["reuse_threshold"], 0.25);
+        assert_eq!(ec[0]["inputs"]["start_percent"], 0.2);
+        assert_eq!(ec[0]["inputs"]["end_percent"], 0.9);
+        assert_eq!(tc.len(), 1);
+        let ec_id = node_id_of_class(&wf, "EasyCache");
+        let tc_id = node_id_of_class(&wf, "TorchCompileModel");
+        assert_eq!(tc[0]["inputs"]["model"], json!([ec_id, 0]));
+        assert_eq!(tc[0]["inputs"]["backend"], "inductor");
+        assert_eq!(
+            nodes_of_class(&wf, "BasicScheduler")[0]["inputs"]["model"],
+            json!([tc_id, 0])
+        );
+
+        let mut stacked = p.clone();
+        stacked.video_teacache_enabled = true;
+        let wf_stacked = build(&stacked, 7, false);
+        assert!(nodes_of_class(&wf_stacked, "EasyCache").is_empty());
+        assert_eq!(nodes_of_class(&wf_stacked, "MiniMaxH3TeaCache").len(), 1);
+        assert_eq!(nodes_of_class(&wf_stacked, "TorchCompileModel").len(), 1);
     }
 }

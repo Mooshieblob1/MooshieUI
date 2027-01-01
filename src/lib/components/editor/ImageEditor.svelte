@@ -36,6 +36,9 @@
   import X from "@lucide/svelte/icons/x";
   import LinkIcon from "@lucide/svelte/icons/link";
   import Unlink from "@lucide/svelte/icons/unlink";
+  import Scissors from "@lucide/svelte/icons/scissors";
+  import Spinner from "../ui/Spinner.svelte";
+  import { bgRemoval } from "../../stores/bgRemoval.svelte.js";
   import { portal } from "../../utils/portal.js";
   import { locale } from "../../stores/locale.svelte.js";
   import { generation } from "../../stores/generation.svelte.js";
@@ -2330,6 +2333,37 @@
     }
   }
 
+  async function handleRemoveBackground() {
+    if (busy || bgRemoval.busy || stroke || !activeLayer || !activeLayer.visible || onMask) return;
+    const sourceLayerId = activeLayer.id;
+    const rendered = masked(activeLayer);
+    const dataUrl = rendered.toDataURL("image/png");
+    const base64 = dataUrl.split(",")[1] ?? "";
+    if (!base64) return;
+    await bgRemoval.runForImageBytes(base64, async (res) => {
+      const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+        const el = new Image();
+        el.onload = () => resolve(el);
+        el.onerror = () => reject(new Error("Failed to decode result image"));
+        el.src = `data:image/png;base64,${res.image_base64}`;
+      });
+      const outCanvas = makeCanvas(docW, docH);
+      const ctx = outCanvas.getContext("2d");
+      if (!ctx) return;
+      ctx.drawImage(img, 0, 0, docW, docH);
+      if (!layers.some((l) => l.id === sourceLayerId)) return;
+      commit(
+        layers.map((l) =>
+          l.id === sourceLayerId
+            ? { ...l, canvas: outCanvas, mask: null, maskOn: true, text: null }
+            : l,
+        ),
+        null,
+        sourceLayerId,
+      );
+    });
+  }
+
   // -------------------------------------------------------------- keyboard
 
   /** True only for fields that take text, so sliders and the colour swatch keep shortcuts working. */
@@ -2569,6 +2603,23 @@
           <button type="button" class="h-8 px-3 rounded-md bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-medium" onclick={applySize}>{locale.t("common.apply")}</button>
         </div>
       {/if}
+
+      <span class="w-px h-5 mx-1 bg-neutral-700"></span>
+      <button
+        type="button"
+        class="flex items-center gap-1.5 h-8 px-2.5 rounded-md bg-neutral-800 hover:bg-neutral-700 text-neutral-100 text-xs font-medium transition-colors disabled:opacity-35 disabled:cursor-default"
+        title={locale.t("editor.remove_bg")}
+        aria-label={locale.t("editor.remove_bg")}
+        disabled={busy || bgRemoval.busy || !!stroke || !activeLayer?.visible || onMask}
+        onclick={() => void handleRemoveBackground()}
+      >
+        {#if bgRemoval.running}
+          <Spinner size="h-3.5 w-3.5" />
+        {:else}
+          <Scissors size={14} />
+        {/if}
+        <span class="hidden sm:inline">{locale.t("editor.remove_bg")}</span>
+      </button>
 
       <span class="flex-1"></span>
 

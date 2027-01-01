@@ -551,6 +551,13 @@ export interface GenerationParams {
   sparse_attention_keep_percent?: number;
   sparse_attention_tau?: number;
   sparse_attention_ref_only?: boolean;
+  easycache_enabled?: boolean;
+  easycache_threshold?: number;
+  easycache_start?: number;
+  easycache_end?: number;
+  torch_compile_enabled?: boolean;
+  torch_compile_backend?: TorchCompileBackend;
+  seamless_tiling?: SeamlessTilingMode;
   /** FluxGuidance value (Flux Dev / Flux 2 Klein only). Default 3.5. */
   flux_guidance?: number;
   /** "Refine" mode: skip the main img2img sampler and feed the loaded image
@@ -1440,6 +1447,8 @@ export interface OpenRouterKeyStatus {
 export type CloudProviderId = "elevenlabs" | "fal" | "segmind" | "comfy";
 
 export type SparseAttentionMode = "" | "spark-attn" | "sol-attn" | "vsa";
+export type TorchCompileBackend = "inductor" | "cudagraphs";
+export type SeamlessTilingMode = "off" | "both" | "x" | "y";
 
 export type ComfyH3Model =
   | "minimax_h3"
