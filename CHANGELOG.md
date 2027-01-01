@@ -27,6 +27,9 @@
 - **Per-model parameter memory, Command palette, and Prompt Diff**: added **Remember parameters per model** (on by default in **Settings > Quality Tags**, 200-entry LRU with toast **Reset to defaults**), global **Command palette** (`Ctrl+K` / `Cmd+K`, bound as **Open command palette**), and the **Diff** toggle in the bottom panel **Prompts** tab.
 - **MCP semantic search and interrogation**: added `semantic_search_gallery` (local CLIP search by query or reference image) and headless `interrogate_image` (`tags` / `describe`), alongside `seamless_tiling`, `remove_background`, `kandinsky_sr`, and `ace_music_flash`.
 
+### Maintenance
+- **Security dependency update**: updated `zbus` and `zbus_macros` to `5.19.3` to address RustSec advisory `RUSTSEC-2026-0752`.
+
 ---
 
 ## What's New in v2.4.32
