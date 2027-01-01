@@ -153,6 +153,7 @@ pub fn snapshot(params: &GenerationParams) -> Option<GenerationParams> {
     p.video_ref_images.clear();
     p.video_ref_videos.clear();
     p.video_low_noise_loras.clear();
+    p.video_audio_input = None;
     p.video_comfy_cloud_enabled = false;
     p.comfy_partner_quality.clear();
     p.comfy_partner_resolution.clear();
@@ -1055,6 +1056,7 @@ mod tests {
         let mut p = base();
         p.video_ref_images = vec!["char.png".into()];
         p.video_ref_videos = vec!["source.mp4".into()];
+        p.video_audio_input = Some("voice.wav".into());
         p.controlnets = vec![crate::comfyui::types::ControlNetParam {
             enabled: true,
             preset: Some("canny".into()),
@@ -1068,6 +1070,7 @@ mod tests {
         let snap = snapshot(&p).expect("txt2img snapshot");
         assert!(snap.video_ref_images.is_empty());
         assert!(snap.video_ref_videos.is_empty());
+        assert!(snap.video_audio_input.is_none());
         assert!(snap.controlnets.is_empty());
     }
 }

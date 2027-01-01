@@ -1,4 +1,4 @@
-import type { MusicCapabilities, MusicEngine, MusicParams } from "../types/music.js";
+import type { AceEditMode, MusicCapabilities, MusicEngine, MusicParams } from "../types/music.js";
 
 export interface MusicModelDownloadFile {
   id: string;
@@ -12,9 +12,27 @@ export interface MusicModelDownloadFile {
 
 export const MUSIC_ENGINES: readonly MusicEngine[] = [
   "yue2",
+  "ace_music_flash",
   "ace_step_15",
   "minimax_music_3",
 ];
+
+export const ACE_EDIT_MODES: readonly AceEditMode[] = [
+  "generate",
+  "cover",
+  "repaint",
+  "extend",
+];
+
+export const ACE_MUSIC_FLASH_DOWNLOAD_FILE: MusicModelDownloadFile = {
+  id: "ace_music_flash_int8",
+  label: "ace_music_v1_flash_int8_convrot.safetensors",
+  category: "checkpoints",
+  filename: "ace_music_v1_flash_int8_convrot.safetensors",
+  url: "https://huggingface.co/Comfy-Org/ACE-Music-V1-Flash/resolve/1979a25ee34ef091fe5db38db08f4d6ad0649d0f/checkpoints/ace_music_v1_flash_int8_convrot.safetensors",
+  sha256: "488199ccb20e60b094a89b4f0a1e3a1d490a474e82eafe81ccb7c8baaa7fa71f",
+  sizeLabel: "6.44 GiB",
+};
 
 export const YUE2_DOWNLOADS: Record<"int8_convrot" | "bf16", MusicModelDownloadFile> = {
   int8_convrot: {
@@ -161,12 +179,25 @@ export const ACE_LANGUAGES = [
 ] as const;
 
 export function normalizeMusicEngine(engine?: string | null): MusicEngine {
-  if (engine === "ace_step_15" || engine === "minimax_music_3") return engine;
+  if (
+    engine === "ace_music_flash" ||
+    engine === "ace_step_15" ||
+    engine === "minimax_music_3"
+  ) {
+    return engine;
+  }
   return "yue2";
+}
+
+export function normalizeAceEditMode(mode?: string | null): AceEditMode {
+  if (mode === "cover" || mode === "repaint" || mode === "extend") return mode;
+  return "generate";
 }
 
 export function musicEngineLabel(engine?: string | null): string {
   switch (normalizeMusicEngine(engine)) {
+    case "ace_music_flash":
+      return "ACE Music V1 Flash";
     case "ace_step_15":
       return "ACE-Step 1.5";
     case "minimax_music_3":
@@ -177,11 +208,20 @@ export function musicEngineLabel(engine?: string | null): string {
 }
 
 export function engineMaxDuration(engine?: string | null): number {
-  return normalizeMusicEngine(engine) === "ace_step_15" ? 1000 : 360;
+  switch (normalizeMusicEngine(engine)) {
+    case "ace_step_15":
+      return 1000;
+    case "ace_music_flash":
+      return 600;
+    default:
+      return 360;
+  }
 }
 
 export function defaultStepsForEngine(engine?: string | null, checkpoint = ""): number {
   switch (normalizeMusicEngine(engine)) {
+    case "ace_music_flash":
+      return 15;
     case "ace_step_15": {
       const lower = checkpoint.toLowerCase();
       return lower.includes("base") || lower.includes("sft") ? 50 : 8;
@@ -254,6 +294,8 @@ export function aceStepModelOptions(caps: MusicCapabilities | null): string[] {
 export function engineMissingNodes(engine: MusicEngine, caps: MusicCapabilities | null): string[] {
   if (!caps) return [];
   switch (engine) {
+    case "ace_music_flash":
+      return caps.ace_music_flash_missing_nodes ?? [];
     case "ace_step_15":
       return caps.ace_step_15_missing_nodes ?? [];
     case "minimax_music_3":
@@ -263,16 +305,84 @@ export function engineMissingNodes(engine: MusicEngine, caps: MusicCapabilities 
   }
 }
 
+export function hasFlashYue2Bridge(caps: MusicCapabilities | null): boolean {
+  if (!caps) return false;
+  if ((caps.ace_flash_yue2_bridge_missing_nodes ?? []).length > 0) return false;
+  if ((caps.ace_music_flash_checkpoints ?? []).length === 0 || caps.checkpoints.length === 0) {
+    return false;
+  }
+  if (!caps.workers?.length) return true;
+  return caps.workers.some(
+    (w) =>
+      (w.ace_music_flash_missing_nodes ?? []).length === 0 &&
+      (w.ace_music_flash_checkpoints ?? []).length > 0 &&
+      (w.ace_flash_yue2_bridge_missing_nodes ?? []).length === 0 &&
+      w.checkpoints.length > 0,
+  );
+}
+
+export function aceStepEditAvailable(caps: MusicCapabilities | null): boolean {
+  return !!caps && (caps.ace_step_15_edit_missing_nodes ?? []).length === 0;
+}
+
 export function isLocalEngineReady(
   engine: MusicEngine,
   caps: MusicCapabilities | null,
-  params: Pick<MusicParams, "checkpoint" | "text_encoder" | "text_encoder_2" | "vae">,
+  params: Pick<
+    MusicParams,
+    | "checkpoint"
+    | "text_encoder"
+    | "text_encoder_2"
+    | "vae"
+    | "render_with_yue2"
+    | "yue2_checkpoint"
+    | "edit_mode"
+    | "source_audio"
+    | "reference_timbre_audio"
+    | "loras"
+    | "cover"
+  >,
 ): boolean {
   if (!caps || engineMissingNodes(engine, caps).length > 0) return false;
   if (engine === "yue2") {
     return caps.checkpoints.includes(params.checkpoint);
   }
+  if (engine === "ace_music_flash") {
+    if (!(caps.ace_music_flash_checkpoints ?? []).includes(params.checkpoint)) return false;
+    if (params.render_with_yue2) {
+      if ((caps.ace_flash_yue2_bridge_missing_nodes ?? []).length > 0) return false;
+      const yue2Ckpt = params.yue2_checkpoint?.trim() ?? "";
+      if (!yue2Ckpt || !caps.checkpoints.includes(yue2Ckpt)) return false;
+      if (
+        caps.workers?.length &&
+        !caps.workers.some(
+          (w) =>
+            (w.ace_music_flash_missing_nodes ?? []).length === 0 &&
+            (w.ace_music_flash_checkpoints ?? []).includes(params.checkpoint) &&
+            (w.ace_flash_yue2_bridge_missing_nodes ?? []).length === 0 &&
+            w.checkpoints.includes(yue2Ckpt),
+        )
+      ) {
+        return false;
+      }
+    }
+    if (params.cover && params.source_audio?.trim()) {
+      if ((caps.cover_missing_nodes ?? []).length > 0 || (caps.audio_encoders ?? []).length === 0) {
+        return false;
+      }
+    }
+    return true;
+  }
   if (engine === "ace_step_15") {
+    const mode = normalizeAceEditMode(params.edit_mode);
+    const hasTimbre = !!params.reference_timbre_audio?.trim();
+    const hasLoras = (params.loras ?? []).some((l) => l.name.trim().length > 0);
+    if (mode !== "generate") {
+      if (!params.source_audio?.trim()) return false;
+      if ((caps.ace_step_15_edit_missing_nodes ?? []).length > 0) return false;
+    } else if ((hasTimbre || hasLoras) && (caps.ace_step_15_edit_missing_nodes ?? []).length > 0) {
+      return false;
+    }
     if (caps.ace_step_15_checkpoints?.includes(params.checkpoint)) return true;
     if (!caps.ace_step_15_diffusion_models?.includes(params.checkpoint)) return false;
     const te1 = params.text_encoder?.trim() ?? "";

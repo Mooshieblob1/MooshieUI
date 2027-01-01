@@ -34,6 +34,8 @@ export interface NaiParsedResponse {
    * own undesired content, or null when the rewrite wrote none for it.
    */
   characterUcs: (string | null)[];
+  /** Optional saved MooshieUI character name bound per character box (`CHAR n SAVED:`). */
+  characterSavedNames?: (string | null)[];
   /** A trailing `NOTE:` line, shown in the modal banner. Empty when absent. */
   note: string;
   /**
@@ -84,7 +86,7 @@ const LONG_DASHES = /[–—]/;
 
 const FENCE_LINE = /^\s*```/;
 
-type Field = "base" | "uc" | "char" | "charUc" | "note" | "canon" | "memory" | null;
+type Field = "base" | "uc" | "char" | "charUc" | "charSaved" | "note" | "canon" | "memory" | null;
 
 function compileFieldMatchers(
   field: Exclude<Field, null>,
@@ -106,13 +108,17 @@ function compileFieldMatchers(
   };
 }
 
-/** `CHAR n UC:` must stay ahead of `CHAR n:` so its suffix is not swallowed. */
+/** `CHAR n UC:` and `CHAR n SAVED:` must stay ahead of `CHAR n:` so their suffixes are not swallowed. */
 const FIELD_MATCHERS = [
   compileFieldMatchers("base", String.raw`base(?:\s*prompt)?`),
   compileFieldMatchers("uc", String.raw`(?:uc|undesired(?:\s*content)?|negative(?:\s*prompt)?)`),
   compileFieldMatchers(
     "charUc",
     String.raw`char(?:acter)?\s*(\d*)\s*(?:uc|undesired(?:\s*content)?|negative(?:\s*prompt)?)`,
+  ),
+  compileFieldMatchers(
+    "charSaved",
+    String.raw`char(?:acter)?\s*(\d*)\s*(?:saved|card|character[_\s]*name)`,
   ),
   compileFieldMatchers("char", String.raw`char(?:acter)?\s*\d*`),
   compileFieldMatchers("note", String.raw`note`),
@@ -234,12 +240,14 @@ function tryParseNaiJson(body: string): NaiParsedEnvelope | null {
   const rawChars = Array.isArray(r.characters) ? r.characters : [];
   const characters: string[] = [];
   const characterUcs: (string | null)[] = [];
+  const characterSavedNames: (string | null)[] = [];
   for (const entry of rawChars) {
     if (typeof entry === "string") {
       const cleaned = stripEmptyPlaceholder(entry);
       if (cleaned) {
         characters.push(cleaned);
         characterUcs.push(null);
+        characterSavedNames.push(null);
       }
       continue;
     }
@@ -253,8 +261,18 @@ function tryParseNaiJson(body: string): NaiParsedEnvelope | null {
           : typeof rec.negative_prompt === "string"
             ? rec.negative_prompt
             : null;
+      const savedRaw =
+        typeof rec.saved_character === "string"
+          ? rec.saved_character
+          : typeof rec.savedCharacter === "string"
+            ? rec.savedCharacter
+            : typeof rec.character_name === "string"
+              ? rec.character_name
+              : null;
+      const savedCleaned = savedRaw !== null ? stripEmptyPlaceholder(savedRaw) || null : null;
       characters.push(prompt);
       characterUcs.push(boxUcRaw !== null ? stripEmptyPlaceholder(boxUcRaw) : null);
+      characterSavedNames.push(savedCleaned);
     }
   }
 
@@ -265,6 +283,7 @@ function tryParseNaiJson(body: string): NaiParsedEnvelope | null {
       uc: typeof r.uc === "string" ? stripEmptyPlaceholder(r.uc) : "",
       characters,
       characterUcs,
+      characterSavedNames,
       note: typeof r.note === "string" ? stripEmptyPlaceholder(r.note) : "",
       canon: asStringList(r.canon),
       memory: asStringList(r.memory),
@@ -310,7 +329,9 @@ export function parseNaiResponse(raw: string): NaiParsedResponse {
   // Keyed by the box it belongs to, so a UC line written after the wrong box
   // or numbered out of order still lands on its own character.
   const charUcs = new Map<number, string[]>();
+  const charSaved = new Map<number, string[]>();
   let ucTarget = -1;
+  let savedTarget = -1;
   const note: string[] = [];
   const canon: string[] = [];
   const memory: string[] = [];
@@ -340,6 +361,13 @@ export function parseNaiResponse(raw: string): NaiParsedResponse {
           ucTarget = Number.isFinite(n) && n > 0 ? n - 1 : chars.length - 1;
           if (!charUcs.has(ucTarget)) charUcs.set(ucTarget, []);
           if (label.rest.trim()) charUcs.get(ucTarget)!.push(label.rest);
+          break;
+        }
+        case "charSaved": {
+          const n = Number.parseInt(label.charNum, 10);
+          savedTarget = Number.isFinite(n) && n > 0 ? n - 1 : chars.length - 1;
+          if (!charSaved.has(savedTarget)) charSaved.set(savedTarget, []);
+          if (label.rest.trim()) charSaved.get(savedTarget)!.push(label.rest);
           break;
         }
         case "char":
@@ -376,6 +404,9 @@ export function parseNaiResponse(raw: string): NaiParsedResponse {
       case "charUc":
         charUcs.get(ucTarget)?.push(line);
         break;
+      case "charSaved":
+        charSaved.get(savedTarget)?.push(line);
+        break;
       case "note":
         note.push(line);
         break;
@@ -397,6 +428,7 @@ export function parseNaiResponse(raw: string): NaiParsedResponse {
       uc: "",
       characters: [],
       characterUcs: [],
+      characterSavedNames: [],
       note: "",
       canon: [],
       memory: [],
@@ -407,7 +439,12 @@ export function parseNaiResponse(raw: string): NaiParsedResponse {
   const boxes = chars
     .map((c, i) => {
       const uc = charUcs.get(i);
-      return { prompt: joinField(c), uc: uc ? stripEmptyPlaceholder(joinField(uc)) : null };
+      const saved = charSaved.get(i);
+      return {
+        prompt: joinField(c),
+        uc: uc ? stripEmptyPlaceholder(joinField(uc)) : null,
+        saved: saved ? stripEmptyPlaceholder(joinField(saved)) || null : null,
+      };
     })
     .filter((c) => !isEmptyPlaceholder(c.prompt));
   return {
@@ -419,6 +456,7 @@ export function parseNaiResponse(raw: string): NaiParsedResponse {
     uc: stripEmptyPlaceholder(joinField(uc)),
     characters: boxes.map((c) => c.prompt),
     characterUcs: boxes.map((c) => c.uc),
+    characterSavedNames: boxes.map((c) => c.saved),
     note: stripEmptyPlaceholder(joinField(note)),
     canon: canonLines(canon),
     memory: canonLines(memory),
@@ -716,6 +754,7 @@ export function normalizeNaiResponse(parsed: NaiParsedResponse): NaiParsedRespon
     uc: layout.uc,
     characters: layout.boxes,
     characterUcs: layout.ucs,
+    ...(parsed.characterSavedNames ? { characterSavedNames: parsed.characterSavedNames } : {}),
     note: parsed.note.trim(),
     canon: parsed.canon,
     memory: parsed.memory,

@@ -300,6 +300,8 @@ const REQUIRED_MOOSHIE_NODE_CLASSES: &[&str] = &[
     "MooshieYuE2Plan",
     "MooshieYuE2Music",
     "MooshieMusicLoadAudio",
+    "MooshieAudioLatentMask",
+    "MooshieAudioLatentExtend",
     "MooshieSaveImage",
     "MooshieSaveVideo",
     "MooshieH3SaveDraft",
@@ -1675,6 +1677,9 @@ fn required_video_core_nodes(params: &GenerationParams) -> Vec<&'static str> {
             {
                 req.push("CLIPLoaderGGUF");
             }
+            if params.video_context_windows {
+                req.push("LTXVContextWindows");
+            }
             req
         }
         "wan22" => {
@@ -1692,7 +1697,27 @@ fn required_video_core_nodes(params: &GenerationParams) -> Vec<&'static str> {
                         req.push("WanImageToVideo");
                     }
                 }
+                "s2v" => {
+                    req.extend([
+                        "LoadAudio",
+                        "AudioEncoderLoader",
+                        "AudioEncoderEncode",
+                        "WanSoundImageToVideo",
+                        "LatentCut",
+                        "LatentConcat",
+                        "ImageFromBatch",
+                    ]);
+                    if crate::templates::video_wan::compute_wan_frame_length(
+                        params.video_duration_seconds,
+                    ) > crate::templates::video_wan::WAN_S2V_MAX_CHUNK_FRAMES
+                    {
+                        req.push("WanSoundImageToVideoExtend");
+                    }
+                }
                 _ => req.push("EmptyHunyuanLatentVideo"),
+            }
+            if params.video_context_windows {
+                req.push("WanContextWindowsManual");
             }
             if crate::templates::video_wan::is_dual_expert(params) {
                 req.push("KSamplerAdvanced");
@@ -1829,7 +1854,10 @@ pub async fn verify_required_h3_nodes_for_generation(
         verify_required_h3_native_nodes(http_client, base_url, auth_token, &params.video_variant)
             .await?;
     }
-    if params.video_save_draft || crate::templates::video::acceleration(params) != "standard" {
+    if params.video_save_draft
+        || crate::templates::video::acceleration(params) != "standard"
+        || params.video_context_windows
+    {
         let info: serde_json::Value = super::gpu_manager::apply_bearer_auth(
             http_client.get(format!("{base_url}/object_info")),
             auth_token,
@@ -1842,6 +1870,9 @@ pub async fn verify_required_h3_nodes_for_generation(
         .json()
         .await
         .map_err(|e| e.to_string())?;
+        if params.video_context_windows && info.get("MiniMaxH3ContextWindows").is_none() {
+            return Err("Missing ComfyUI node MiniMaxH3ContextWindows. Open Settings and run \"Update ComfyUI\" (ComfyUI v0.50.0+ required).".into());
+        }
         if params.video_save_draft
             && (info.get("MooshieH3SaveDraft").is_none()
                 || info["MooshieSaveVideo"]["input"]["optional"]

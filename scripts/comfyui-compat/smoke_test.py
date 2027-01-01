@@ -116,7 +116,13 @@ DEFAULT_MOOSHIE_REQUIREMENTS = "ultralytics==8.4.75\n"
 REQUIRED_CORE_NODE_INPUTS = {
     "YuE2GenerateABC": ["clip", "style", "lyrics", "seed", "mode", "max_abc_tokens"],
     "YuE2GenerateMusic": ["clip", "style", "lyrics", "abc", "seed", "mode", "max_duration", "temperature", "top_p", "top_k", "repetition_penalty"],
+    "YuE2EncodeAceMusicFlashAudioCodes": ["clip", "conditioning", "style", "lyrics"],
     "EmptyYuE2LatentAudio": ["seconds", "batch_size"],
+    "AceMusicFlashGenerateABC": ["clip", "caption", "lyrics", "duration", "seed", "max_abc_tokens"],
+    "TextEncodeAceMusicFlash": ["clip", "caption", "lyrics", "duration", "seed", "use_abc", "abc"],
+    "EmptyAceMusicFlashLatentAudio": ["seconds", "batch_size"],
+    "ReferenceTimbreAudio": ["conditioning", "latent"],
+    "VAEEncodeAudio": ["audio", "vae"],
     "VAEDecodeAudioTiled": ["samples", "vae", "tile_size", "overlap"],
     "ModelPatchLoader": ["name"],
     # Moody Moss SeedVR2 finish (templates/moody_moss.rs).

@@ -13,8 +13,10 @@
     isComfyPartnerMusicModel,
   } from "../../utils/comfyImageModels.js";
   import {
+    ACE_EDIT_MODES,
     ACE_KEYSCALES,
     ACE_LANGUAGES,
+    ACE_MUSIC_FLASH_DOWNLOAD_FILE,
     ACE_STEP_15_4B_ENCODER_FILE,
     ACE_STEP_15_AIO_FILE,
     ACE_STEP_15_SPLIT_TURBO_FILES,
@@ -25,10 +27,13 @@
     defaultDitCfgForEngine,
     engineMaxDuration,
     engineMissingNodes,
+    hasFlashYue2Bridge,
     isAceStepAioCheckpoint,
     musicEngineLabel,
+    normalizeAceEditMode,
   } from "../../utils/musicModels.js";
   import InfoTip from "../ui/InfoTip.svelte";
+  import Spinner from "../ui/Spinner.svelte";
   import { formatUsd } from "../../utils/openrouterUi.js";
   import { getConfig } from "../../utils/api.js";
   import { getAuthUser, isBrowserMode } from "../../utils/ipc.js";
@@ -76,9 +81,14 @@
   );
   const activeEngine = $derived(music.activeEngine);
   const isYue2Local = $derived(!music.isComfyPartner && activeEngine === "yue2");
+  const isFlashLocal = $derived(!music.isComfyPartner && activeEngine === "ace_music_flash");
   const isAceStep = $derived(!music.isComfyPartner && activeEngine === "ace_step_15");
   const isMinimaxLocal = $derived(!music.isComfyPartner && activeEngine === "minimax_music_3");
   const isAceAio = $derived(isAceStep && isAceStepAioCheckpoint(music.capabilities, music.params.checkpoint));
+  const aceEditMode = $derived(normalizeAceEditMode(music.params.edit_mode));
+  const aceEditMissingNodes = $derived(music.capabilities?.ace_step_15_edit_missing_nodes ?? []);
+  const flashBridgeReady = $derived(hasFlashYue2Bridge(music.capabilities));
+  const flashBridgeMissingNodes = $derived(music.capabilities?.ace_flash_yue2_bridge_missing_nodes ?? []);
   const missingEngineNodes = $derived(music.isComfyPartner ? [] : engineMissingNodes(activeEngine, music.capabilities));
   const maxDurationBound = $derived(comfyMusicSpec?.maxDuration ?? engineMaxDuration(activeEngine));
   const minDurationBound = $derived(comfyMusicSpec?.minDuration ?? 1);
@@ -317,13 +327,109 @@
             >{locale.t("music.engine_cloud")}</button>
           {/if}
         </div>
-        {#if isYue2Local}
+        {#if isYue2Local || isFlashLocal}
           <div class="flex gap-2" role="group" aria-label={locale.t("music.cover_mode")}>
             {#each [false, true] as cover}
               <button type="button" class={`touch-target rounded-full px-4 text-sm ${!!music.params.cover === cover ? 'bg-neutral-200 text-neutral-950' : 'text-neutral-400 hover:bg-neutral-900'}`} aria-pressed={!!music.params.cover === cover} disabled={music.busy || (musicCover.busy && !cover) || !!writing} onclick={() => music.setCover(cover)}>{locale.t(cover ? "music.cover" : "music.original")}</button>
             {/each}
           </div>
-          {#if music.params.cover}<MusicCover {canDownload} />{/if}
+          {#if music.params.cover}
+            {#if isFlashLocal}
+              <div class="space-y-3 border-t border-neutral-800 pt-3">
+                <div class="flex flex-wrap items-center gap-2 text-xs">
+                  <span class="inline-flex items-center font-medium text-neutral-300">{locale.t("music.flash_cover_audio")}<InfoTip text={locale.t("music.flash_cover_audio_tip")} /></span>
+                  <label class="touch-target inline-flex cursor-pointer items-center rounded-md bg-neutral-900 px-3 text-neutral-200 hover:bg-neutral-800">
+                    {locale.t("music.upload_audio")}
+                    <input class="sr-only" type="file" accept=".wav,.mp3,.flac,.ogg,.m4a,.aif,.aiff,audio/*" disabled={music.busy || music.uploadingSource} onchange={(event) => { void music.uploadAudioFile("source", event.currentTarget.files?.[0]); event.currentTarget.value = ""; }} />
+                  </label>
+                  {#if music.selectedResult}
+                    <button type="button" class="touch-target rounded-md px-3 text-indigo-300 hover:bg-neutral-900 disabled:opacity-40" disabled={music.busy || music.uploadingSource} onclick={() => music.uploadResultAsAudio("source")}>{locale.t("music.use_selected_song")}</button>
+                  {/if}
+                  {#if music.uploadingSource}<Spinner size="h-3.5 w-3.5" class="text-indigo-300" />{/if}
+                  {#if music.params.source_audio}
+                    <span class="max-w-48 truncate font-mono text-neutral-400">{music.sourceAudioName || music.params.source_audio}</span>
+                    <button type="button" class="touch-target rounded-md px-2 text-neutral-400 hover:bg-neutral-900 hover:text-neutral-200 disabled:opacity-40" disabled={music.busy} onclick={() => music.clearSourceAudio()}>{locale.t("music.link_clear")}</button>
+                  {/if}
+                </div>
+                {#if music.params.source_audio && (music.capabilities?.audio_encoders?.length ?? 0) > 0}
+                  <label class="block space-y-1 text-xs text-neutral-400">
+                    <span>{locale.t("music.transcription_model")}</span>
+                    <select class={inputClass} bind:value={music.params.audio_encoder} disabled={music.busy}>
+                      {#each music.capabilities?.audio_encoders ?? [] as enc}<option value={enc}>{enc}</option>{/each}
+                    </select>
+                  </label>
+                {/if}
+                {#if music.audioUploadError}<p class="text-xs text-red-300" role="alert">{music.audioUploadError}</p>{/if}
+              </div>
+              {#if !music.params.source_audio}
+                <MusicCover {canDownload} />
+              {/if}
+            {:else}
+              <MusicCover {canDownload} />
+            {/if}
+          {/if}
+        {/if}
+        {#if isAceStep}
+          <div class="flex flex-wrap gap-2" role="group" aria-label={locale.t("music.edit_mode")}>
+            {#each ACE_EDIT_MODES as mode}
+              <button
+                type="button"
+                class={`touch-target rounded-full px-4 text-sm transition-colors ${aceEditMode === mode ? 'bg-neutral-200 font-medium text-neutral-950' : 'text-neutral-400 hover:bg-neutral-900 hover:text-neutral-200'}`}
+                aria-pressed={aceEditMode === mode}
+                disabled={music.busy || !!writing}
+                onclick={() => music.setEditMode(mode)}
+              >{locale.t(`music.ace_mode_${mode}`)}</button>
+            {/each}
+          </div>
+          {#if aceEditMissingNodes.length > 0 && (aceEditMode !== "generate" || !!music.params.reference_timbre_audio || (music.params.loras?.length ?? 0) > 0)}
+            <p class="rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-200" role="alert">{locale.t("music.ace_edit_missing_nodes", { nodes: aceEditMissingNodes.join(", ") })}</p>
+          {/if}
+          {#if aceEditMode !== "generate"}
+            <div class="space-y-3 border-t border-neutral-800 pt-3">
+              <div class="flex flex-wrap items-center gap-2 text-xs">
+                <span class="inline-flex items-center font-medium text-neutral-300">{locale.t("music.source_audio")}<InfoTip text={locale.t("music.source_audio_tip")} /></span>
+                <label class="touch-target inline-flex cursor-pointer items-center rounded-md bg-neutral-900 px-3 text-neutral-200 hover:bg-neutral-800">
+                  {locale.t("music.upload_audio")}
+                  <input class="sr-only" type="file" accept=".wav,.mp3,.flac,.ogg,.m4a,.aif,.aiff,audio/*" disabled={music.busy || music.uploadingSource} onchange={(event) => { void music.uploadAudioFile("source", event.currentTarget.files?.[0]); event.currentTarget.value = ""; }} />
+                </label>
+                {#if music.selectedResult}
+                  <button type="button" class="touch-target rounded-md px-3 text-indigo-300 hover:bg-neutral-900 disabled:opacity-40" disabled={music.busy || music.uploadingSource} onclick={() => music.uploadResultAsAudio("source")}>{locale.t("music.use_selected_song")}</button>
+                {/if}
+                {#if music.uploadingSource}<Spinner size="h-3.5 w-3.5" class="text-indigo-300" />{/if}
+                {#if music.params.source_audio}
+                    <span class="max-w-48 truncate font-mono text-neutral-400">{music.sourceAudioName || music.params.source_audio}</span>
+                    <button type="button" class="touch-target rounded-md px-2 text-neutral-400 hover:bg-neutral-900 hover:text-neutral-200 disabled:opacity-40" disabled={music.busy} onclick={() => music.clearSourceAudio()}>{locale.t("music.link_clear")}</button>
+                  {/if}
+                </div>
+              {#if aceEditMode === "cover"}
+                <label class="block max-w-44 space-y-1 text-xs text-neutral-400">
+                  <span class="inline-flex items-center">{locale.t("music.denoise")}<InfoTip text={locale.t("music.denoise_tip")} /></span>
+                  <input class={`${inputClass} font-mono tabular-nums`} type="number" min="0" max="1" step="0.05" value={music.params.denoise ?? 0.35} oninput={(event) => { music.params.denoise = Number(event.currentTarget.value); }} disabled={music.busy} required />
+                </label>
+              {:else if aceEditMode === "repaint"}
+                <div class="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                  <label class="space-y-1 text-xs text-neutral-400">
+                    <span class="inline-flex items-center">{locale.t("music.repaint_start")}<InfoTip text={locale.t("music.repaint_range_tip")} /></span>
+                    <input class={`${inputClass} font-mono tabular-nums`} type="number" min="0" max="1000" step="0.5" value={music.params.repaint_start_sec ?? 0} oninput={(event) => { music.params.repaint_start_sec = Number(event.currentTarget.value); }} disabled={music.busy} required />
+                  </label>
+                  <label class="space-y-1 text-xs text-neutral-400">
+                    <span>{locale.t("music.repaint_end")}</span>
+                    <input class={`${inputClass} font-mono tabular-nums`} type="number" min="0.5" max="1000" step="0.5" value={music.params.repaint_end_sec ?? 10} oninput={(event) => { music.params.repaint_end_sec = Number(event.currentTarget.value); }} disabled={music.busy} required />
+                  </label>
+                  <label class="space-y-1 text-xs text-neutral-400">
+                    <span class="inline-flex items-center">{locale.t("music.denoise")}<InfoTip text={locale.t("music.denoise_tip")} /></span>
+                    <input class={`${inputClass} font-mono tabular-nums`} type="number" min="0" max="1" step="0.05" value={music.params.denoise ?? 1.0} oninput={(event) => { music.params.denoise = Number(event.currentTarget.value); }} disabled={music.busy} required />
+                  </label>
+                </div>
+              {:else if aceEditMode === "extend"}
+                <label class="block max-w-44 space-y-1 text-xs text-neutral-400">
+                  <span class="inline-flex items-center">{locale.t("music.extend_seconds")}<InfoTip text={locale.t("music.extend_seconds_tip")} /></span>
+                  <input class={`${inputClass} font-mono tabular-nums`} type="number" min="1" max="1000" step="1" value={music.params.extend_seconds ?? 30} oninput={(event) => { music.params.extend_seconds = Number(event.currentTarget.value); }} disabled={music.busy} required />
+                </label>
+              {/if}
+              {#if music.audioUploadError}<p class="text-xs text-red-300" role="alert">{music.audioUploadError}</p>{/if}
+            </div>
+          {/if}
         {/if}
         <label class="block space-y-2 text-sm font-medium text-neutral-200"><span>{locale.t("music.song_title")}</span><input class={inputClass} type="text" maxlength="200" bind:value={music.params.title} placeholder={locale.t("music.title_optional")} /></label>
         <div>
@@ -353,17 +459,17 @@
           </div>
           <textarea id="music-lyrics" class={`${inputClass} min-h-48 leading-7`} rows="8" maxlength="64000" bind:this={lyricsEl} bind:value={music.params.lyrics} placeholder={locale.t("music.lyrics_placeholder")} aria-describedby="music-instrumental-help"></textarea>
           <p id="music-instrumental-help" class="mt-2 text-xs leading-relaxed text-neutral-400">{locale.t("music.instrumental_help")}</p>
-          {#if isYue2Local && music.params.abc.trim()}<p class="mt-2 text-xs leading-relaxed text-amber-300">{locale.t("music.assistant_score_help")}</p>{/if}
+          {#if (isYue2Local || isFlashLocal) && music.params.abc.trim()}<p class="mt-2 text-xs leading-relaxed text-amber-300">{locale.t("music.assistant_score_help")}</p>{/if}
         </div>
         {#if writingError}<p class="whitespace-pre-wrap break-words rounded-lg border border-red-500/30 bg-red-500/10 px-3 py-2 text-xs leading-relaxed text-red-300" role="alert">{writingError}</p>{/if}
-        {#if isYue2Local}
+        {#if isYue2Local || isFlashLocal}
           <MusicScoreTools />
         {/if}
         {#if !music.isComfyPartner}
           <MusicArrangement />
         {/if}
         {#if isAceStep}
-          <div class="space-y-3 rounded-md border border-neutral-800 p-3">
+          <div class="space-y-3 border-t border-neutral-800 pt-3">
             <div class="grid grid-cols-2 gap-3 sm:grid-cols-4">
               <label class="space-y-1 text-xs text-neutral-400">
                 <span class="inline-flex items-center">{locale.t("music.bpm")}<InfoTip text={locale.t("music.bpm_tip")} /></span>
@@ -392,8 +498,25 @@
               <input type="checkbox" class="h-4 w-4 accent-indigo-500" bind:checked={music.params.generate_audio_codes} disabled={music.busy} />
               <span class="inline-flex items-center">{locale.t("music.generate_audio_codes")}<InfoTip text={locale.t("music.generate_audio_codes_tip")} /></span>
             </label>
+            <div class="flex flex-wrap items-center gap-2 border-t border-neutral-800/80 pt-3 text-xs">
+              <span class="inline-flex items-center font-medium text-neutral-300">{locale.t("music.timbre_audio")}<InfoTip text={locale.t("music.timbre_tip")} /></span>
+              <label class="touch-target inline-flex cursor-pointer items-center rounded-md bg-neutral-900 px-3 text-neutral-200 hover:bg-neutral-800">
+                {locale.t("music.upload_audio")}
+                <input class="sr-only" type="file" accept=".wav,.mp3,.flac,.ogg,.m4a,.aif,.aiff,audio/*" disabled={music.busy || music.uploadingTimbre} onchange={(event) => { void music.uploadAudioFile("timbre", event.currentTarget.files?.[0]); event.currentTarget.value = ""; }} />
+              </label>
+              {#if music.selectedResult}
+                <button type="button" class="touch-target rounded-md px-3 text-indigo-300 hover:bg-neutral-900 disabled:opacity-40" disabled={music.busy || music.uploadingTimbre} onclick={() => music.uploadResultAsAudio("timbre")}>{locale.t("music.use_selected_song")}</button>
+              {/if}
+              {#if music.uploadingTimbre}<Spinner size="h-3.5 w-3.5" class="text-indigo-300" />{/if}
+              {#if music.params.reference_timbre_audio}
+                <span class="max-w-48 truncate font-mono text-neutral-400">{music.timbreAudioName || music.params.reference_timbre_audio}</span>
+                <button type="button" class="touch-target rounded-md px-2 text-neutral-400 hover:bg-neutral-900 hover:text-neutral-200 disabled:opacity-40" disabled={music.busy} onclick={() => music.clearTimbreAudio()}>{locale.t("music.link_clear")}</button>
+              {/if}
+            </div>
+            {#if aceEditMode === "generate" && music.audioUploadError}<p class="text-xs text-red-300" role="alert">{music.audioUploadError}</p>{/if}
           </div>
         {/if}
+        {#if !isAceStep || aceEditMode === "generate"}
         <div class="space-y-1.5">
           <div class="flex items-center justify-between gap-3">
             <label for="music-duration" class="text-sm font-medium text-neutral-300">{locale.t("music.max_length")}</label>
@@ -404,6 +527,7 @@
           </div>
           <p id="music-duration-help" class="text-xs leading-relaxed text-neutral-500">{locale.t("music.duration_brief")}</p>
         </div>
+        {/if}
 
         <details class="group/settings" bind:this={settingsEl} open={!music.ready || (comfyCredits.eligible && !connection.connected)}>
           <summary class="flex min-h-11 cursor-pointer list-none items-center gap-2 rounded-md text-sm text-neutral-400 transition-colors hover:text-neutral-200 focus-visible:outline-2 focus-visible:outline-indigo-400 [&::-webkit-details-marker]:hidden">
@@ -429,6 +553,42 @@
                   {#each music.capabilities?.checkpoints ?? [] as checkpoint}<option value={checkpoint}>{checkpoint}</option>{/each}
                 </select>
               </label>
+            {:else if isFlashLocal}
+              <label class="block space-y-1.5 text-xs text-neutral-400">
+                <span>{locale.t("music.checkpoint")}</span>
+                <select class={inputClass} bind:value={music.params.checkpoint} disabled={music.busy}>
+                  <option value="" disabled>{locale.t("music.select_model")}</option>
+                  {#each music.capabilities?.ace_music_flash_checkpoints ?? [] as checkpoint}<option value={checkpoint}>{checkpoint}</option>{/each}
+                </select>
+              </label>
+              <label class="touch-target flex items-center gap-2 text-xs text-neutral-300">
+                <input
+                  type="checkbox"
+                  class="h-4 w-4 accent-indigo-500"
+                  checked={!!music.params.render_with_yue2}
+                  disabled={music.busy || !flashBridgeReady}
+                  onchange={(event) => {
+                    music.params.render_with_yue2 = event.currentTarget.checked;
+                    if (event.currentTarget.checked && !music.params.yue2_checkpoint) {
+                      music.params.yue2_checkpoint = music.capabilities?.checkpoints[0] ?? undefined;
+                    }
+                    music.saveSettings();
+                  }}
+                />
+                <span class="inline-flex items-center">{locale.t("music.render_with_yue2")}<InfoTip text={locale.t("music.render_with_yue2_tip")} /></span>
+              </label>
+              {#if !flashBridgeReady}
+                <p class="text-xs text-neutral-500">{flashBridgeMissingNodes.length > 0 ? locale.t("music.needs_comfyui_engine", { engine: "ACE-YuE2 Bridge", nodes: flashBridgeMissingNodes.join(", ") }) : locale.t("music.render_with_yue2_needs_yue2")}</p>
+              {/if}
+              {#if music.params.render_with_yue2}
+                <label class="block space-y-1.5 text-xs text-neutral-400">
+                  <span>{locale.t("music.yue2_checkpoint")}</span>
+                  <select class={inputClass} value={music.params.yue2_checkpoint ?? ""} disabled={music.busy} onchange={(event) => { music.params.yue2_checkpoint = event.currentTarget.value || undefined; music.saveSettings(); }}>
+                    <option value="" disabled>{locale.t("music.select_model")}</option>
+                    {#each music.capabilities?.checkpoints ?? [] as checkpoint}<option value={checkpoint}>{checkpoint}</option>{/each}
+                  </select>
+                </label>
+              {/if}
             {:else if isAceStep}
               <label class="block space-y-1.5 text-xs text-neutral-400">
                 <span class="inline-flex items-center">{locale.t("music.model_label")}<InfoTip text={locale.t("music.acestep_model_tip")} /></span>
@@ -497,20 +657,39 @@
               </div>
             {/if}
 
-            <div class="grid {music.isComfyPartner ? 'grid-cols-1' : isYue2Local ? 'grid-cols-2' : 'grid-cols-1 sm:grid-cols-3'} gap-3">
+            <div class="grid {music.isComfyPartner ? 'grid-cols-1' : (isYue2Local || isFlashLocal) ? 'grid-cols-2' : 'grid-cols-1 sm:grid-cols-3'} gap-3">
               <label class="space-y-1.5 text-xs text-neutral-400"><span>{locale.t("music.seed")}</span><input class={inputClass} type="text" inputmode="text" bind:value={music.params.seed} oninvalid={() => { if (settingsEl) settingsEl.open = true; }} required /></label>
               {#if !music.isComfyPartner}
-                <label class="space-y-1.5 text-xs text-neutral-400"><span>{locale.t("generation.steps.title")}</span><input class={inputClass} type="number" min="1" max="100" step="1" bind:value={music.params.steps} oninvalid={() => { if (settingsEl) settingsEl.open = true; }} required /></label>
+                <label class="space-y-1.5 text-xs text-neutral-400"><span>{locale.t("generation.steps.title")}</span><input class={`${inputClass} tabular-nums`} type="number" min="1" max="100" step="1" bind:value={music.params.steps} oninvalid={() => { if (settingsEl) settingsEl.open = true; }} required /></label>
               {/if}
               {#if isAceStep || isMinimaxLocal}
                 <label class="space-y-1.5 text-xs text-neutral-400">
                   <span class="inline-flex items-center">{locale.t("music.dit_cfg")}<InfoTip text={locale.t("music.dit_cfg_tip")} /></span>
-                  <input class={inputClass} type="number" min="0" max="30" step="0.1" value={music.params.dit_cfg ?? ""} placeholder={String(defaultDitCfgForEngine(activeEngine, music.params.checkpoint) ?? 1.0)} oninput={(event) => { const v = event.currentTarget.value.trim(); music.params.dit_cfg = v === "" ? undefined : Number(v); }} />
+                  <input class={`${inputClass} tabular-nums`} type="number" min="0" max="30" step="0.1" value={music.params.dit_cfg ?? ""} placeholder={String(defaultDitCfgForEngine(activeEngine, music.params.checkpoint) ?? 1.0)} oninput={(event) => { const v = event.currentTarget.value.trim(); music.params.dit_cfg = v === "" ? undefined : Number(v); }} />
                 </label>
               {/if}
             </div>
 
-            {#if isYue2Local}
+            {#if isAceStep}
+              <div class="space-y-2 border-t border-neutral-800 pt-3">
+                <div class="flex items-center justify-between gap-2 text-xs">
+                  <span class="inline-flex items-center text-neutral-400">{locale.t("music.loras")}<InfoTip text={locale.t("music.loras_tip")} /></span>
+                  <button type="button" class="touch-target rounded-md px-2.5 text-xs text-indigo-300 hover:bg-neutral-900 disabled:opacity-40" disabled={music.busy || !music.availableLoras.length || (music.params.loras?.length ?? 0) >= 10} onclick={() => music.addLora()}>{locale.t("common.add")}</button>
+                </div>
+                {#each music.params.loras ?? [] as lora, idx (idx)}
+                  <div class="grid grid-cols-[minmax(0,1fr)_5rem_auto] items-center gap-2">
+                    <select class={inputClass} value={lora.name} disabled={music.busy} onchange={(event) => { lora.name = event.currentTarget.value; music.saveSettings(); }}>
+                      {#if !music.availableLoras.includes(lora.name)}<option value={lora.name}>{lora.name}</option>{/if}
+                      {#each music.availableLoras as item}<option value={item}>{item}</option>{/each}
+                    </select>
+                    <input class={`${inputClass} text-right font-mono tabular-nums`} type="number" min="-2" max="2" step="0.05" value={lora.strength_model} disabled={music.busy} oninput={(event) => { const s = Number(event.currentTarget.value); lora.strength_model = s; lora.strength_clip = s; }} />
+                    <button type="button" class="touch-target rounded-md px-2 text-xs text-neutral-400 hover:bg-neutral-900 hover:text-neutral-200 disabled:opacity-40" disabled={music.busy} onclick={() => music.removeLora(idx)} aria-label={locale.t("common.remove")}>x</button>
+                  </div>
+                {/each}
+              </div>
+            {/if}
+
+            {#if isYue2Local || isFlashLocal}
               {#if !music.params.cover}
               <label class="block space-y-1.5 text-xs text-neutral-400">
                 <span>{locale.t("music.planning")}</span>
@@ -519,7 +698,9 @@
                 </select>
               </label>
               {/if}
-              <MusicSampling />
+              {#if isYue2Local}
+                <MusicSampling />
+              {/if}
             {/if}
 
             {#if !music.isComfyPartner}
@@ -535,6 +716,13 @@
                       <div class="flex flex-wrap gap-2">
                         <button type="button" class="touch-target rounded-sm bg-neutral-800 px-3 text-neutral-200 disabled:opacity-40" disabled={music.downloading || !connection.connected} onclick={() => music.downloadCheckpoint("int8_convrot")}>{locale.t("music.download_int8")}</button>
                         <button type="button" class="touch-target rounded-sm bg-neutral-800 px-3 text-neutral-200 disabled:opacity-40" disabled={music.downloading || !connection.connected} onclick={() => music.downloadCheckpoint("bf16")}>{locale.t("music.download_bf16")}</button>
+                      </div>
+                    {/if}
+                  {:else if isFlashLocal}
+                    <a class="inline-block text-indigo-300 underline" href="https://huggingface.co/Comfy-Org/ACE-Music-V1-Flash" target="_blank" rel="noreferrer">{locale.t("music.model_page")}</a>
+                    {#if canDownload}
+                      <div class="flex flex-wrap gap-2">
+                        <button type="button" class="touch-target rounded-sm bg-neutral-800 px-3 text-neutral-200 disabled:opacity-40" disabled={music.downloading || !connection.connected} onclick={() => music.downloadFiles([ACE_MUSIC_FLASH_DOWNLOAD_FILE])}>{locale.t("music.download_ace_flash")}</button>
                       </div>
                     {/if}
                   {:else if isAceStep}

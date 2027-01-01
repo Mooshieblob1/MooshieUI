@@ -25,6 +25,7 @@ pub mod presets;
 pub mod prompt_syntax;
 pub mod reference_canvas;
 pub mod response;
+pub mod stitch_pr;
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};

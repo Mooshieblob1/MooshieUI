@@ -317,6 +317,11 @@ jobs:
           npx esbuild scripts/tests/characterPreciseRef.test.ts --bundle --platform=node --format=esm --outfile="$RUNNER_TEMP/characterPreciseRef.test.mjs" --log-level=warning
           node --test "$RUNNER_TEMP/characterPreciseRef.test.mjs"
 
+      - name: Enhance Stitch PR tests
+        run: |
+          npx esbuild scripts/tests/enhanceStitchPr.test.ts --bundle --platform=node --format=esm --outfile="$RUNNER_TEMP/enhanceStitchPr.test.mjs" --log-level=warning
+          node --test "$RUNNER_TEMP/enhanceStitchPr.test.mjs"
+
       - name: Character from Precise References tests
         run: |
           npx esbuild scripts/tests/characterFromPreciseRefs.test.ts --bundle --platform=node --format=esm --outfile="$RUNNER_TEMP/characterFromPreciseRefs.test.mjs" --log-level=warning
@@ -381,6 +386,16 @@ jobs:
         run: |
           npx esbuild scripts/tests/controlnetIntents.test.ts --bundle --platform=node --format=esm --outfile="$RUNNER_TEMP/controlnetIntents.test.mjs" --log-level=warning
           node --test "$RUNNER_TEMP/controlnetIntents.test.mjs"
+
+      - name: ControlNet slot normalization tests
+        run: |
+          npx esbuild scripts/tests/controlnetSlots.test.ts --bundle --platform=node --format=esm --outfile="$RUNNER_TEMP/controlnetSlots.test.mjs" --log-level=warning
+          node --test "$RUNNER_TEMP/controlnetSlots.test.mjs"
+
+      - name: Gallery batch helper tests
+        run: |
+          npx esbuild scripts/tests/galleryBatch.test.ts --bundle --platform=node --format=esm --outfile="$RUNNER_TEMP/galleryBatch.test.mjs" --log-level=warning
+          node --test "$RUNNER_TEMP/galleryBatch.test.mjs"
 
       - name: SAM3 mask utility tests
         run: |

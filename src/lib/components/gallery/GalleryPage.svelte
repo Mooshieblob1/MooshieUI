@@ -1,5 +1,7 @@
 <script lang="ts">
   import { tick, untrack } from "svelte";
+  import GalleryPickerModal from "../gallery/GalleryPickerModal.svelte";
+  import { extendVideoClip } from "../../utils/galleryActions.js";
   import { SvelteSet } from "svelte/reactivity";
   import { portal } from "../../utils/portal.js";
   import RefreshCw from "@lucide/svelte/icons/refresh-cw";
@@ -2644,6 +2646,20 @@
       >
         {locale.t("gallery.open_viewer")}
       </button>
+      {#if isVideoImage(ctxImg) && ctxImg.gallery_filename}
+        <button
+          type="button"
+          role="menuitem"
+          class="w-full text-left px-3 py-1.5 text-indigo-300 hover:bg-neutral-800 transition-colors"
+          onclick={() => {
+            const name = ctxImg.gallery_filename!;
+            tileContextMenu = null;
+            void extendVideoClip(name, onSwitchToGenerate);
+          }}
+        >
+          {locale.t("video.extend")}
+        </button>
+      {/if}
       {#if !isVideoImage(ctxImg) && !generation.isNovelAi && !generation.isComfyPartner}
         <button
           type="button"

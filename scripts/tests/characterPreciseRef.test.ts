@@ -1181,3 +1181,61 @@ test("outputCharacterSlotCapacity and matchCharacterCardsInText handle swaps, re
     ["julie", "rin"],
   );
 });
+
+test("stitched_temporary PR entries are always pruned and summarized with joined labels", () => {
+  const manualStyle: DirectorRefEntry = {
+    image: "STYLE_IMG",
+    description: NAI_REF_STYLE,
+    strength: 1,
+    fidelity: 1,
+  };
+  const stitchedTemp: DirectorRefEntry = {
+    image: "STITCHED_IMG",
+    description: NAI_REF_CHARACTER,
+    strength: 1,
+    fidelity: 1,
+    enabled: true,
+    auto_attached: true,
+    stitched_temporary: true,
+    stitched_character_ids: ["alice", "bob"],
+    stitched_character_labels: ["Alice", "Bob"],
+  };
+
+  // Even with a kept character ID and pruneUnlinkedCharacterRefs=false, temporary stitched PRs are pruned.
+  const pruned = pruneUnrelatedCharacterReferences([manualStyle, stitchedTemp], new Set(["alice"]), {
+    pruneUnlinkedCharacterRefs: false,
+  });
+  assert.deepEqual(
+    pruned.removed.map((r) => r.image),
+    ["STITCHED_IMG"],
+  );
+  assert.deepEqual(
+    pruned.next.map((r) => r.image),
+    ["STYLE_IMG"],
+  );
+
+  // Summary and target formatting display "Alice + Bob" and include bound character IDs.
+  const v5Full = NOVELAI_MODELS.find((m) => m.id === "nai-diffusion-5-full");
+  assert.ok(v5Full);
+  const summary = describeActiveNovelAiDirectorReferences(
+    v5Full,
+    [stitchedTemp, manualStyle],
+    false,
+    [
+      { id: "alice", name: "Alice" },
+      { id: "bob", name: "Bob" },
+    ],
+  );
+  assert.equal(summary.count, 2);
+  assert.equal(summary.items[0].stitchedTemporary, true);
+  assert.equal(summary.items[0].characterName, "Alice + Bob");
+  assert.deepEqual(summary.characterIds, ["alice", "bob"]);
+
+  const formatted = formatActivePreciseRefTargets(summary.items, (baseType) =>
+    baseType === NAI_REF_STYLE ? "Style" : "Character",
+  );
+  assert.deepEqual(formatted, {
+    short: "Alice + Bob, Style",
+    detailed: "Alice + Bob (Character), Style",
+  });
+});
