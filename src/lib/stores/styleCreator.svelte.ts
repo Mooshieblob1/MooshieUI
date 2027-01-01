@@ -31,6 +31,7 @@ import { locale } from "./locale.svelte.js";
 import { triggerSync } from "../utils/syncTrigger.js";
 import { artistFavourites } from "../artist-gallery/favourites.svelte.js";
 import { submitGeneration } from "../utils/generationSubmit.js";
+import { NOVELAI_ENHANCE_UPSCALE_METHOD } from "../utils/novelaiEnhance.js";
 import { classifyGenerationError } from "../utils/generationErrors.js";
 import { artistIndexKey, artistTagBodiesMatch, singleArtistSlug, stripArtistSigil } from "../utils/artistTag.js";
 import { isBelowThresholdCount } from "../artist-gallery/counts.js";
@@ -411,6 +412,9 @@ class StyleCreatorStore {
           overrides: { mode: "txt2img", input_image: null, mask_image: null },
         });
         params.batch_size = 1;
+        if (params.upscale_method === NOVELAI_ENHANCE_UPSCALE_METHOD) {
+          params.upscale_enabled = false;
+        }
         if (!card.saveable) {
           // Identical params mean an identical image: reuse the last anchor
           // render instead of paying for it again.

@@ -441,8 +441,18 @@
     }
     if (section === "upscaleHistory") {
       if (!generation.upscaleEnabled) return locale.t('common.off');
+      if (generation.isNovelAi && generation.upscaleMethod === "novelai_enhance") {
+        const s = generation.novelaiSettings.enhance.scale;
+        const scaleKey =
+          s === "max"
+            ? "novelai.enhance.scale_max"
+            : s === "1.5x"
+              ? "novelai.enhance.scale_1_5x"
+              : "novelai.enhance.scale_1x";
+        return `${locale.t('common.on')} · ${locale.t('generation.upscale.summary_nai_enhance', { scale: locale.t(scaleKey) })}`;
+      }
       const scale =
-        generation.upscaleMethod === 'model' && generation.upscaleTargetScaleEnabled
+        generation.effectiveUpscaleMethod === 'model' && generation.upscaleTargetScaleEnabled
           ? generation.upscaleTargetScale
           : generation.upscaleScale;
       return `${locale.t('common.on')} · ${locale.formatDecimal(scale, 1)}×`;

@@ -139,9 +139,12 @@ import {
 } from "../utils/comfyImageModels.js";
 import type { NaiLanguageChoice } from "../utils/naiLanguage.js";
 import {
+  clampEnhanceNoise,
+  clampEnhanceStrength,
   clampMagnitude,
   isEnhanceScaleChoice,
   MAGNITUDE_DEFAULT,
+  NOVELAI_ENHANCE_UPSCALE_METHOD,
   type EnhanceScaleChoice,
 } from "../utils/novelaiEnhance.js";
 import type { ModelFamily, TurboModelVariant } from "../utils/modelFamily.js";
@@ -154,6 +157,7 @@ import type {
   LoraEntry,
   NovelAiCharacter,
   NovelAiDirectorReference,
+  NovelAiEnhance,
   NovelAiFaceDetail,
   NovelAiMultiCharPr,
   NovelAiParams,
@@ -286,6 +290,18 @@ export function createDefaultNovelAiSettings(): NovelAiSettings {
     save_pre_face_detail: false,
     face_detail: createDefaultNovelAiFaceDetail(),
     multi_char_pr: createDefaultNovelAiMultiCharPr(),
+    enhance: createDefaultNovelAiEnhance(),
+  };
+}
+
+/** Defaults for the queued NovelAI Enhance refiner pass. Mirrors `NovelAiEnhance::default`. */
+export function createDefaultNovelAiEnhance(): NovelAiEnhance {
+  return {
+    scale: "1x",
+    magnitude: MAGNITUDE_DEFAULT,
+    use_advanced: false,
+    strength: 0.5,
+    noise: 0,
   };
 }
 
@@ -876,7 +892,7 @@ class GenerationStore {
   outpaintFeather = $state(40);
   differentialDiffusion = $state(false);
   upscaleEnabled = $state(false);
-  upscaleMethod = $state<"algorithmic" | "model" | "seedvr2" | "kandinsky_sr">("algorithmic");
+  upscaleMethod = $state<"algorithmic" | "model" | "seedvr2" | "kandinsky_sr" | "novelai_enhance">("algorithmic");
   upscaleModel = $state<string | null>(null);
   upscaleScale = $state(2.0);
   upscaleCreativity = $state(4.0);
@@ -1721,6 +1737,27 @@ class GenerationStore {
     this.controlnetEnabled = state.controlnetEnabled;
     this.facefixEnabled = state.facefixEnabled;
     this.smartGuidance = state.smartGuidance;
+  }
+
+  /** Active upscale method for the current backend. NovelAI Enhance is only valid
+   *  in NovelAI mode; switching to a local model falls back to algorithmic without
+   *  clobbering the saved NovelAI preference. */
+  get effectiveUpscaleMethod(): "algorithmic" | "model" | "seedvr2" | "kandinsky_sr" | "novelai_enhance" {
+    return this.upscaleMethod === NOVELAI_ENHANCE_UPSCALE_METHOD && !this.isNovelAi
+      ? "algorithmic"
+      : this.upscaleMethod;
+  }
+
+  /** True when the Refiner panel is armed to chain NovelAI Enhance after generating. */
+  get isNovelAiEnhanceRefiner(): boolean {
+    return (
+      this.isNovelAi &&
+      this.upscaleEnabled &&
+      this.upscaleMethod === NOVELAI_ENHANCE_UPSCALE_METHOD &&
+      this.mode !== "inpainting" &&
+      this.mode !== "image_edit" &&
+      this.mode !== "video"
+    );
   }
 
   /** Ratio applied after model-based upscaling to cap the effective scale below the
@@ -3174,6 +3211,13 @@ class GenerationStore {
     });
   }
 
+  /** Patch the nested queued NovelAI Enhance refiner block. */
+  updateNovelAiEnhance(patch: Partial<NovelAiEnhance>) {
+    this.updateNovelAiSettings({
+      enhance: { ...this.novelaiSettings.enhance, ...patch },
+    });
+  }
+
   /**
    * Steps the face detailer actually runs at.
    *
@@ -3928,7 +3972,15 @@ class GenerationStore {
       }));
     }
     if (saved.upscaleEnabled !== undefined) this.upscaleEnabled = saved.upscaleEnabled;
-    if (saved.upscaleMethod) this.upscaleMethod = saved.upscaleMethod;
+    if (
+      saved.upscaleMethod === "algorithmic" ||
+      saved.upscaleMethod === "model" ||
+      saved.upscaleMethod === "seedvr2" ||
+      saved.upscaleMethod === "kandinsky_sr" ||
+      saved.upscaleMethod === "novelai_enhance"
+    ) {
+      this.upscaleMethod = saved.upscaleMethod;
+    }
     if (saved.upscaleModel !== undefined) this.upscaleModel = saved.upscaleModel;
     if (saved.upscaleScale !== undefined) this.upscaleScale = saved.upscaleScale;
     if (typeof saved.upscaleCreativity === "number" && Number.isFinite(saved.upscaleCreativity)) {
@@ -4230,6 +4282,24 @@ class GenerationStore {
         multi_char_pr: {
           ...createDefaultNovelAiMultiCharPr(),
           ...(merged.multi_char_pr ?? {}),
+        },
+        enhance: {
+          ...createDefaultNovelAiEnhance(),
+          ...(merged.enhance ?? {}),
+          scale: isEnhanceScaleChoice(merged.enhance?.scale) ? merged.enhance.scale : "1x",
+          magnitude:
+            typeof merged.enhance?.magnitude === "number"
+              ? clampMagnitude(merged.enhance.magnitude)
+              : MAGNITUDE_DEFAULT,
+          use_advanced: Boolean(merged.enhance?.use_advanced),
+          strength:
+            typeof merged.enhance?.strength === "number"
+              ? clampEnhanceStrength(merged.enhance.strength)
+              : 0.5,
+          noise:
+            typeof merged.enhance?.noise === "number"
+              ? clampEnhanceNoise(merged.enhance.noise)
+              : 0,
         },
         director_references: (merged.director_references ?? []).map((reference) => ({
           ...reference,
@@ -4965,6 +5035,7 @@ class GenerationStore {
         steps: this.novelAiFaceDetailSteps,
       },
       multi_char_pr: { ...this.novelaiSettings.multi_char_pr },
+      enhance: { ...this.novelaiSettings.enhance },
       characters: characters.map(({ prompt, negative_prompt, center, enabled }) => ({
         prompt: translatePromptWeightSyntax(prompt, "novelai"),
         negative_prompt: translatePromptWeightSyntax(negative_prompt, "novelai"),
@@ -5635,6 +5706,7 @@ class GenerationStore {
     ) {
       const localUsesTiling =
         this.upscaleEnabled &&
+        this.effectiveUpscaleMethod !== NOVELAI_ENHANCE_UPSCALE_METHOD &&
         !this.upscaleFastRefine &&
         (this.upscaleTiling || this.novelaiSettings.local_use_split_model);
       if (localUsesTiling) {
@@ -5802,7 +5874,7 @@ class GenerationStore {
       outpaint_right: this.outpaintRight,
       outpaint_feather: this.outpaintFeather,
       upscale_enabled: this.upscaleEnabled,
-      upscale_method: this.upscaleMethod,
+      upscale_method: this.effectiveUpscaleMethod,
       upscale_model: this.upscaleModel,
       upscale_scale: this.upscaleScale,
       upscale_model_downscale_ratio: this.upscaleModelDownscaleRatio,
@@ -5814,7 +5886,11 @@ class GenerationStore {
       upscale_fast_refine: this.upscaleFastRefine,
       upscale_soft_guidance: this.upscaleSoftGuidance,
       upscale_soft_guidance_multiplier: this.upscaleSoftGuidanceMultiplier,
-      refine_only: this.mode === "img2img" && this.upscaleEnabled && this.refineOnly,
+      refine_only:
+        this.mode === "img2img" &&
+        this.upscaleEnabled &&
+        this.effectiveUpscaleMethod !== NOVELAI_ENHANCE_UPSCALE_METHOD &&
+        this.refineOnly,
       save_pre_upscale_image: this.savePreUpscaleImage,
       smart_guidance: this.smartGuidance,
       moody_moss_hd: this.moodyMossHdActive,

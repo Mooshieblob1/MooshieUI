@@ -453,6 +453,17 @@ export interface NovelAiParams {
   face_detail: NovelAiFaceDetail;
   /** Experimental multi-character Precise Reference isolation settings. */
   multi_char_pr: NovelAiMultiCharPr;
+  /** Queued NovelAI Enhance settings for the Refiner panel. */
+  enhance: NovelAiEnhance;
+}
+
+/** Queued NovelAI Enhance settings in the Refiner panel. Mirrors `NovelAiEnhance` in Rust. */
+export interface NovelAiEnhance {
+  scale: "1x" | "1.5x" | "max";
+  magnitude: number;
+  use_advanced: boolean;
+  strength: number;
+  noise: number;
 }
 
 /** NovelAI's `/user/subscription` response, as the backend re-serialises it. */

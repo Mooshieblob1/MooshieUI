@@ -19,6 +19,23 @@
 export const ENHANCE_MAX_PIXELS = 3 * 1024 * 1024;
 
 /**
+ * `upscale_method` value that chains NovelAI Enhance after base generation.
+ * Mirrors `ENHANCE_UPSCALE_METHOD` in `src-tauri/src/novelai/enhance.rs`.
+ */
+export const NOVELAI_ENHANCE_UPSCALE_METHOD = "novelai_enhance";
+
+/**
+ * Minimum ratio above the previous scale button for "Max" to be offered.
+ * Below this, Max quotes the same snapped resolution as its neighbour.
+ */
+export const MIN_MEANINGFUL_MAX_SCALE = 1.05;
+
+export const ENHANCE_STRENGTH_MIN = 0.01;
+export const ENHANCE_STRENGTH_MAX = 0.99;
+export const ENHANCE_NOISE_MIN = 0;
+export const ENHANCE_NOISE_MAX = 0.99;
+
+/**
  * NovelAI's dimension grid, mirroring `snap_dimension` in `novelai/mod.rs`.
  *
  * The rounding has to match the backend's exactly. The modal quotes the target
@@ -258,5 +275,93 @@ export function magnitudeToDenoise(magnitude: number): EnhanceDenoise {
   return {
     strength: round2(lower.strength + (upper.strength - lower.strength) * t),
     noise: round2(lower.noise + (upper.noise - lower.noise) * t),
+  };
+}
+
+export function clampEnhanceStrength(value: number): number {
+  if (!Number.isFinite(value)) return 0.5;
+  return round2(Math.min(ENHANCE_STRENGTH_MAX, Math.max(ENHANCE_STRENGTH_MIN, value)));
+}
+
+export function clampEnhanceNoise(value: number): number {
+  if (!Number.isFinite(value)) return 0;
+  return round2(Math.min(ENHANCE_NOISE_MAX, Math.max(ENHANCE_NOISE_MIN, value)));
+}
+
+export function resolveEnhanceDenoise(settings: {
+  magnitude: number;
+  use_advanced: boolean;
+  strength: number;
+  noise: number;
+}): EnhanceDenoise {
+  if (settings.use_advanced) {
+    return {
+      strength: clampEnhanceStrength(settings.strength),
+      noise: clampEnhanceNoise(settings.noise),
+    };
+  }
+  return magnitudeToDenoise(settings.magnitude);
+}
+
+export interface EnhanceScaleOptions {
+  oneXSize: { width: number; height: number };
+  midSize: { width: number; height: number };
+  maxSize: { width: number; height: number };
+  midScaleAvailable: boolean;
+  maxScaleAvailable: boolean;
+  maxScale: number;
+  effectiveChoice: EnhanceScaleChoice;
+  effectiveScale: number;
+  targetSize: { width: number; height: number };
+}
+
+/**
+ * Compute all scale options and the effective target canvas for Enhance from a
+ * base image size, matching `NaiImageEnhanceModal` and Rust `novelai::enhance`.
+ */
+export function resolveEnhanceScaleOptions(
+  width: number,
+  height: number,
+  scaleChoice: EnhanceScaleChoice,
+): EnhanceScaleOptions {
+  if (!(width > 0 && height > 0)) {
+    const zero = { width: 0, height: 0 };
+    return {
+      oneXSize: zero,
+      midSize: zero,
+      maxSize: zero,
+      midScaleAvailable: false,
+      maxScaleAvailable: false,
+      maxScale: 1,
+      effectiveChoice: "1x",
+      effectiveScale: 1,
+      targetSize: zero,
+    };
+  }
+  const midScaleAvailable = enhanceScaleFits(width, height, ENHANCE_MID_SCALE);
+  const maxScale = maxEnhanceScale(width, height);
+  const floor = midScaleAvailable ? ENHANCE_MID_SCALE : 1;
+  const maxScaleAvailable = maxScale >= floor * MIN_MEANINGFUL_MAX_SCALE;
+
+  let effectiveChoice: EnhanceScaleChoice = "1x";
+  let effectiveScale = 1;
+  if (scaleChoice === "max" && maxScaleAvailable) {
+    effectiveChoice = "max";
+    effectiveScale = maxScale;
+  } else if (scaleChoice === "1.5x" && midScaleAvailable) {
+    effectiveChoice = "1.5x";
+    effectiveScale = ENHANCE_MID_SCALE;
+  }
+
+  return {
+    oneXSize: enhanceTargetSize(width, height, 1),
+    midSize: enhanceTargetSize(width, height, ENHANCE_MID_SCALE),
+    maxSize: enhanceTargetSize(width, height, maxScale),
+    midScaleAvailable,
+    maxScaleAvailable,
+    maxScale,
+    effectiveChoice,
+    effectiveScale,
+    targetSize: enhanceTargetSize(width, height, effectiveScale),
   };
 }

@@ -11,6 +11,7 @@ import {
   upscaleTargetSize,
   ENHANCE_MID_SCALE,
   MAGNITUDE_DEFAULT,
+  NOVELAI_ENHANCE_UPSCALE_METHOD,
   VARIATION_COUNT_DEFAULT,
   VARIETY_DEFAULT,
   type EnhanceDenoise,
@@ -65,8 +66,15 @@ export type NaiImageAction =
  */
 const MIN_MEANINGFUL_MAX_SCALE = 1.05;
 
+export function effectiveLocalRefineMethod(): "model" | "algorithmic" | "seedvr2" | "kandinsky_sr" {
+  if (generation.upscaleMethod === NOVELAI_ENHANCE_UPSCALE_METHOD) {
+    return generation.upscaleModel ? "model" : "algorithmic";
+  }
+  return generation.upscaleMethod;
+}
+
 export function naiLocalRefineNeedsCheckpoint(): boolean {
-  const method = generation.upscaleMethod;
+  const method = effectiveLocalRefineMethod();
   if (method === "seedvr2" || method === "kandinsky_sr") return false;
   if (
     (method === "model" || method === "algorithmic") &&

@@ -12,6 +12,7 @@ pub mod char_pr;
 pub mod char_pr_pass;
 pub mod client;
 pub mod detect;
+pub mod enhance;
 pub mod face_detail;
 pub mod face_pass;
 pub mod gate;
@@ -216,14 +217,26 @@ fn notify_local_pass(sink: &EventSink, prompt_id: &str, status: &str, reason: &s
     );
 }
 
+fn notify_enhance_pass(sink: &EventSink, prompt_id: &str, status: &str, reason: &str) {
+    sink.emit(
+        "novelai:enhance_pass",
+        serde_json::json!({
+            "prompt_id": prompt_id,
+            "status": status,
+            "reason": reason,
+        }),
+    );
+}
+
 fn emit_post_process_info(
     sink: &EventSink,
     prompt_id: &str,
     params: &GenerationParams,
     local_refined: bool,
     face_detailed: bool,
+    nai_enhanced: bool,
 ) {
-    if !local_refined && !face_detailed {
+    if !local_refined && !face_detailed && !nai_enhanced {
         return;
     }
     let nai = params.novelai.as_ref();
@@ -234,6 +247,7 @@ fn emit_post_process_info(
             "prompt_id": prompt_id,
             "local_refined": local_refined,
             "face_detailed": face_detailed,
+            "nai_enhanced": nai_enhanced,
             "upscale_enabled": local_refined && params.upscale_enabled,
             "upscale_method": params.upscale_method,
             "upscale_model": params.upscale_model,
@@ -741,6 +755,17 @@ fn normalize_local_refine_params(params: &GenerationParams) -> GenerationParams 
     let mut derived = params.clone();
     derived.save_pre_upscale_image = false;
     derived.upscale_enabled = true;
+    if derived.upscale_method == enhance::ENHANCE_UPSCALE_METHOD {
+        derived.upscale_method = if derived
+            .upscale_model
+            .as_deref()
+            .is_some_and(|m| !m.trim().is_empty())
+        {
+            "model".to_string()
+        } else {
+            "algorithmic".to_string()
+        };
+    }
     if let Some(nai) = derived.novelai.as_mut() {
         nai.action = "generate".to_string();
         nai.local_post_process = true;
@@ -1689,16 +1714,17 @@ async fn run_inner(
         })
         .await?;
 
-    // A NovelAI character, outpaint-upscale, or face pass sends more requests,
+    // A NovelAI character, outpaint-upscale, enhance, or face pass sends more requests,
     // so the account stays with this job until then. Otherwise NovelAI is done
     // with it, and the next queued generation can start while this one finishes locally.
     let face_pass = novelai_face_pass_requested(params);
+    let enhance_pass = enhance::is_requested(params);
     let outpaint_upscale = params.mode == "outpainting"
         && params
             .novelai
             .as_ref()
             .is_some_and(|n| n.outpaint_upscale_2x);
-    if !face_pass && char_pr_plan.is_none() && !outpaint_upscale {
+    if !face_pass && !enhance_pass && char_pr_plan.is_none() && !outpaint_upscale {
         client.release();
     }
 
@@ -1763,7 +1789,7 @@ async fn run_inner(
             );
             notify_outpaint_upscale(sink, prompt_id, "skipped", "batch");
         }
-        if !face_pass && char_pr_plan.is_none() {
+        if !face_pass && !enhance_pass && char_pr_plan.is_none() {
             client.release();
         }
         if state.prompt_queue.is_cancelled(prompt_id) {
@@ -1788,6 +1814,28 @@ async fn run_inner(
                 }
             }
         }
+        if !face_pass && !enhance_pass {
+            client.release();
+        }
+        if state.prompt_queue.is_cancelled(prompt_id) {
+            state.prompt_queue.cleanup_alias(prompt_id);
+            return Ok(RunOutcome::Completed);
+        }
+    }
+    let mut nai_enhanced = false;
+    if enhance_pass {
+        let (next_images, enhanced) = run_enhance_stage(
+            state,
+            sink,
+            prompt_id,
+            resolved,
+            &client,
+            params.save_pre_upscale_image,
+            images,
+        )
+        .await;
+        images = next_images;
+        nai_enhanced = enhanced;
         if !face_pass {
             client.release();
         }
@@ -1838,6 +1886,7 @@ async fn run_inner(
                 images,
                 true,
                 face_detailed,
+                nai_enhanced,
             )
             .await?
             {
@@ -1851,7 +1900,15 @@ async fn run_inner(
     } else {
         if local_requested {
             match run_local_stage(
-                state, sink, prompt_id, params, &client, images, !face_pass, false,
+                state,
+                sink,
+                prompt_id,
+                params,
+                &client,
+                images,
+                !face_pass,
+                false,
+                nai_enhanced,
             )
             .await?
             {
@@ -1887,7 +1944,14 @@ async fn run_inner(
         return Ok(RunOutcome::Completed);
     }
 
-    emit_post_process_info(sink, prompt_id, params, local_refined, face_detailed);
+    emit_post_process_info(
+        sink,
+        prompt_id,
+        params,
+        local_refined,
+        face_detailed,
+        nai_enhanced,
+    );
     for image in &images {
         deliver_image(sink, prompt_id, image).await;
     }
@@ -1964,10 +2028,12 @@ async fn run_on_demand_local_refine(
 ) -> Result<RunOutcome, AppError> {
     let png = decode_input_png(params, "Local refine")?;
     let derived = normalize_local_refine_params(params);
-    if let Some(refined) =
-        run_local_post_process(state, sink, prompt_id, &derived, &png, 0, false, false).await?
+    if let Some(refined) = run_local_post_process(
+        state, sink, prompt_id, &derived, &png, 0, false, false, false,
+    )
+    .await?
     {
-        emit_post_process_info(sink, prompt_id, &derived, true, false);
+        emit_post_process_info(sink, prompt_id, &derived, true, false, false);
         deliver_image(sink, prompt_id, &refined).await;
         sink.emit(
             "comfyui:executing",
@@ -1996,10 +2062,12 @@ async fn run_on_demand_face_detail(
         .is_none_or(|nai| nai.face_detail.uses_novelai_engine());
 
     if !uses_novelai {
-        if let Some(refined) =
-            run_local_post_process(state, sink, prompt_id, &derived, &png, 0, false, false).await?
+        if let Some(refined) = run_local_post_process(
+            state, sink, prompt_id, &derived, &png, 0, false, false, false,
+        )
+        .await?
         {
-            emit_post_process_info(sink, prompt_id, &derived, false, true);
+            emit_post_process_info(sink, prompt_id, &derived, false, true, false);
             deliver_image(sink, prompt_id, &refined).await;
             sink.emit(
                 "comfyui:executing",
@@ -2032,7 +2100,7 @@ async fn run_on_demand_face_detail(
     }
 
     if let Some(out_png) = composite {
-        emit_post_process_info(sink, prompt_id, &derived, false, true);
+        emit_post_process_info(sink, prompt_id, &derived, false, true, false);
         deliver_image(sink, prompt_id, &out_png).await;
     }
     sink.emit(
@@ -2354,6 +2422,142 @@ async fn prepare_local_post_process_workflow(
     ))
 }
 
+const ENHANCE_GAP: std::time::Duration = std::time::Duration::from_millis(400);
+
+/// Run the queued NovelAI Enhance img2img pass across all generated images.
+async fn run_enhance_stage(
+    state: &Arc<AppState>,
+    sink: &EventSink,
+    prompt_id: &str,
+    resolved: &GenerationParams,
+    client: &NovelAiClient<'_>,
+    save_pre_upscale: bool,
+    images: Vec<Vec<u8>>,
+) -> (Vec<Vec<u8>>, bool) {
+    if images.is_empty() {
+        return (images, false);
+    }
+    let enhance_cfg = resolved
+        .novelai
+        .as_ref()
+        .map(|n| n.enhance.clone())
+        .unwrap_or_default();
+    let (strength, noise) = enhance::resolve_denoise(&enhance_cfg);
+    let total = images.len();
+    let mut out = Vec::with_capacity(total);
+    let mut any_enhanced = false;
+
+    for (index, img) in images.into_iter().enumerate() {
+        if state.prompt_queue.is_cancelled(prompt_id) {
+            out.push(img);
+            continue;
+        }
+        if index > 0 {
+            tokio::time::sleep(ENHANCE_GAP).await;
+            if state.prompt_queue.is_cancelled(prompt_id) {
+                out.push(img);
+                continue;
+            }
+        }
+        if save_pre_upscale {
+            deliver_image(sink, prompt_id, &img).await;
+        }
+        let (src_w, src_h) =
+            enhance::png_dimensions(&img).unwrap_or((resolved.width, resolved.height));
+        let (target_w, target_h) = enhance::resolve_target_size(src_w, src_h, &enhance_cfg.scale);
+        let b64 = base64::engine::general_purpose::STANDARD.encode(&img);
+        let enhance_params = enhance::build_enhance_params(
+            resolved, b64, target_w, target_h, strength, noise, index,
+        );
+        let body = match build_request(&enhance_params) {
+            Ok(body) => body,
+            Err(err) => {
+                log::warn!("NovelAI {prompt_id}: queued enhance request build failed ({err})");
+                notify_enhance_pass(sink, prompt_id, "failed", "run_failed");
+                out.push(img);
+                continue;
+            }
+        };
+        let steps = body
+            .pointer("/parameters/steps")
+            .and_then(|v| v.as_u64())
+            .map_or(enhance_params.steps, |v| v as u32)
+            .max(1);
+        let node_label = if total == 1 {
+            "NovelAI Enhance".to_string()
+        } else {
+            format!("NovelAI Enhance {}/{total}", index + 1)
+        };
+        sink.emit(
+            "comfyui:progress",
+            serde_json::json!({
+                "prompt_id": prompt_id,
+                "value": 0,
+                "max": steps,
+                "node": node_label.clone(),
+            }),
+        );
+        let stream_res = client
+            .generate_stream(&body, |event| {
+                if state.prompt_queue.is_cancelled(prompt_id) {
+                    return;
+                }
+                match event {
+                    StreamEvent::Intermediate { image, step, .. } => {
+                        if let Some(temp) = crate::temp_images::save(&image, "png") {
+                            sink.emit(
+                                "comfyui:preview",
+                                serde_json::json!({
+                                    "temp_filename": temp,
+                                    "format": "png",
+                                    "prompt_id": prompt_id,
+                                }),
+                            );
+                        }
+                        sink.emit(
+                            "comfyui:progress",
+                            serde_json::json!({
+                                "prompt_id": prompt_id,
+                                "value": (step + 1).min(steps),
+                                "max": steps,
+                                "node": node_label.clone(),
+                            }),
+                        );
+                    }
+                    StreamEvent::Final { .. } | StreamEvent::Error { .. } => {}
+                }
+            })
+            .await;
+        match stream_res {
+            Ok(mut enhanced) if !enhanced.is_empty() => {
+                out.push(enhanced.remove(0));
+                any_enhanced = true;
+            }
+            Ok(_) => {
+                log::warn!("NovelAI {prompt_id}: queued enhance returned no images");
+                notify_enhance_pass(sink, prompt_id, "failed", "run_failed");
+                out.push(img);
+            }
+            Err(err) => {
+                if state.prompt_queue.is_cancelled(prompt_id) {
+                    out.push(img);
+                    continue;
+                }
+                log::warn!("NovelAI {prompt_id}: queued enhance failed ({err})");
+                notify_enhance_pass(
+                    sink,
+                    prompt_id,
+                    "failed",
+                    enhance::classify_error_reason(&err),
+                );
+                out.push(img);
+            }
+        }
+    }
+
+    (out, any_enhanced)
+}
+
 /// Run the local ComfyUI refine/face-fix stage across all generated images.
 ///
 /// Returns `Ok(None)` when a single opaque image was handed off directly to
@@ -2369,6 +2573,7 @@ async fn run_local_stage(
     images: Vec<Vec<u8>>,
     allow_handoff: bool,
     prior_face_detailed: bool,
+    prior_nai_enhanced: bool,
 ) -> Result<Option<(Vec<Vec<u8>>, bool)>, AppError> {
     if images.is_empty() {
         return Ok(Some((images, false)));
@@ -2395,6 +2600,7 @@ async fn run_local_stage(
             index,
             force_collect,
             prior_face_detailed,
+            prior_nai_enhanced,
         )
         .await
         {
@@ -2474,12 +2680,23 @@ async fn run_local_post_process(
     batch_index: usize,
     force_collect: bool,
     prior_face_detailed: bool,
+    prior_nai_enhanced: bool,
 ) -> Result<Option<Vec<u8>>, AppError> {
     // Paid work first. If the user asked to keep the pre-upscale image, it is
     // delivered before the local pass is even submitted, so a crash, a GPU
     // OOM or a closed app between here and ComfyUI's output still leaves the
-    // image they paid for in the gallery.
-    if params.save_pre_upscale_image {
+    // image they paid for in the gallery. When `novelai_enhance` is active,
+    // `run_enhance_stage` already handled `save_pre_upscale_image`, so here we
+    // check `save_pre_face_detail` instead.
+    let save_before_local = if params.upscale_method == enhance::ENHANCE_UPSCALE_METHOD {
+        params
+            .novelai
+            .as_ref()
+            .is_some_and(|n| n.save_pre_face_detail)
+    } else {
+        params.save_pre_upscale_image
+    };
+    if save_before_local {
         deliver_image(sink, prompt_id, png).await;
     }
 
@@ -2563,7 +2780,14 @@ async fn run_local_post_process(
         }
     };
 
-    emit_post_process_info(sink, prompt_id, params, true, prior_face_detailed);
+    emit_post_process_info(
+        sink,
+        prompt_id,
+        params,
+        true,
+        prior_face_detailed,
+        prior_nai_enhanced,
+    );
 
     // From here the ComfyUI websocket owns the prompt: it resolves the alias
     // back to `prompt_id`, finishes the queue entry and releases the worker.

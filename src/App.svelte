@@ -65,7 +65,11 @@
   import { fileToNovelAiBase64 } from "./lib/utils/novelaiImage.js";
   import { NAI_REF_STYLE, NOVELAI_MAX_DIRECTOR_REFERENCES } from "./lib/utils/novelaiModels.js";
   import { H3_MAX_REF_IMAGES } from "./lib/utils/videoParams.js";
-  import { UPSCALE_ACTION } from "./lib/utils/novelaiEnhance.js";
+  import {
+    NOVELAI_ENHANCE_UPSCALE_METHOD,
+    UPSCALE_ACTION,
+    resolveEnhanceDenoise,
+  } from "./lib/utils/novelaiEnhance.js";
   import { prepareOutputImageForEditMode } from "./lib/utils/editImagePreparation.js";
   import { shouldSuppressRegionalChainGallerySave, clearRegionalChainGallerySuppress } from "./lib/utils/regionalChainGallery.js";
   import { generation } from "./lib/stores/generation.svelte.js";
@@ -230,6 +234,10 @@
     transparency: "transparency",
     batch: "batch",
     missing_model: "missing_model",
+    run_failed: "run_failed",
+  };
+  const NAI_ENHANCE_PASS_BODIES: Record<string, string> = {
+    insufficient_anlas: "insufficient_anlas",
     run_failed: "run_failed",
   };
   const NAI_OUTPAINT_UPSCALE_BODIES: Record<string, string> = {
@@ -792,6 +800,7 @@
   type NaiPostProcessInfo = {
     local_refined?: boolean;
     face_detailed?: boolean;
+    nai_enhanced?: boolean;
     upscale_enabled?: boolean;
     upscale_method?: string;
     upscale_model?: string | null;
@@ -2326,26 +2335,40 @@
     }
 
     if (params.upscale_enabled) {
-      if (params.upscale_method === "seedvr2") {
-        metadata.upscale_model = "SeedVR2";
-      } else if (params.upscale_method === "kandinsky_sr") {
-        metadata.upscale_model = "Kandinsky ImageSR 2.0";
-      } else if (params.upscale_denoise <= 0.001) {
-        metadata.upscale_model = params.upscale_model
-          ? `${params.upscale_model} (Pure Pixel)`
-          : "Pure Pixel";
+      if (params.upscale_method === NOVELAI_ENHANCE_UPSCALE_METHOD && params.novelai?.enhance) {
+        const enh = params.novelai.enhance;
+        const d = resolveEnhanceDenoise(enh);
+        metadata.upscale_model = "NovelAI Enhance";
+        metadata.upscale_scale = enh.scale;
+        metadata.upscale_denoise = String(d.strength);
+        metadata.mooshie_novelai_enhance_noise = String(d.noise);
+        if (enh.use_advanced) {
+          metadata.mooshie_novelai_enhance_advanced = "true";
+        } else {
+          metadata.mooshie_novelai_enhance_magnitude = String(enh.magnitude);
+        }
       } else {
-        metadata.upscale_model = params.upscale_model ?? "";
-      }
-      metadata.upscale_scale = String(params.upscale_scale);
-      metadata.upscale_denoise = String(params.upscale_denoise);
-      metadata.mooshie_upscale_steps = String(params.upscale_steps);
-      if (params.upscale_tiling) {
-        metadata.mooshie_upscale_tiling = "true";
-        metadata.mooshie_upscale_tile_size = String(params.upscale_tile_size);
-      }
-      if (params.upscale_soft_guidance) {
-        metadata.mooshie_soft_guidance = String(params.upscale_soft_guidance_multiplier);
+        if (params.upscale_method === "seedvr2") {
+          metadata.upscale_model = "SeedVR2";
+        } else if (params.upscale_method === "kandinsky_sr") {
+          metadata.upscale_model = "Kandinsky ImageSR 2.0";
+        } else if (params.upscale_denoise <= 0.001) {
+          metadata.upscale_model = params.upscale_model
+            ? `${params.upscale_model} (Pure Pixel)`
+            : "Pure Pixel";
+        } else {
+          metadata.upscale_model = params.upscale_model ?? "";
+        }
+        metadata.upscale_scale = String(params.upscale_scale);
+        metadata.upscale_denoise = String(params.upscale_denoise);
+        metadata.mooshie_upscale_steps = String(params.upscale_steps);
+        if (params.upscale_tiling) {
+          metadata.mooshie_upscale_tiling = "true";
+          metadata.mooshie_upscale_tile_size = String(params.upscale_tile_size);
+        }
+        if (params.upscale_soft_guidance) {
+          metadata.mooshie_soft_guidance = String(params.upscale_soft_guidance_multiplier);
+        }
       }
     }
 
@@ -3566,6 +3589,15 @@
           title: locale.t(`notifications.nai_local_pass.${status}_title`),
           body: locale.t(`notifications.nai_local_pass.${body}`),
           kind: status === "skipped" ? "info" : "warning",
+        });
+      }),
+      ipcListen("novelai:enhance_pass", (event: any) => {
+        const data = event.payload;
+        const body = NAI_ENHANCE_PASS_BODIES[data?.reason] ?? "run_failed";
+        notifications.addLocalNotification({
+          title: locale.t("notifications.nai_enhance_pass.failed_title"),
+          body: locale.t(`notifications.nai_enhance_pass.${body}`),
+          kind: "warning",
         });
       }),
       ipcListen("novelai:post_process_info", (event: any) => {
