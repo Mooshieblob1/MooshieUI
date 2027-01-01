@@ -9,6 +9,7 @@ import { locale } from "../stores/locale.svelte.js";
 import { gallery } from "../stores/gallery.svelte.js";
 import { generation } from "../stores/generation.svelte.js";
 import { generationTabs } from "../stores/generationTabs.svelte.js";
+import { models } from "../stores/models.svelte.js";
 import { canvas } from "../stores/canvas.svelte.js";
 import { progress } from "../stores/progress.svelte.js";
 import { authHeaders, isTauri } from "./ipc.js";
@@ -24,13 +25,17 @@ import {
   novelAiReferenceBaseType,
 } from "./novelaiModels.js";
 import {
+  extractVideoFrame,
   loadGalleryImage,
   loadGalleryImagePng,
   getOutputImage,
   readImageMetadata,
   readTempImage,
+  sceneLoadTake,
+  uploadAudioBytes,
   uploadImageBytes,
 } from "./api.js";
+import { WAN_S2V_AUDIO_ENCODER, wanDiffusionChoices } from "./wanVideoModels.js";
 
 function blobToBytes(blob: Blob): Promise<number[]> {
   return blob.arrayBuffer().then((buffer) => Array.from(new Uint8Array(buffer)));
@@ -621,6 +626,134 @@ export async function sendImageBytesToEditMode(
   } catch (e) {
     console.error(`Failed to load editor image into ${mode}:`, e);
     gallery.showToast(locale.t("gallery.toast.failed_load"), "error");
+    return false;
+  }
+}
+
+/**
+ * Extract the last frame of an existing gallery video, load it into Video
+ * generation mode as the start frame, and remember the source clip so a
+ * completion toast can offer a 1-click concat merge afterwards.
+ */
+export async function extendVideoClip(
+  filename: string,
+  onDone?: () => void,
+): Promise<boolean> {
+  if (!filename.trim()) return false;
+  try {
+    const frame = await extractVideoFrame(filename, "last");
+    generationTabs.leavePage();
+    generation.setMode("video");
+    canvas.isCanvasMode = false;
+    if (generation.videoEngine === "minimax_h3" && generation.videoVariant !== "fl2va") {
+      generation.videoVariant = "fl2va";
+    }
+    if (generation.videoEngine === "wan22" && generation.videoWanMode === "t2v") {
+      generation.videoWanMode = "i2v";
+    }
+    generation.videoFirstFrame = frame.comfy_filename;
+    generation.videoFirstFramePreviewUrl = frame.preview_base64;
+    if (frame.width > 0 && frame.height > 0) {
+      generation.videoFirstFrameAspect = `${frame.width}:${frame.height}`;
+      generation.videoAspectRatio = "auto";
+    }
+    generation.videoLastFrame = null;
+    generation.videoFirstFrameAsLast = false;
+    generation.videoExtendSourceFilename = filename;
+    generation.saveSettings();
+    onDone?.();
+    gallery.showToast(locale.t("gallery.toast.loaded_video_extend"), "success");
+    return true;
+  } catch (e) {
+    console.error("Failed to extract last video frame for extension:", e);
+    gallery.showToast(String(e), "error");
+    return false;
+  }
+}
+
+function decodeBase64Bytes(b64: string): Uint8Array {
+  const bin = atob(b64);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+}
+
+/**
+ * Send a rendered Scene voice take (plus optional character/shot image) straight
+ * into local Wan 2.2 S2V lip-sync mode.
+ */
+export async function sendSceneTakeToWanS2v(
+  takeId: string,
+  referenceFilename?: string | null,
+  onDone?: () => void,
+): Promise<boolean> {
+  try {
+    const take = await sceneLoadTake(takeId);
+    const rawAudio = decodeBase64Bytes(take.audio_base64);
+    const ext = take.media_type.includes("wav")
+      ? "wav"
+      : take.media_type.includes("ogg")
+        ? "ogg"
+        : take.media_type.includes("mp4") || take.media_type.includes("m4a")
+          ? "m4a"
+          : "mp3";
+    const uploadedAudio = await uploadAudioBytes(
+      Array.from(rawAudio),
+      `scene_take_${takeId}.${ext}`,
+    );
+    if (generation.videoAudioPreviewUrl?.startsWith("blob:")) {
+      URL.revokeObjectURL(generation.videoAudioPreviewUrl);
+    }
+    const audioPreview = URL.createObjectURL(
+      new Blob([new Uint8Array(rawAudio)], { type: take.media_type || "audio/mpeg" }),
+    );
+
+    if (referenceFilename) {
+      const pngBytes = await loadGalleryImagePng(referenceFilename);
+      const normalized = await normalizeGenerationInputBytes(pngBytes, referenceFilename);
+      const imgRes = await uploadImageBytes(normalized.bytes, normalized.filename, false);
+      generation.videoFirstFrame = imgRes.name;
+      generation.videoFirstFramePreviewUrl = normalized.previewUrl;
+      if (normalized.width > 0 && normalized.height > 0) {
+        generation.videoFirstFrameAspect = `${normalized.width}:${normalized.height}`;
+        generation.videoAspectRatio = "auto";
+      }
+    }
+
+    generationTabs.leavePage();
+    generation.setMode("video");
+    canvas.isCanvasMode = false;
+    generation.videoEngine = "wan22";
+    generation.videoWanMode = "s2v";
+    generation.videoAudioInput = uploadedAudio.name;
+    generation.videoAudioPreviewUrl = audioPreview;
+    generation.videoLastFrame = null;
+    generation.videoFirstFrameAsLast = false;
+    generation.videoExtendSourceFilename = null;
+
+    if (!generation.videoDiffusionModel || !generation.videoDiffusionModel.toLowerCase().includes("s2v")) {
+      const s2vMatch = wanDiffusionChoices(models.diffusionModels, "s2v", "high").find((m) =>
+        m.toLowerCase().includes("s2v"),
+      );
+      if (s2vMatch) generation.videoDiffusionModel = s2vMatch;
+    }
+    if (!generation.videoAudioEncoder && models.audioEncoders.length > 0) {
+      const preferred =
+        models.audioEncoders.find(
+          (a) => a.toLowerCase().endsWith(WAN_S2V_AUDIO_ENCODER.filename.toLowerCase()),
+        ) ??
+        models.audioEncoders.find((a) => a.toLowerCase().includes("wav2vec")) ??
+        models.audioEncoders[0];
+      if (preferred) generation.videoAudioEncoder = preferred;
+    }
+
+    generation.saveSettings();
+    onDone?.();
+    gallery.showToast(locale.t("scene.script.sent_to_s2v"), "success");
+    return true;
+  } catch (e) {
+    console.error("Failed to send voice take to Wan 2.2 S2V:", e);
+    gallery.showToast(String(e), "error");
     return false;
   }
 }

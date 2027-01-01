@@ -6,8 +6,15 @@
 import type { VideoWanMode } from "../types/index.js";
 
 const WAN22_REPO = "https://huggingface.co/Comfy-Org/Wan_2.2_ComfyUI_Repackaged/resolve/main";
+const WAN22_S2V_PINNED_REPO =
+  "https://huggingface.co/Comfy-Org/Wan_2.2_ComfyUI_Repackaged/resolve/5df3a4a3ed0628002308022198249dbbbd045d09";
 
-export type WanVideoModelCategory = "diffusion_models" | "text_encoders" | "vae" | "loras";
+export type WanVideoModelCategory =
+  | "diffusion_models"
+  | "text_encoders"
+  | "vae"
+  | "loras"
+  | "audio_encoders";
 
 export interface WanVideoModelFile {
   filename: string;
@@ -81,6 +88,22 @@ export const WAN_TI2V_5B: WanVideoModelFile = {
   sha256: "456f901338bd9eadbded3828b819109a9b68e8a525ca5cf8d0049a69fcfeca1e",
 };
 
+export const WAN_S2V_14B: WanVideoModelFile = {
+  filename: "wan2.2_s2v_14B_fp8_scaled.safetensors",
+  url: `${WAN22_S2V_PINNED_REPO}/split_files/diffusion_models/wan2.2_s2v_14B_fp8_scaled.safetensors`,
+  category: "diffusion_models",
+  sizeBytes: 16_394_832_474,
+  sha256: "140e75af5534ac3d91e710d9df756f7032addd64b341ba2c1c70e3e6da9aa216",
+};
+
+export const WAN_S2V_AUDIO_ENCODER: WanVideoModelFile = {
+  filename: "wav2vec2_large_english_fp16.safetensors",
+  url: `${WAN22_S2V_PINNED_REPO}/split_files/audio_encoders/wav2vec2_large_english_fp16.safetensors`,
+  category: "audio_encoders",
+  sizeBytes: 630_997_322,
+  sha256: "f0017a43ea57ef6b3d4866be607844bbd8cada6d30966f7d70044ed0d63d3f9e",
+};
+
 export const WAN_T2V_LIGHTX2V_HIGH_LORA: WanVideoModelFile = {
   filename: "wan2.2_t2v_lightx2v_4steps_lora_v1.1_high_noise.safetensors",
   url: `${WAN22_REPO}/split_files/loras/wan2.2_t2v_lightx2v_4steps_lora_v1.1_high_noise.safetensors`,
@@ -115,7 +138,14 @@ export const WAN_I2V_LIGHTX2V_LOW_LORA: WanVideoModelFile = {
 
 export interface WanVideoStackEntry {
   roleKey: string;
-  slot: "diffusion" | "low_noise" | "text_encoder" | "vae" | "lora_high" | "lora_low";
+  slot:
+    | "diffusion"
+    | "low_noise"
+    | "text_encoder"
+    | "vae"
+    | "audio_encoder"
+    | "lora_high"
+    | "lora_low";
   file: WanVideoModelFile;
   optional?: boolean;
 }
@@ -126,6 +156,14 @@ export function wanVideoStackEntries(mode: VideoWanMode, dualExpert = true): Wan
       { roleKey: "generation.video.role_diffusion", slot: "diffusion", file: WAN_TI2V_5B },
       { roleKey: "generation.video.role_text_encoder", slot: "text_encoder", file: WAN_TEXT_ENCODER },
       { roleKey: "generation.video.role_video_vae", slot: "vae", file: WAN_5B_VAE },
+    ];
+  }
+  if (mode === "s2v") {
+    return [
+      { roleKey: "generation.video.role_diffusion", slot: "diffusion", file: WAN_S2V_14B },
+      { roleKey: "generation.video.wan_role_audio_encoder", slot: "audio_encoder", file: WAN_S2V_AUDIO_ENCODER },
+      { roleKey: "generation.video.role_text_encoder", slot: "text_encoder", file: WAN_TEXT_ENCODER },
+      { roleKey: "generation.video.role_video_vae", slot: "vae", file: WAN_14B_VAE },
     ];
   }
   const high = mode === "i2v" ? WAN_I2V_HIGH_14B : WAN_T2V_HIGH_14B;
@@ -221,6 +259,10 @@ export function wanDiffusionChoices(
     });
     return ti2v.length > 0 ? ti2v : pool;
   }
+  if (mode === "s2v") {
+    const s2v = pool.filter((m) => nameTokens(m).includes("s2v"));
+    if (s2v.length > 0) return s2v;
+  }
   const byExpert = pool.filter((m) => {
     const tokens = nameTokens(m);
     const is5b = tokens.includes("ti2v") || tokens.includes("5b");
@@ -230,6 +272,9 @@ export function wanDiffusionChoices(
   const byKind = byExpert.filter((m) => {
     const tokens = nameTokens(m);
     const hasI2v = tokens.includes("i2v") || tokens.includes("flf2v");
+    const hasS2v = tokens.includes("s2v");
+    if (mode === "s2v") return hasS2v;
+    if (hasS2v) return false;
     return mode === "i2v" ? hasI2v || !tokens.includes("t2v") : !hasI2v;
   });
   return byKind.length > 0 ? byKind : byExpert.length > 0 ? byExpert : pool;

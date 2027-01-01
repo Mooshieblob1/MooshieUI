@@ -11,9 +11,10 @@
 
   interface Props {
     onOpenSettings: () => void;
+    onSwitchToGenerate?: () => void;
   }
 
-  let { onOpenSettings }: Props = $props();
+  let { onOpenSettings, onSwitchToGenerate }: Props = $props();
 
   let hasKey = $state<boolean | null>(null);
   let hasVideoKey = $state(false);
@@ -76,7 +77,7 @@
 
       <SceneVoicePanel />
       <SceneSfxPanel />
-      <SceneScriptPanel />
+      <SceneScriptPanel {onSwitchToGenerate} />
       <SceneVideoPanel hasKey={hasVideoKey} {onOpenSettings} />
       <SceneClipsPanel hasKey={hasVideoKey} />
     {/if}

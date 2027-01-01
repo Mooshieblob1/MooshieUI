@@ -451,6 +451,21 @@ pub(crate) fn video_metadata_json(params: &GenerationParams, seed: i64) -> Strin
     crate::metadata::format_swarmui_json(&video_metadata_params(params, seed))
 }
 
+/// Snap MiniMax H3 context window length onto ComfyUI's `17n + 5 >= 22` grid (default 124).
+pub fn snap_h3_context_length(raw: Option<u32>) -> u32 {
+    let v = raw.unwrap_or(124).max(22);
+    let n = ((v - 5 + 8) / 17).max(1);
+    n * 17 + 5
+}
+
+/// Snap MiniMax H3 context window overlap onto ComfyUI's `17n + 5 >= 5` grid (default 39).
+pub fn snap_h3_context_overlap(raw: Option<u32>, context_length: u32) -> u32 {
+    let v = raw.unwrap_or(39).max(5);
+    let n = (v - 5 + 8) / 17;
+    let max_overlap = context_length.saturating_sub(17).max(5);
+    (n * 17 + 5).min(max_overlap)
+}
+
 /// Build the complete MiniMax H3 video workflow for either variant.
 ///
 /// Returns the final workflow JSON directly — never routed through
@@ -965,6 +980,32 @@ pub fn build(params: &GenerationParams, seed: i64, include_metadata: bool) -> Va
         );
         next_id += 1;
         json!([preview_id.as_str(), 0])
+    } else {
+        model_link
+    };
+
+    let model_link = if params.video_context_windows {
+        let ctx_len = snap_h3_context_length(params.video_context_length);
+        let ctx_overlap = snap_h3_context_overlap(params.video_context_overlap, ctx_len);
+        let ctx_id = next_id.to_string();
+        workflow.insert(
+            ctx_id.clone(),
+            json!({
+                "class_type": "MiniMaxH3ContextWindows",
+                "inputs": {
+                    "model": model_link,
+                    "context_length": ctx_len,
+                    "context_overlap": ctx_overlap,
+                    "fuse_method": "pyramid",
+                    "freenoise": true,
+                    "split_conds_to_windows": false,
+                    "sequential_steps": 0,
+                    "carry_frames": 5
+                }
+            }),
+        );
+        next_id += 1;
+        json!([ctx_id.as_str(), 0])
     } else {
         model_link
     };
@@ -2727,5 +2768,38 @@ mod tests {
         assert_eq!(vsa[0]["inputs"]["selection"], "vsa");
         assert_eq!(vsa[0]["inputs"]["selection.keep_percent"], 10.0);
         assert_eq!(vsa[0]["inputs"]["sink_conditioning"], "exact_kv_and_rows");
+
+        let mut ctx_p = video_params("fl2va");
+        ctx_p.video_context_windows = true;
+        ctx_p.video_context_length = Some(120);
+        ctx_p.video_context_overlap = Some(38);
+        let wf_ctx = build(&ctx_p, 13, false);
+        let ctx = nodes_of_class(&wf_ctx, "MiniMaxH3ContextWindows");
+        assert_eq!(ctx.len(), 1);
+        assert_eq!(ctx[0]["inputs"]["context_length"], 124);
+        assert_eq!(ctx[0]["inputs"]["context_overlap"], 39);
+        assert_eq!(ctx[0]["inputs"]["fuse_method"], "pyramid");
+        assert_eq!(ctx[0]["inputs"]["freenoise"], true);
+        assert_eq!(ctx[0]["inputs"]["split_conds_to_windows"], false);
+        assert_eq!(ctx[0]["inputs"]["sequential_steps"], 0);
+        assert_eq!(ctx[0]["inputs"]["carry_frames"], 5);
+        assert_eq!(snap_h3_context_length(None), 124);
+        assert_eq!(snap_h3_context_overlap(None, 124), 39);
+        let ctx_id = wf_ctx
+            .as_object()
+            .unwrap()
+            .iter()
+            .find(|(_, node)| node["class_type"] == "MiniMaxH3ContextWindows")
+            .unwrap()
+            .0
+            .clone();
+        assert_eq!(
+            nodes_of_class(&wf_ctx, "BasicScheduler")[0]["inputs"]["model"],
+            json!([ctx_id, 0])
+        );
+        assert_eq!(
+            nodes_of_class(&wf_ctx, "BasicGuider")[0]["inputs"]["model"],
+            json!([ctx_id, 0])
+        );
     }
 }

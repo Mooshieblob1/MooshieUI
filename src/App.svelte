@@ -146,6 +146,7 @@
     saveModelSidecarThumbnail,
     installCustomNode,
     loadGalleryImageDisplay,
+    concatGalleryVideos,
   } from "./lib/utils/api.js";
   import {
     ARTIST_PREVIEW_RECIPE,
@@ -3852,6 +3853,28 @@
         progress.lastOutputVideo = await gallery.loadFullImage(videoFilename);
         progress.lastOutputVideoFps = videoFps ?? null;
         progress.lastOutputVideoFilename = videoFilename;
+        const extendPrev =
+          typeof data.prompt_id === "string"
+            ? generation.consumeExtendSource(data.prompt_id)
+            : null;
+        if (extendPrev) {
+          gallery.showToast(locale.t("gallery.toast.extend_ready"), "success", {
+            durationMs: 15000,
+            actionLabel: locale.t("gallery.toast.merge_previous_clip"),
+            onAction: () => {
+              void concatGalleryVideos([extendPrev, videoFilename])
+                .then((merged) => {
+                  gallery.showToast(
+                    locale.t("gallery.toast.merged_clips", { filename: merged.filename }),
+                    "success",
+                  );
+                })
+                .catch((err) => {
+                  gallery.showToast(String(err), "error");
+                });
+            },
+          });
+        }
         void maybeOsNotify(
           locale.t("notifications.os.video_done.title"),
           locale.t("notifications.os.video_done.body"),
@@ -4895,7 +4918,10 @@
     {:else if currentPage === "model3d" && model3d.enabled}
       <Model3DPage {userRole} />
     {:else if currentPage === "scene"}
-      <ScenePage onOpenSettings={() => (currentPage = "settings")} />
+      <ScenePage
+        onOpenSettings={() => (currentPage = "settings")}
+        onSwitchToGenerate={() => openGenerationWorkspace("video")}
+      />
     {:else if currentPage === "comic"}
       <ComicPage />
     {:else if currentPage === "gallery"}
@@ -5733,6 +5759,10 @@
           density="full"
           filename={gallery.selectedImage?.gallery_filename}
           onContextMenu={openLightboxContextMenu}
+          onExtend={() => {
+            gallery.closeLightbox();
+            openGenerationWorkspace("video");
+          }}
         />
       {:else if gallery.lightboxUrl}
         <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->

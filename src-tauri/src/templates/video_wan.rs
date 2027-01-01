@@ -22,19 +22,34 @@ use super::video::{
 
 pub const WAN_FPS: f64 = 16.0;
 pub const WAN_SHIFT: f64 = 5.0;
+pub const WAN_S2V_SHIFT: f64 = 8.0;
+pub const WAN_S2V_MAX_CHUNK_FRAMES: u32 = 77;
 
-/// Normalize `video_wan_mode` to `"t2v" | "i2v" | "ti2v_5b"`.
+/// Normalize `video_wan_mode` to `"t2v" | "i2v" | "ti2v_5b" | "s2v"`.
 pub fn wan_mode(params: &GenerationParams) -> &str {
     match params.video_wan_mode.trim() {
         "i2v" => "i2v",
         "ti2v_5b" => "ti2v_5b",
+        "s2v" => "s2v",
         _ => "t2v",
     }
 }
 
-/// True when dual-expert 14B sampling is active (`video_wan_dual_expert && mode != "ti2v_5b"`).
+/// True when dual-expert 14B sampling is active (`video_wan_dual_expert && mode == "t2v" | "i2v"`).
 pub fn is_dual_expert(params: &GenerationParams) -> bool {
-    params.video_wan_dual_expert && wan_mode(params) != "ti2v_5b"
+    params.video_wan_dual_expert && !matches!(wan_mode(params), "ti2v_5b" | "s2v")
+}
+
+/// Snap Wan context window length onto ComfyUI's `4n + 1 >= 17` grid (default 81).
+pub fn snap_wan_context_length(raw: Option<u32>) -> u32 {
+    let v = raw.unwrap_or(81).max(17);
+    let n = ((v - 1 + 2) / 4).max(4);
+    n * 4 + 1
+}
+
+/// Snap Wan context window overlap cleanly below `context_length` (default 30).
+pub fn snap_wan_context_overlap(raw: Option<u32>, context_length: u32) -> u32 {
+    raw.unwrap_or(30).min(context_length.saturating_sub(1))
 }
 
 /// Wan 2.2 uses the 4k+1 frame grid at 16 fps (e.g., 81 frames for 5s).
@@ -147,9 +162,9 @@ pub(crate) fn metadata_params(params: &GenerationParams, seed: i64) -> HashMap<S
 
 pub fn validate(params: &GenerationParams) -> Result<(), String> {
     let mode = params.video_wan_mode.trim();
-    if !matches!(mode, "" | "t2v" | "i2v" | "ti2v_5b") {
+    if !matches!(mode, "" | "t2v" | "i2v" | "ti2v_5b" | "s2v") {
         return Err(format!(
-            "Unknown Wan 2.2 mode \"{}\" — expected \"t2v\", \"i2v\" or \"ti2v_5b\".",
+            "Unknown Wan 2.2 mode \"{}\": expected \"t2v\", \"i2v\", \"ti2v_5b\", or \"s2v\".",
             params.video_wan_mode
         ));
     }
@@ -202,6 +217,33 @@ pub fn validate(params: &GenerationParams) -> Result<(), String> {
         );
     }
 
+    if wan_mode(params) == "s2v" {
+        if params
+            .video_audio_input
+            .as_deref()
+            .map(str::trim)
+            .unwrap_or("")
+            .is_empty()
+        {
+            return Err(
+                "Wan 2.2 S2V needs an audio input: upload or record an audio clip before generating."
+                    .into(),
+            );
+        }
+        if params
+            .video_audio_encoder
+            .as_deref()
+            .map(str::trim)
+            .unwrap_or("")
+            .is_empty()
+        {
+            return Err(
+                "Wan 2.2 S2V needs an audio encoder (wav2vec2): select or download one before generating."
+                    .into(),
+            );
+        }
+    }
+
     if !(1.0..=15.0).contains(&params.video_duration_seconds) {
         return Err(format!(
             "Video duration must be between 1 and 15 seconds (got {}).",
@@ -224,6 +266,11 @@ fn build_expert_chain(
 
     let loras_out = append_lora_chain(workflow, next_id, unet_id, loras);
 
+    let shift = if wan_mode(params) == "s2v" {
+        WAN_S2V_SHIFT
+    } else {
+        WAN_SHIFT
+    };
     let shift_id = next_id.to_string();
     workflow.insert(
         shift_id.clone(),
@@ -231,18 +278,392 @@ fn build_expert_chain(
             "class_type": "ModelSamplingSD3",
             "inputs": {
                 "model": [loras_out.as_str(), 0],
-                "shift": WAN_SHIFT
+                "shift": shift
             }
         }),
     );
     *next_id += 1;
     let (out_id, _) =
         super::append_sparse_attention_node(workflow, next_id, (shift_id, 0), params, true, false);
+    if params.video_context_windows {
+        let ctx_len = snap_wan_context_length(params.video_context_length);
+        let ctx_overlap = snap_wan_context_overlap(params.video_context_overlap, ctx_len);
+        let retain_first_frame = params
+            .video_first_frame
+            .as_deref()
+            .is_some_and(|s| !s.trim().is_empty());
+        let ctx_id = next_id.to_string();
+        workflow.insert(
+            ctx_id.clone(),
+            json!({
+                "class_type": "WanContextWindowsManual",
+                "inputs": {
+                    "model": [out_id.as_str(), 0],
+                    "context_length": ctx_len,
+                    "context_overlap": ctx_overlap,
+                    "context_schedule": "uniform_standard",
+                    "context_stride": 1,
+                    "closed_loop": false,
+                    "fuse_method": "pyramid",
+                    "freenoise": true,
+                    "retain_first_frame": retain_first_frame,
+                    "split_conds_to_windows": false
+                }
+            }),
+        );
+        *next_id += 1;
+        return ctx_id;
+    }
     out_id
+}
+
+fn build_wan_s2v(params: &GenerationParams, seed: i64, include_metadata: bool) -> Value {
+    let (width, height) =
+        compute_wan_dimensions(&params.video_aspect_ratio, params.video_megapixels, "s2v");
+    let total_frames = compute_wan_frame_length(params.video_duration_seconds);
+
+    let ref_image = params
+        .video_first_frame
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    let mut workflow = serde_json::Map::new();
+    let mut next_id: u32 = 1;
+
+    let clip_name = params.video_clip_model.as_deref().unwrap_or("");
+    let clip_id = next_id.to_string();
+    workflow.insert(clip_id.clone(), load_clip_node(clip_name, "wan"));
+    next_id += 1;
+
+    let vae_id = next_id.to_string();
+    workflow.insert(
+        vae_id.clone(),
+        json!({
+            "class_type": "VAELoader",
+            "inputs": { "vae_name": params.video_vae_model.as_deref().unwrap_or("") }
+        }),
+    );
+    next_id += 1;
+
+    let pos_id = next_id.to_string();
+    workflow.insert(
+        pos_id.clone(),
+        json!({
+            "class_type": "CLIPTextEncode",
+            "inputs": {
+                "clip": [clip_id.as_str(), 0],
+                "text": params.positive_prompt
+            }
+        }),
+    );
+    next_id += 1;
+
+    let neg_id = next_id.to_string();
+    workflow.insert(
+        neg_id.clone(),
+        json!({
+            "class_type": "CLIPTextEncode",
+            "inputs": {
+                "clip": [clip_id.as_str(), 0],
+                "text": params.negative_prompt
+            }
+        }),
+    );
+    next_id += 1;
+
+    let high_loras = active_loras(&params.video_loras);
+    let model_id = build_expert_chain(
+        &mut workflow,
+        &mut next_id,
+        params.video_diffusion_model.as_deref().unwrap_or(""),
+        &high_loras,
+        params,
+    );
+
+    let load_audio_id = next_id.to_string();
+    workflow.insert(
+        load_audio_id.clone(),
+        json!({
+            "class_type": "LoadAudio",
+            "inputs": {
+                "audio": params.video_audio_input.as_deref().unwrap_or("").trim()
+            }
+        }),
+    );
+    next_id += 1;
+
+    let audio_enc_loader_id = next_id.to_string();
+    workflow.insert(
+        audio_enc_loader_id.clone(),
+        json!({
+            "class_type": "AudioEncoderLoader",
+            "inputs": {
+                "audio_encoder_name": params.video_audio_encoder.as_deref().unwrap_or("").trim()
+            }
+        }),
+    );
+    next_id += 1;
+
+    let audio_enc_id = next_id.to_string();
+    workflow.insert(
+        audio_enc_id.clone(),
+        json!({
+            "class_type": "AudioEncoderEncode",
+            "inputs": {
+                "audio_encoder": [audio_enc_loader_id.as_str(), 0],
+                "audio": [load_audio_id.as_str(), 0]
+            }
+        }),
+    );
+    next_id += 1;
+
+    let ref_img_id = ref_image.map(|img| {
+        let id = next_id.to_string();
+        workflow.insert(
+            id.clone(),
+            json!({
+                "class_type": "LoadImage",
+                "inputs": { "image": img }
+            }),
+        );
+        next_id += 1;
+        id
+    });
+
+    let sampler = wan_sampler_name(params);
+    let scheduler = wan_scheduler_name(params);
+    let steps = wan_steps(params);
+
+    let first_chunk_len = total_frames.min(WAN_S2V_MAX_CHUNK_FRAMES);
+    let mut s2v_inputs = serde_json::Map::new();
+    s2v_inputs.insert("positive".to_string(), json!([pos_id.as_str(), 0]));
+    s2v_inputs.insert("negative".to_string(), json!([neg_id.as_str(), 0]));
+    s2v_inputs.insert("vae".to_string(), json!([vae_id.as_str(), 0]));
+    s2v_inputs.insert("width".to_string(), json!(width));
+    s2v_inputs.insert("height".to_string(), json!(height));
+    s2v_inputs.insert("length".to_string(), json!(first_chunk_len));
+    s2v_inputs.insert("batch_size".to_string(), json!(1));
+    s2v_inputs.insert(
+        "audio_encoder_output".to_string(),
+        json!([audio_enc_id.as_str(), 0]),
+    );
+    if let Some(ref rid) = ref_img_id {
+        s2v_inputs.insert("ref_image".to_string(), json!([rid.as_str(), 0]));
+    }
+    let s2v_id = next_id.to_string();
+    workflow.insert(
+        s2v_id.clone(),
+        json!({
+            "class_type": "WanSoundImageToVideo",
+            "inputs": Value::Object(s2v_inputs)
+        }),
+    );
+    next_id += 1;
+
+    let first_sampler_id = next_id.to_string();
+    workflow.insert(
+        first_sampler_id.clone(),
+        json!({
+            "class_type": "KSampler",
+            "inputs": {
+                "model": [model_id.as_str(), 0],
+                "seed": seed,
+                "steps": steps,
+                "cfg": params.cfg,
+                "sampler_name": sampler,
+                "scheduler": scheduler,
+                "positive": [s2v_id.as_str(), 0],
+                "negative": [s2v_id.as_str(), 1],
+                "latent_image": [s2v_id.as_str(), 2],
+                "denoise": 1.0
+            }
+        }),
+    );
+    next_id += 1;
+
+    let mut accum_latent_id = first_sampler_id;
+    let mut emitted_frames = first_chunk_len;
+    let mut chunk_idx: u32 = 1;
+
+    while emitted_frames < total_frames {
+        let remaining = total_frames - emitted_frames;
+        let step_frames = remaining.min(WAN_S2V_MAX_CHUNK_FRAMES - 1);
+        let chunk_len = step_frames + 1;
+        emitted_frames += step_frames;
+
+        let mut ext_inputs = serde_json::Map::new();
+        ext_inputs.insert("positive".to_string(), json!([pos_id.as_str(), 0]));
+        ext_inputs.insert("negative".to_string(), json!([neg_id.as_str(), 0]));
+        ext_inputs.insert("vae".to_string(), json!([vae_id.as_str(), 0]));
+        ext_inputs.insert("length".to_string(), json!(chunk_len));
+        ext_inputs.insert(
+            "video_latent".to_string(),
+            json!([accum_latent_id.as_str(), 0]),
+        );
+        ext_inputs.insert(
+            "audio_encoder_output".to_string(),
+            json!([audio_enc_id.as_str(), 0]),
+        );
+        if let Some(ref rid) = ref_img_id {
+            ext_inputs.insert("ref_image".to_string(), json!([rid.as_str(), 0]));
+        }
+        let ext_id = next_id.to_string();
+        workflow.insert(
+            ext_id.clone(),
+            json!({
+                "class_type": "WanSoundImageToVideoExtend",
+                "inputs": Value::Object(ext_inputs)
+            }),
+        );
+        next_id += 1;
+
+        let chunk_sampler_id = next_id.to_string();
+        workflow.insert(
+            chunk_sampler_id.clone(),
+            json!({
+                "class_type": "KSampler",
+                "inputs": {
+                    "model": [model_id.as_str(), 0],
+                    "seed": seed.saturating_add(i64::from(chunk_idx)),
+                    "steps": steps,
+                    "cfg": params.cfg,
+                    "sampler_name": sampler,
+                    "scheduler": scheduler,
+                    "positive": [ext_id.as_str(), 0],
+                    "negative": [ext_id.as_str(), 1],
+                    "latent_image": [ext_id.as_str(), 2],
+                    "denoise": 1.0
+                }
+            }),
+        );
+        next_id += 1;
+
+        let concat_id = next_id.to_string();
+        workflow.insert(
+            concat_id.clone(),
+            json!({
+                "class_type": "LatentConcat",
+                "inputs": {
+                    "samples1": [accum_latent_id.as_str(), 0],
+                    "samples2": [chunk_sampler_id.as_str(), 0],
+                    "dim": "t"
+                }
+            }),
+        );
+        next_id += 1;
+        accum_latent_id = concat_id;
+        chunk_idx += 1;
+    }
+
+    // Official Wan 2.2 S2V VAE overbake fix: prepend the initial latent frame,
+    // decode the combined sequence, and drop the 4 prepended dummy pixel frames.
+    let cut_id = next_id.to_string();
+    workflow.insert(
+        cut_id.clone(),
+        json!({
+            "class_type": "LatentCut",
+            "inputs": {
+                "samples": [accum_latent_id.as_str(), 0],
+                "dim": "t",
+                "index": 0,
+                "amount": 1
+            }
+        }),
+    );
+    next_id += 1;
+
+    let overbake_concat_id = next_id.to_string();
+    workflow.insert(
+        overbake_concat_id.clone(),
+        json!({
+            "class_type": "LatentConcat",
+            "inputs": {
+                "samples1": [cut_id.as_str(), 0],
+                "samples2": [accum_latent_id.as_str(), 0],
+                "dim": "t"
+            }
+        }),
+    );
+    next_id += 1;
+
+    let decode_id = next_id.to_string();
+    workflow.insert(
+        decode_id.clone(),
+        json!({
+            "class_type": "VAEDecode",
+            "inputs": {
+                "samples": [overbake_concat_id.as_str(), 0],
+                "vae": [vae_id.as_str(), 0]
+            }
+        }),
+    );
+    next_id += 1;
+
+    let trim_id = next_id.to_string();
+    workflow.insert(
+        trim_id.clone(),
+        json!({
+            "class_type": "ImageFromBatch",
+            "inputs": {
+                "image": [decode_id.as_str(), 0],
+                "batch_index": 4,
+                "length": 4096
+            }
+        }),
+    );
+    next_id += 1;
+
+    let (frames_source_id, fps) = if params.video_rife_enabled {
+        let settings = crate::templates::rife::RifeSettings::from_params(params);
+        let rife_id = next_id.to_string();
+        workflow.insert(rife_id.clone(), settings.node(json!([trim_id.as_str(), 0])));
+        next_id += 1;
+        (rife_id, settings.output_fps(WAN_FPS))
+    } else {
+        (trim_id, WAN_FPS)
+    };
+
+    let create_video_id = next_id.to_string();
+    workflow.insert(
+        create_video_id.clone(),
+        json!({
+            "class_type": "CreateVideo",
+            "inputs": {
+                "images": [frames_source_id.as_str(), 0],
+                "fps": fps,
+                "audio": [load_audio_id.as_str(), 0]
+            }
+        }),
+    );
+    next_id += 1;
+
+    let mut save_inputs = serde_json::Map::new();
+    save_inputs.insert("video".to_string(), json!([create_video_id.as_str(), 0]));
+    save_inputs.insert("filename_prefix".to_string(), json!("mooshie_video"));
+    if include_metadata {
+        save_inputs.insert(
+            "metadata_json".to_string(),
+            json!(video_metadata_json(params, seed)),
+        );
+    }
+    let save_id = next_id.to_string();
+    workflow.insert(
+        save_id,
+        json!({
+            "class_type": "MooshieSaveVideo",
+            "inputs": Value::Object(save_inputs)
+        }),
+    );
+
+    Value::Object(workflow)
 }
 
 pub fn build(params: &GenerationParams, seed: i64, include_metadata: bool) -> Value {
     let mode = wan_mode(params);
+    if mode == "s2v" {
+        return build_wan_s2v(params, seed, include_metadata);
+    }
     let dual = is_dual_expert(params);
     let (width, height) =
         compute_wan_dimensions(&params.video_aspect_ratio, params.video_megapixels, mode);
@@ -796,5 +1217,83 @@ mod tests {
         sparse_p.sparse_attention_keep_percent = 25.0;
         let wf_sparse = build(&sparse_p, 9, false);
         assert_eq!(nodes_of_type(&wf_sparse, "BlockSparseAttention").len(), 2);
+
+        // Context Windows wiring on Wan 2.2
+        let mut ctx_p = wan_params("i2v");
+        ctx_p.video_context_windows = true;
+        ctx_p.video_context_length = Some(80);
+        ctx_p.video_context_overlap = Some(28);
+        let wf_ctx = build(&ctx_p, 11, false);
+        let ctx_nodes = nodes_of_type(&wf_ctx, "WanContextWindowsManual");
+        assert_eq!(ctx_nodes.len(), 2);
+        assert_eq!(ctx_nodes[0]["inputs"]["context_length"], 81);
+        assert_eq!(ctx_nodes[0]["inputs"]["context_overlap"], 28);
+        assert_eq!(
+            ctx_nodes[0]["inputs"]["context_schedule"],
+            "uniform_standard"
+        );
+        assert_eq!(ctx_nodes[0]["inputs"]["fuse_method"], "pyramid");
+        assert_eq!(ctx_nodes[0]["inputs"]["freenoise"], true);
+        assert_eq!(ctx_nodes[0]["inputs"]["retain_first_frame"], true);
+        assert_eq!(ctx_nodes[0]["inputs"]["split_conds_to_windows"], false);
+        assert_eq!(snap_wan_context_length(None), 81);
+        assert_eq!(snap_wan_context_overlap(None, 81), 30);
+
+        // Wan 2.2 S2V validation + single-chunk (<= 77 frames)
+        let mut s2v = wan_params("s2v");
+        s2v.video_diffusion_model = Some("wan2.2_s2v_14B_fp8_scaled.safetensors".into());
+        s2v.video_low_noise_model = None;
+        s2v.video_duration_seconds = 3.0; // 49 frames <= 77
+        assert!(crate::templates::validate_generation_params(&s2v).is_err());
+        s2v.video_audio_input = Some("voice.wav".into());
+        assert!(crate::templates::validate_generation_params(&s2v).is_err());
+        s2v.video_audio_encoder = Some("wav2vec2_large_english_fp16.safetensors".into());
+        assert!(crate::templates::validate_generation_params(&s2v).is_ok());
+        assert!(!is_dual_expert(&s2v));
+
+        let wf_s2v_single = build(&s2v, 55, false);
+        assert_eq!(nodes_of_type(&wf_s2v_single, "LoadAudio").len(), 1);
+        assert_eq!(nodes_of_type(&wf_s2v_single, "AudioEncoderLoader").len(), 1);
+        assert_eq!(nodes_of_type(&wf_s2v_single, "AudioEncoderEncode").len(), 1);
+        assert_eq!(
+            nodes_of_type(&wf_s2v_single, "WanSoundImageToVideo").len(),
+            1
+        );
+        assert_eq!(
+            nodes_of_type(&wf_s2v_single, "WanSoundImageToVideoExtend").len(),
+            0
+        );
+        assert_eq!(nodes_of_type(&wf_s2v_single, "LatentCut").len(), 1);
+        assert_eq!(nodes_of_type(&wf_s2v_single, "LatentConcat").len(), 1);
+        assert_eq!(nodes_of_type(&wf_s2v_single, "ImageFromBatch").len(), 1);
+        assert_eq!(
+            nodes_of_type(&wf_s2v_single, "ModelSamplingSD3")[0]["inputs"]["shift"],
+            8.0
+        );
+        assert_eq!(
+            nodes_of_type(&wf_s2v_single, "ImageFromBatch")[0]["inputs"]["batch_index"],
+            4
+        );
+        assert!(nodes_of_type(&wf_s2v_single, "CreateVideo")[0]["inputs"]
+            .get("audio")
+            .is_some());
+
+        // Wan 2.2 S2V multi-chunk (> 77 frames, e.g. 10s = 161 frames -> 1 base + 2 extend)
+        s2v.video_duration_seconds = 10.0;
+        s2v.video_first_frame = Some("portrait.png".into());
+        let wf_s2v_multi = build(&s2v, 55, true);
+        assert_eq!(nodes_of_type(&wf_s2v_multi, "LoadImage").len(), 1);
+        assert_eq!(
+            nodes_of_type(&wf_s2v_multi, "WanSoundImageToVideo").len(),
+            1
+        );
+        assert_eq!(
+            nodes_of_type(&wf_s2v_multi, "WanSoundImageToVideoExtend").len(),
+            2
+        );
+        assert_eq!(nodes_of_type(&wf_s2v_multi, "KSampler").len(), 3);
+        // 2 chunk concats + 1 VAE overbake fix concat
+        assert_eq!(nodes_of_type(&wf_s2v_multi, "LatentConcat").len(), 3);
+        assert_eq!(nodes_of_type(&wf_s2v_multi, "MooshieSaveVideo").len(), 1);
     }
 }

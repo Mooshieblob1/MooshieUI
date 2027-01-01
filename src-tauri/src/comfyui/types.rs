@@ -431,9 +431,24 @@ pub struct GenerationParams {
     /// Enable dual-expert (high-noise + low-noise) sampling for Wan 2.2 14B.
     #[serde(default = "default_true")]
     pub video_wan_dual_expert: bool,
-    /// Wan 2.2 workflow mode (`"t2v"` | `"i2v"` | `"ti2v_5b"`).
+    /// Wan 2.2 workflow mode (`"t2v"` | `"i2v"` | `"ti2v_5b"` | `"s2v"`).
     #[serde(default = "default_video_wan_mode")]
     pub video_wan_mode: String,
+    /// Enable native ComfyUI Context Windows for long local video generation.
+    #[serde(default)]
+    pub video_context_windows: bool,
+    /// Context window length in frames (snapped per video engine).
+    #[serde(default)]
+    pub video_context_length: Option<u32>,
+    /// Context window overlap in frames (snapped per video engine).
+    #[serde(default)]
+    pub video_context_overlap: Option<u32>,
+    /// Uploaded audio input filename in ComfyUI input/ for Wan 2.2 S2V lip-sync.
+    #[serde(default)]
+    pub video_audio_input: Option<String>,
+    /// Audio encoder filename in models/audio_encoders/ for Wan 2.2 S2V.
+    #[serde(default)]
+    pub video_audio_encoder: Option<String>,
     /// Quality tier for Comfy Partner image models (e.g. `low`/`medium`/`high`, `1K`/`2K`/`4K`, `turbo`).
     #[serde(default)]
     pub comfy_partner_quality: String,

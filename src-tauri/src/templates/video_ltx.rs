@@ -32,6 +32,21 @@ pub fn compute_ltx_frame_length(seconds: f64) -> u32 {
     base.saturating_sub(1).div_ceil(8).max(1) * 8 + 1
 }
 
+/// Snap LTX-2.5 context window length onto ComfyUI's `8n + 1 >= 17` grid (default 145).
+pub fn snap_ltx_context_length(raw: Option<u32>) -> u32 {
+    let v = raw.unwrap_or(145).max(17);
+    let n = ((v - 1 + 4) / 8).max(2);
+    n * 8 + 1
+}
+
+/// Snap LTX-2.5 context window overlap onto ComfyUI's multiple-of-8 grid (default 40).
+pub fn snap_ltx_context_overlap(raw: Option<u32>, context_length: u32) -> u32 {
+    let v = raw.unwrap_or(40);
+    let snapped = ((v + 4) / 8) * 8;
+    let max_overlap = context_length.saturating_sub(9) & !7;
+    snapped.min(max_overlap)
+}
+
 /// Target dimensions snapped to multiples of 64 so Stage 1 half-resolution
 /// (`width / 2`, `height / 2`) always lands on `EmptyLTXVLatentVideo`'s 32-px grid.
 pub fn compute_ltx_dimensions(aspect_ratio: &str, megapixels: f64) -> (u32, u32) {
@@ -246,6 +261,33 @@ pub fn build(params: &GenerationParams, seed: i64, include_metadata: bool) -> Va
         true,
         false,
     );
+    let model_id = if params.video_context_windows {
+        let ctx_len = snap_ltx_context_length(params.video_context_length);
+        let ctx_overlap = snap_ltx_context_overlap(params.video_context_overlap, ctx_len);
+        let ctx_id = next_id.to_string();
+        workflow.insert(
+            ctx_id.clone(),
+            json!({
+                "class_type": "LTXVContextWindows",
+                "inputs": {
+                    "model": [model_id.as_str(), 0],
+                    "context_length": ctx_len,
+                    "context_overlap": ctx_overlap,
+                    "context_schedule": "uniform_standard",
+                    "context_stride": 1,
+                    "closed_loop": false,
+                    "fuse_method": "pyramid",
+                    "freenoise": true,
+                    "retain_first_frame": first_frame.is_some(),
+                    "split_conds_to_windows": false
+                }
+            }),
+        );
+        next_id += 1;
+        ctx_id
+    } else {
+        model_id
+    };
 
     let clip_name = params.video_clip_model.as_deref().unwrap_or("");
     let clip_id = next_id.to_string();
@@ -951,5 +993,28 @@ mod tests {
             sparse[0]["inputs"]["sink_conditioning"],
             "exact_kv_and_rows"
         );
+
+        let mut ctx_p = ltx_params();
+        ctx_p.video_context_windows = true;
+        ctx_p.video_context_length = Some(140);
+        ctx_p.video_context_overlap = Some(37);
+        ctx_p.video_first_frame = Some("first.png".into());
+        let wf_ctx = build(&ctx_p, 8, false);
+        let ctx_nodes = nodes_of_type(&wf_ctx, "LTXVContextWindows");
+        assert_eq!(ctx_nodes.len(), 1);
+        assert_eq!(ctx_nodes[0]["inputs"]["context_length"], 137);
+        assert_eq!(ctx_nodes[0]["inputs"]["context_overlap"], 40);
+        assert_eq!(
+            ctx_nodes[0]["inputs"]["context_schedule"],
+            "uniform_standard"
+        );
+        assert_eq!(ctx_nodes[0]["inputs"]["context_stride"], 1);
+        assert_eq!(ctx_nodes[0]["inputs"]["closed_loop"], false);
+        assert_eq!(ctx_nodes[0]["inputs"]["fuse_method"], "pyramid");
+        assert_eq!(ctx_nodes[0]["inputs"]["freenoise"], true);
+        assert_eq!(ctx_nodes[0]["inputs"]["retain_first_frame"], true);
+        assert_eq!(ctx_nodes[0]["inputs"]["split_conds_to_windows"], false);
+        assert_eq!(snap_ltx_context_length(None), 145);
+        assert_eq!(snap_ltx_context_overlap(None, 145), 40);
     }
 }
