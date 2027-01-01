@@ -53,6 +53,7 @@
   } from "../../utils/transparentBackdrop.js";
   import type { GalleryViewMode } from "../../stores/gallery.svelte.js";
   import { imageEditor } from "../../stores/imageEditor.svelte.js";
+  import { bgRemoval } from "../../stores/bgRemoval.svelte.js";
   import { semantic } from "../../stores/semantic.svelte.js";
   import { formatSemanticScore } from "../../utils/semanticGallery.js";
   import ImageMapModal from "./ImageMapModal.svelte";
@@ -2210,6 +2211,18 @@
           }}
         >
           {locale.t("gallery.edit")}
+        </button>
+        <button
+          type="button"
+          role="menuitem"
+          class="w-full text-left px-3 py-1.5 hover:bg-neutral-800 disabled:opacity-50 transition-colors"
+          disabled={bgRemoval.busy}
+          onclick={() => {
+            tileContextMenu = null;
+            void bgRemoval.runForGalleryImage(ctxImg, { openInLightbox: true });
+          }}
+        >
+          {locale.t("gallery.remove_bg")}
         </button>
         {#if !ctxImg.is_upscaled}
           <button

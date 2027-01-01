@@ -2781,3 +2781,38 @@ export async function sam3SegmentImage(params: {
     ...(wid != null ? { workerId: wid } : {}),
   });
 }
+
+export interface BgRemovalStatus {
+  available: boolean;
+  missing_nodes: string[];
+  models: string[];
+  has_birefnet: boolean;
+}
+
+export interface BgRemovalResult {
+  image_base64: string;
+  width: number;
+  height: number;
+  model: string;
+  gallery_filename?: string | null;
+}
+
+export async function getBgRemovalStatus(): Promise<BgRemovalStatus> {
+  return ipcInvoke<BgRemovalStatus>("get_bg_removal_status");
+}
+
+export async function removeBackgroundImage(params: {
+  galleryFilename?: string;
+  inputBase64?: string;
+  model?: string;
+  resolution?: number;
+  saveToGallery?: boolean;
+}): Promise<BgRemovalResult> {
+  return ipcInvoke<BgRemovalResult>("remove_background_image", {
+    galleryFilename: params.galleryFilename ?? null,
+    inputBase64: params.inputBase64 ?? null,
+    model: params.model ?? null,
+    resolution: params.resolution ?? null,
+    saveToGallery: params.saveToGallery ?? false,
+  });
+}

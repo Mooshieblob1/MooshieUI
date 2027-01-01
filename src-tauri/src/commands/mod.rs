@@ -1,6 +1,7 @@
 pub mod api;
 #[cfg(feature = "desktop")]
 pub mod backup;
+pub mod bg_removal;
 #[cfg(feature = "desktop")]
 pub mod cloud;
 pub mod colab;
