@@ -74,6 +74,21 @@ pub async fn generate(
     )
     .await
     .map_err(AppError::InvalidWorkflow)?;
+    crate::comfyui::nodes::verify_controlnet_nodes_for_generation(
+        &state.http_client,
+        &target_base_url,
+        target_auth.as_deref(),
+        &params,
+    )
+    .await
+    .map_err(AppError::InvalidWorkflow)?;
+    crate::comfyui::nodes::verify_kandinsky_sr_for_generation(
+        state.inner(),
+        preferred_worker,
+        &mut params,
+    )
+    .await
+    .map_err(AppError::InvalidWorkflow)?;
     // A remote ComfyUI lists and loads its own model files, so the local
     // install is only consulted when the targeted worker runs locally.
     let models_are_local = {
@@ -205,7 +220,7 @@ pub async fn generate(
         params.model_architecture,
         params.positive_regions.len(),
     );
-    if params.controlnet.as_ref().is_some_and(|cn| cn.enabled)
+    if !templates::controlnet::active_controlnets(&params).is_empty()
         || params.facefix_enabled
         || !params.loras.is_empty()
     {

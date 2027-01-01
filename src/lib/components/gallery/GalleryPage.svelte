@@ -33,18 +33,43 @@
   import { lazyThumbnail } from "../../utils/lazyThumbnail.js";
   import {
     uploadOutputImageForGenerationInput,
+    loadOutputImageForGenerationInput,
     useOutputImageAsControl,
   } from "../../utils/galleryActions.js";
   import {
     normalizeGenerationInputBytes,
     prepareOutputImageForEditMode,
   } from "../../utils/editImagePreparation.js";
-  import { uploadImageBytes, getConfig, sendToEagle } from "../../utils/api.js";
+  import {
+    uploadImageBytes,
+    getConfig,
+    sendToEagle,
+    interruptGeneration,
+    interrogateGalleryImage,
+    removeBackgroundImage,
+    downloadModel,
+  } from "../../utils/api.js";
+  import { submitGeneration } from "../../utils/generationSubmit.js";
+  import { saveGalleryTags, tagsFromInterrogation } from "../../utils/galleryTagCache.js";
+  import {
+    hasKandinskySrModels,
+    recommendedUpscaleModels,
+  } from "../../utils/upscalers.js";
+  import {
+    buildBatchRefineParams,
+    filterBatchStillImages,
+    runSequentialBatch,
+    summarizeBatchTags,
+    type BatchRunProgress,
+    type BatchUpscaleMethod,
+  } from "../../utils/galleryBatch.js";
+  import { models } from "../../stores/models.svelte.js";
   import { formatGenerationTime } from "../../utils/localeFormat.js";
   import { UPSCALE_FACTOR } from "../../utils/novelaiEnhance.js";
   import { isTauri } from "../../utils/ipc.js";
   import { buildGalleryRows, rowOffsets, selectionRange, visibleRowRange } from "../../utils/galleryGrid.js";
   import Skeleton from "../ui/Skeleton.svelte";
+  import Spinner from "../ui/Spinner.svelte";
   import {
     CHECKERBOARD_CLASS,
     detectImageAlpha,
@@ -690,6 +715,382 @@
   let selectionAnchor: OutputImage | null = null;
   /** Text of the bulk bar's new board field; null while it shows the board list. */
   let bulkNewBoard = $state<string | null>(null);
+  let processMenuOpen = $state(false);
+  let processSubmenu = $state<"root" | "upscale">("root");
+  let batchUpscaleMethod = $state<BatchUpscaleMethod>("seedvr2");
+  let batchUpscaleScale = $state<number>(2);
+  let batchUpscaleModel = $state<string>(
+    models.upscaleModels[0] ??
+      recommendedUpscaleModels[0]?.filename ??
+      "OmniSR_X2_DIV2K.safetensors",
+  );
+  let batchProgress = $state<BatchRunProgress | null>(null);
+  let batchCancelRequested = false;
+  let activeBatchPromptId: string | null = null;
+
+  const selectedStills = $derived(filterBatchStillImages(selectedImages()));
+  const selectedTaggableCount = $derived(selectedStills.length);
+  const batchModelOptions = $derived(
+    Array.from(
+      new Set([
+        ...models.upscaleModels,
+        ...recommendedUpscaleModels.map((m) => m.filename),
+      ]),
+    ),
+  );
+
+  function bytesToBase64(bytes: number[]): string {
+    let binary = "";
+    const chunk = 0x8000;
+    for (let i = 0; i < bytes.length; i += chunk) {
+      binary += String.fromCharCode(...bytes.slice(i, i + chunk));
+    }
+    return btoa(binary);
+  }
+
+  async function waitForPromptCompletion(promptId: string): Promise<void> {
+    const graceMs = 60_000;
+    let leftQueueAt = 0;
+    for (;;) {
+      const pending = progress.pendingPrompts.some((p) => p.promptId === promptId);
+      if (!pending && progress.takeFailed(promptId)) {
+        const errMsg =
+          typeof progress.lastError === "string"
+            ? progress.lastError
+            : progress.lastError?.message;
+        throw new Error(errMsg || locale.t("gallery.bulk.batch_item_failed"));
+      }
+      const produced = gallery.sessionImages.find((img) => img.prompt_id === promptId);
+      if (produced && !pending) return;
+      if (batchCancelRequested && !pending) return;
+      if (!pending) {
+        if (!leftQueueAt) leftQueueAt = Date.now();
+        else if (Date.now() - leftQueueAt > graceMs) {
+          throw new Error(locale.t("gallery.bulk.batch_timeout"));
+        }
+      }
+      await new Promise((resolve) => setTimeout(resolve, 250));
+    }
+  }
+
+  function requestCancelBatch() {
+    if (!batchProgress || batchProgress.canceling) return;
+    batchCancelRequested = true;
+    batchProgress = { ...batchProgress, canceling: true };
+    if (activeBatchPromptId) {
+      void interruptGeneration(activeBatchPromptId).catch(() => {});
+    }
+  }
+
+  async function runBatchUpscale() {
+    if (batchProgress || exportProgress) return;
+    const targets = filterBatchStillImages(selectedImages());
+    if (targets.length === 0) return;
+
+    if (
+      generation.isNovelAi &&
+      batchUpscaleMethod === "model" &&
+      generation.upscaleDenoise > 0.001 &&
+      !generation.novelaiSettings.local_checkpoint?.trim()
+    ) {
+      gallery.showToast(locale.t("preview.refine_needs_local_model"), "error");
+      return;
+    }
+
+    if (
+      batchUpscaleMethod === "seedvr2" &&
+      !(
+        models.diffusionModels.some((m) => m.endsWith("seedvr2_3b_int8_convrot.safetensors")) &&
+        models.vaes.some((m) => m.endsWith("seedvr2_ema_vae_fp16.safetensors"))
+      )
+    ) {
+      gallery.showToast(locale.t("gallery.bulk.batch_seedvr2_missing"), "error");
+      return;
+    }
+
+    if (
+      batchUpscaleMethod === "kandinsky_sr" &&
+      !hasKandinskySrModels(models.diffusionModels, models.vaes)
+    ) {
+      gallery.showToast(locale.t("gallery.bulk.batch_kandinsky_missing"), "error");
+      return;
+    }
+
+    if (batchUpscaleMethod === "model" && !models.upscaleModels.includes(batchUpscaleModel)) {
+      const spec = recommendedUpscaleModels.find((m) => m.filename === batchUpscaleModel);
+      if (spec) {
+        try {
+          gallery.showToast(
+            locale.t("generation.upscale.model_downloading", { model: spec.filename }),
+            "info",
+          );
+          await downloadModel(spec.url, "upscale_models", spec.filename);
+          await models.refresh();
+        } catch (e) {
+          gallery.showToast(
+            locale.t("generation.upscale.model_download_failed", {
+              model: spec.filename,
+              error: String(e),
+            }),
+            "error",
+          );
+          return;
+        }
+      } else {
+        gallery.showToast(
+          locale.t("generation.upscale.model_missing", { model: batchUpscaleModel }),
+          "error",
+        );
+        return;
+      }
+    }
+
+    processMenuOpen = false;
+    processSubmenu = "root";
+    batchCancelRequested = false;
+    batchProgress = {
+      kind: "upscale",
+      done: 0,
+      total: targets.length,
+      succeeded: 0,
+      failed: 0,
+      currentLabel: targets[0]?.filename ?? "",
+      canceling: false,
+    };
+
+    try {
+      const base = generation.toParams({ outsidePausedRun: true });
+      const outcome = await runSequentialBatch({
+        items: targets,
+        isCanceled: () => batchCancelRequested,
+        onProgress: (st) => {
+          batchProgress = {
+            kind: "upscale",
+            done: st.done,
+            total: st.total,
+            succeeded: st.succeeded,
+            failed: st.failed,
+            currentLabel: st.item.filename,
+            canceling: batchCancelRequested,
+          };
+        },
+        runItem: async (img) => {
+          const { bytes, filename } = await loadOutputImageForGenerationInput(img, "refine_input.png");
+          const upload = await uploadImageBytes(
+            bytes,
+            filename,
+            generation.isNovelAi || generation.isComfyPartner,
+          );
+          const params = buildBatchRefineParams(base, {
+            inputImageName: upload.name,
+            method: batchUpscaleMethod,
+            scale: batchUpscaleScale,
+            upscaleModel: batchUpscaleModel,
+            creativity: generation.upscaleCreativity,
+          });
+          const promptId = await submitGeneration(params);
+          activeBatchPromptId = promptId;
+          try {
+            await waitForPromptCompletion(promptId);
+          } finally {
+            activeBatchPromptId = null;
+          }
+          return promptId;
+        },
+      });
+      gallery.showToast(
+        outcome.canceled
+          ? locale.t("gallery.bulk.batch_canceled", {
+              done: String(outcome.done),
+              total: String(outcome.total),
+            })
+          : outcome.failed > 0
+            ? locale.t("gallery.bulk.batch_done_partial", {
+                succeeded: String(outcome.succeeded),
+                total: String(outcome.total),
+                failed: String(outcome.failed),
+              })
+            : locale.t("gallery.bulk.batch_upscale_done", {
+                count: String(outcome.succeeded),
+              }),
+        outcome.failed > 0 ? "error" : outcome.canceled ? "info" : "success",
+      );
+    } finally {
+      activeBatchPromptId = null;
+      batchCancelRequested = false;
+      batchProgress = null;
+    }
+  }
+
+  async function runBatchBgRemoval() {
+    if (batchProgress || exportProgress) return;
+    const targets = filterBatchStillImages(selectedImages());
+    if (targets.length === 0) return;
+
+    processMenuOpen = false;
+    processSubmenu = "root";
+    const ready = await bgRemoval.ensureReady(async () => {
+      await runBatchBgRemoval();
+    });
+    if (!ready) return;
+
+    batchCancelRequested = false;
+    batchProgress = {
+      kind: "bg_removal",
+      done: 0,
+      total: targets.length,
+      succeeded: 0,
+      failed: 0,
+      currentLabel: targets[0]?.filename ?? "",
+      canceling: false,
+    };
+
+    try {
+      const outcome = await runSequentialBatch({
+        items: targets,
+        isCanceled: () => batchCancelRequested,
+        onProgress: (st) => {
+          batchProgress = {
+            kind: "bg_removal",
+            done: st.done,
+            total: st.total,
+            succeeded: st.succeeded,
+            failed: st.failed,
+            currentLabel: st.item.filename,
+            canceling: batchCancelRequested,
+          };
+        },
+        runItem: async (img) => {
+          const res = img.gallery_filename
+            ? await removeBackgroundImage({
+                galleryFilename: img.gallery_filename,
+                saveToGallery: true,
+              })
+            : await (async () => {
+                const { bytes } = await loadOutputImageForGenerationInput(img, "bg_removal_input.png");
+                return removeBackgroundImage({
+                  inputBase64: bytesToBase64(bytes),
+                  saveToGallery: true,
+                });
+              })();
+          if (res.gallery_filename) {
+            await gallery.addPersistedImage(res.gallery_filename, undefined, false);
+          }
+          return res.gallery_filename ?? img.filename;
+        },
+      });
+      gallery.showToast(
+        outcome.canceled
+          ? locale.t("gallery.bulk.batch_canceled", {
+              done: String(outcome.done),
+              total: String(outcome.total),
+            })
+          : outcome.failed > 0
+            ? locale.t("gallery.bulk.batch_done_partial", {
+                succeeded: String(outcome.succeeded),
+                total: String(outcome.total),
+                failed: String(outcome.failed),
+              })
+            : locale.t("gallery.bulk.batch_bg_done", {
+                count: String(outcome.succeeded),
+              }),
+        outcome.failed > 0 ? "error" : outcome.canceled ? "info" : "success",
+      );
+    } finally {
+      batchCancelRequested = false;
+      batchProgress = null;
+    }
+  }
+
+  async function runBatchInterrogate() {
+    if (batchProgress || exportProgress) return;
+    const targets = filterBatchStillImages(selectedImages());
+    if (targets.length === 0) return;
+
+    processMenuOpen = false;
+    processSubmenu = "root";
+    batchCancelRequested = false;
+    batchProgress = {
+      kind: "interrogate",
+      done: 0,
+      total: targets.length,
+      succeeded: 0,
+      failed: 0,
+      currentLabel: targets[0]?.filename ?? "",
+      canceling: false,
+    };
+
+    try {
+      const outcome = await runSequentialBatch({
+        items: targets,
+        isCanceled: () => batchCancelRequested,
+        onProgress: (st) => {
+          batchProgress = {
+            kind: "interrogate",
+            done: st.done,
+            total: st.total,
+            succeeded: st.succeeded,
+            failed: st.failed,
+            currentLabel: st.item.filename,
+            canceling: batchCancelRequested,
+          };
+        },
+        runItem: async (img) => {
+          const filename = img.gallery_filename ?? (await gallery.resolveGalleryFilename(img));
+          if (!filename) {
+            throw new Error(locale.t("gallery.bulk.batch_tag_unsaved"));
+          }
+          const result = await interrogateGalleryImage(filename);
+          const tags = tagsFromInterrogation(result);
+          gallery.detectedTags = { ...gallery.detectedTags, [filename]: tags };
+          return { filename, tags };
+        },
+      });
+
+      if (outcome.results.length > 0) {
+        const toSave: Record<string, string> = {};
+        for (const entry of outcome.results) {
+          toSave[entry.filename] = entry.tags;
+        }
+        await saveGalleryTags(toSave);
+      }
+
+      const summary = summarizeBatchTags(outcome.results);
+      if (outcome.results.length > 0) {
+        gallery.showToast(
+          outcome.canceled
+            ? locale.t("gallery.bulk.batch_canceled", {
+                done: String(outcome.done),
+                total: String(outcome.total),
+              })
+            : locale.t("gallery.bulk.batch_tag_done", {
+                count: String(summary.count),
+                unique: String(summary.uniqueTags),
+              }),
+          outcome.failed > 0 ? "info" : "success",
+          {
+            durationMs: 6000,
+            actionLabel: locale.t("gallery.bulk.copy_tags"),
+            onAction: () => {
+              void navigator.clipboard?.writeText(summary.clipboardText);
+            },
+          },
+        );
+      } else {
+        gallery.showToast(
+          locale.t("gallery.bulk.batch_done_partial", {
+            succeeded: "0",
+            total: String(outcome.total),
+            failed: String(outcome.failed),
+          }),
+          "error",
+        );
+      }
+    } finally {
+      batchCancelRequested = false;
+      batchProgress = null;
+    }
+  }
 
   /** Every shown image in on-screen order, groups included. */
   const orderedImages = $derived(groupedGalleryImages.flatMap((group) => group.images));
@@ -2031,11 +2432,159 @@
             </button>
           {/if}
           {#if isTauri && eagleEnabled}
-            <button class="h-8 px-2.5 text-xs rounded bg-neutral-800 hover:bg-neutral-700 text-neutral-200 disabled:opacity-60" title={locale.t("gallery.bulk.eagle_title")} disabled={eagleSending} onclick={bulkSendToEagle}>
+            <button class="h-8 px-2.5 text-xs rounded bg-neutral-800 hover:bg-neutral-700 text-neutral-200 disabled:opacity-60" title={locale.t("gallery.bulk.eagle_title")} disabled={eagleSending || !!batchProgress} onclick={bulkSendToEagle}>
               {eagleSending ? locale.t("gallery.bulk.eagle_sending") : locale.t("gallery.bulk.eagle")}
             </button>
           {/if}
-          <button class="h-8 px-2.5 text-xs rounded bg-red-900/80 hover:bg-red-800 text-red-100" disabled={!!exportProgress} onclick={bulkDelete}>{locale.t("gallery.delete")}</button>
+          {#if batchProgress}
+            <div class="flex items-center gap-2 px-2 h-8 rounded bg-neutral-800/90 border border-neutral-700/80 text-xs text-neutral-200">
+              <Spinner size="h-3.5 w-3.5" />
+              <span class="whitespace-nowrap">
+                {batchProgress.kind === "upscale"
+                  ? locale.t("gallery.bulk.batch_upscaling")
+                  : batchProgress.kind === "bg_removal"
+                    ? locale.t("gallery.bulk.batch_removing_bg")
+                    : locale.t("gallery.bulk.batch_tagging")}
+              </span>
+              <span class="min-w-11 text-right font-mono tabular-nums text-neutral-300">
+                {batchProgress.done} / {batchProgress.total}
+              </span>
+              <button
+                type="button"
+                disabled={batchProgress.canceling}
+                onclick={requestCancelBatch}
+                class="min-w-16 h-6 px-2 rounded bg-neutral-700 hover:bg-neutral-600 disabled:opacity-50 text-[11px] text-neutral-100 transition-colors"
+              >
+                {batchProgress.canceling ? locale.t("gallery.bulk.batch_canceling") : locale.t("common.cancel")}
+              </button>
+            </div>
+          {:else}
+            <div class="relative">
+              <button
+                type="button"
+                disabled={!!exportProgress || selectedStills.length === 0}
+                onclick={() => {
+                  processMenuOpen = !processMenuOpen;
+                  if (!processMenuOpen) processSubmenu = "root";
+                }}
+                aria-expanded={processMenuOpen}
+                class="h-8 px-2.5 text-xs rounded bg-indigo-600/90 hover:bg-indigo-500 text-white disabled:opacity-50 inline-flex items-center gap-1 transition-colors"
+              >
+                <span>{locale.t("gallery.bulk.process")}</span>
+                <svg class="w-3 h-3" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m18 15-6-6-6 6"/></svg>
+              </button>
+              {#if processMenuOpen}
+                <div
+                  class="absolute bottom-full right-0 mb-2 w-72 rounded-xl border border-neutral-700 bg-neutral-900 shadow-2xl p-1.5 z-30"
+                  role="menu"
+                >
+                  {#if processSubmenu === "root"}
+                    <div class="divide-y divide-neutral-800/80">
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onclick={() => (processSubmenu = "upscale")}
+                        class="w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg text-left text-xs text-neutral-200 hover:bg-neutral-800 transition-colors"
+                      >
+                        <span>{locale.t("gallery.bulk.process_upscale")}</span>
+                        <span class="text-[11px] text-neutral-400 tabular-nums">{selectedStills.length}</span>
+                      </button>
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onclick={() => void runBatchBgRemoval()}
+                        class="w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg text-left text-xs text-neutral-200 hover:bg-neutral-800 transition-colors"
+                      >
+                        <span>{locale.t("gallery.bulk.process_remove_bg")}</span>
+                        <span class="text-[11px] text-neutral-400 tabular-nums">{selectedStills.length}</span>
+                      </button>
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onclick={() => void runBatchInterrogate()}
+                        class="w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg text-left text-xs text-neutral-200 hover:bg-neutral-800 transition-colors"
+                      >
+                        <span>{locale.t("gallery.bulk.process_tag")}</span>
+                        <span class="text-[11px] text-neutral-400 tabular-nums">{selectedTaggableCount}</span>
+                      </button>
+                    </div>
+                  {:else}
+                    <div class="p-1.5 space-y-2.5">
+                      <div class="flex items-center justify-between gap-2 pb-1.5 border-b border-neutral-800">
+                        <button
+                          type="button"
+                          onclick={() => (processSubmenu = "root")}
+                          class="text-xs text-neutral-400 hover:text-neutral-200 inline-flex items-center gap-1"
+                        >
+                          &larr; {locale.t("gallery.bulk.process_upscale")}
+                        </button>
+                        <span class="text-[11px] text-neutral-400 tabular-nums">{selectedStills.length}</span>
+                      </div>
+                      <div class="grid grid-cols-3 gap-1">
+                        <button
+                          type="button"
+                          onclick={() => (batchUpscaleMethod = "seedvr2")}
+                          class="py-1 px-1.5 rounded text-[11px] border transition-colors {batchUpscaleMethod === 'seedvr2'
+                            ? 'bg-indigo-600/25 border-indigo-500 text-indigo-100'
+                            : 'bg-neutral-800 border-neutral-700 text-neutral-300 hover:border-neutral-500'}"
+                        >
+                          SeedVR2
+                        </button>
+                        <button
+                          type="button"
+                          onclick={() => (batchUpscaleMethod = "kandinsky_sr")}
+                          class="py-1 px-1.5 rounded text-[11px] border transition-colors {batchUpscaleMethod === 'kandinsky_sr'
+                            ? 'bg-indigo-600/25 border-indigo-500 text-indigo-100'
+                            : 'bg-neutral-800 border-neutral-700 text-neutral-300 hover:border-neutral-500'}"
+                        >
+                          ImageSR 2.0
+                        </button>
+                        <button
+                          type="button"
+                          onclick={() => (batchUpscaleMethod = "model")}
+                          class="py-1 px-1.5 rounded text-[11px] border transition-colors {batchUpscaleMethod === 'model'
+                            ? 'bg-indigo-600/25 border-indigo-500 text-indigo-100'
+                            : 'bg-neutral-800 border-neutral-700 text-neutral-300 hover:border-neutral-500'}"
+                        >
+                          {locale.t("generation.upscale.method_model")}
+                        </button>
+                      </div>
+                      {#if batchUpscaleMethod === "model"}
+                        <select
+                          bind:value={batchUpscaleModel}
+                          class="w-full bg-neutral-800 border border-neutral-700 rounded px-2 py-1.5 text-xs text-neutral-100 focus:outline-none focus:border-indigo-500"
+                        >
+                          {#each batchModelOptions as opt}
+                            <option value={opt}>{opt}</option>
+                          {/each}
+                        </select>
+                      {/if}
+                      <div class="flex items-center justify-between gap-2">
+                        <span class="text-xs text-neutral-400">{locale.t("generation.upscale.scale")}</span>
+                        <select
+                          bind:value={batchUpscaleScale}
+                          class="bg-neutral-800 border border-neutral-700 rounded px-2 py-1 text-xs text-neutral-100 tabular-nums focus:outline-none focus:border-indigo-500"
+                        >
+                          <option value={1.5}>1.5x</option>
+                          <option value={2}>2x</option>
+                          <option value={3}>3x</option>
+                          <option value={4}>4x</option>
+                        </select>
+                      </div>
+                      <button
+                        type="button"
+                        onclick={() => void runBatchUpscale()}
+                        class="w-full py-1.5 rounded bg-indigo-600 hover:bg-indigo-500 text-xs font-medium text-white transition-colors tabular-nums"
+                      >
+                        {locale.t("gallery.bulk.process_run_upscale", { count: String(selectedStills.length) })}
+                      </button>
+                    </div>
+                  {/if}
+                </div>
+              {/if}
+            </div>
+          {/if}
+          <button class="h-8 px-2.5 text-xs rounded bg-red-900/80 hover:bg-red-800 text-red-100 disabled:opacity-50" disabled={!!exportProgress || !!batchProgress} onclick={bulkDelete}>{locale.t("gallery.delete")}</button>
           <span class="w-px h-5 bg-neutral-700" aria-hidden="true"></span>
           <button class="w-8 h-8 flex items-center justify-center rounded text-neutral-400 hover:text-neutral-100 hover:bg-neutral-800" title={locale.t("gallery.bulk.clear")} aria-label={locale.t("gallery.bulk.clear")} onclick={clearSelection}>&times;</button>
       </div>

@@ -3282,6 +3282,114 @@ pub async fn verify_role_ref_kv_for_generation(
     Err("Anima Role Ref KV requires the anima_role_ref_kv custom node (AnimaRoleRefKVApply). Restart managed ComfyUI, or install custom_nodes/anima_role_ref_kv on the remote server and restart it.".into())
 }
 
+/// Before generating with ControlNet, verify ComfyUI loaded the required loader/apply
+/// nodes and any requested preprocessor nodes across all active ControlNet layers.
+pub async fn verify_controlnet_nodes_for_generation(
+    client: &reqwest::Client,
+    base_url: &str,
+    auth_token: Option<&str>,
+    params: &GenerationParams,
+) -> Result<(), String> {
+    let active = crate::templates::controlnet::active_controlnets(params);
+    if active.is_empty() {
+        return Ok(());
+    }
+    let core_classes: &[&str] = if params.model_architecture == "anima" {
+        &["ModelPatchLoader", "AnimaLLLiteApply"]
+    } else {
+        &["ControlNetLoader", "ControlNetApplyAdvanced"]
+    };
+    for class in core_classes {
+        if !object_info_has_node_class(client, base_url, auth_token, class).await? {
+            return Err(format!(
+                "ControlNet requires ComfyUI node '{class}', which is not loaded. Restart ComfyUI or update your ComfyUI server."
+            ));
+        }
+    }
+    let mut checked = std::collections::HashSet::new();
+    for cn in active {
+        let Some(prep) = cn.preprocessor.as_deref().map(str::trim) else {
+            continue;
+        };
+        if prep.is_empty() || prep.eq_ignore_ascii_case("none") || !checked.insert(prep) {
+            continue;
+        }
+        if !object_info_has_node_class(client, base_url, auth_token, prep).await? {
+            return Err(format!(
+                "ControlNet preprocessor '{prep}' is not loaded. Install comfyui_controlnet_aux (or switch the preprocessor to None) and restart ComfyUI."
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Verify ComfyUI v0.50.0 nodes and resolve installed Kandinsky ImageSR 2.0
+/// diffusion model + Flux.1 VAE (`ae.safetensors`) when `kandinsky_sr` is active.
+pub async fn verify_kandinsky_sr_for_generation(
+    state: &crate::state::AppState,
+    worker_id: Option<u32>,
+    params: &mut GenerationParams,
+) -> Result<(), String> {
+    let required = crate::templates::upscale::required_upscale_nodes(params);
+    if required.is_empty() {
+        return Ok(());
+    }
+    let (base_url, auth_token) = state
+        .endpoint_for_worker(worker_id)
+        .await
+        .map_err(|e| e.to_string())?;
+    for class in required {
+        if !object_info_has_node_class(&state.http_client, &base_url, auth_token.as_deref(), class)
+            .await?
+        {
+            return Err(format!(
+                "Kandinsky ImageSR 2.0 requires ComfyUI v0.50.0 or newer (missing node '{class}'). Update ComfyUI or choose another upscale method."
+            ));
+        }
+    }
+
+    let diffusion_models = state
+        .get_models_list_for_worker("diffusion_models", worker_id)
+        .await
+        .map_err(|e| format!("Could not check diffusion models on ComfyUI: {e}"))?;
+    let selected_unet = params
+        .upscale_model
+        .as_deref()
+        .filter(|m| crate::templates::upscale::is_kandinsky_sr_unet(m))
+        .and_then(|wanted| {
+            diffusion_models
+                .iter()
+                .find(|m| m.eq_ignore_ascii_case(wanted))
+                .cloned()
+        })
+        .or_else(|| crate::templates::upscale::resolve_kandinsky_sr_unet(&diffusion_models))
+        .ok_or_else(|| {
+            format!(
+                "Kandinsky ImageSR 2.0 requires {} in diffusion_models/. Download it from the Upscale panel first.",
+                crate::templates::upscale::KANDINSKY_SR_UNET_FILE
+            )
+        })?;
+    params.upscale_model = Some(selected_unet);
+
+    let vaes = state
+        .get_models_list_for_worker("vae", worker_id)
+        .await
+        .map_err(|e| format!("Could not check VAE models on ComfyUI: {e}"))?;
+    let resolved_vae =
+        crate::templates::upscale::resolve_kandinsky_sr_vae(&vaes).ok_or_else(|| {
+            format!(
+                "Kandinsky ImageSR 2.0 requires {} in vae/. Download it from the Upscale panel first.",
+                crate::templates::upscale::KANDINSKY_SR_VAE_FILE
+            )
+        })?;
+    params.architecture_files.insert(
+        crate::templates::upscale::KANDINSKY_SR_VAE_SLOT.to_string(),
+        resolved_vae,
+    );
+
+    Ok(())
+}
+
 #[cfg(test)]
 mod pan2_node_tests {
     use super::*;

@@ -529,7 +529,7 @@ fn validate_in(registry: &[&ArchitectureSpec], params: &GenerationParams) -> Res
             family.label
         ));
     }
-    if !arch.controlnet && params.controlnet.as_ref().is_some_and(|cn| cn.enabled) {
+    if !arch.controlnet && !crate::templates::controlnet::active_controlnets(params).is_empty() {
         return Err(format!(
             "ControlNet is not available for {}. Turn ControlNet off to generate with it.",
             family.label
