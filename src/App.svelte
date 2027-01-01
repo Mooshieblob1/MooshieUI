@@ -66,7 +66,11 @@
     useImageUrlAsControl,
   } from "./lib/utils/galleryActions.js";
   import { fileToNovelAiBase64 } from "./lib/utils/novelaiImage.js";
-  import { NAI_REF_STYLE, NOVELAI_MAX_DIRECTOR_REFERENCES } from "./lib/utils/novelaiModels.js";
+  import {
+    NAI_REF_STYLE,
+    NOVELAI_MAX_DIRECTOR_REFERENCES,
+    isNovelAiModel,
+  } from "./lib/utils/novelaiModels.js";
   import { H3_MAX_REF_IMAGES } from "./lib/utils/videoParams.js";
   import {
     NOVELAI_ENHANCE_UPSCALE_METHOD,
@@ -75,7 +79,7 @@
   } from "./lib/utils/novelaiEnhance.js";
   import { prepareOutputImageForEditMode } from "./lib/utils/editImagePreparation.js";
   import { shouldSuppressRegionalChainGallerySave, clearRegionalChainGallerySuppress } from "./lib/utils/regionalChainGallery.js";
-  import { generation } from "./lib/stores/generation.svelte.js";
+  import { createDefaultNovelAiSettings, generation } from "./lib/stores/generation.svelte.js";
   import { wildcards } from "./lib/stores/wildcards.svelte.js";
   import { generationTabs } from "./lib/stores/generationTabs.svelte.js";
   import { enhanceChat } from "./lib/stores/enhanceChat.svelte.js";
@@ -161,10 +165,14 @@
   } from "./lib/utils/api.js";
   import {
     ARTIST_PREVIEW_RECIPE,
+    NOVELAI_ARTIST_PREVIEW_RECIPE,
     artistPreviewPrompt,
     missingRecipeModels,
+    novelAiArtistPreviewPrompt,
+    resolveArtistPreviewBackend,
   } from "./lib/artist-gallery/previewRecipe.js";
   import type {
+    ArtistPreviewBackend,
     ArtistPreviewStatus,
     ArtistPreviewVariant,
   } from "./lib/artist-gallery/previewRecipe.js";
@@ -1315,8 +1323,6 @@
   let photopeaOpen = $state(false);
   let photopeaImage = $state<OutputImage | null>(null);
 
-  /** `slug::pN` -> object URL for a locally generated preview. */
-  let artistPreviewSrcs = $state<Record<string, string>>({});
   /** Non-reactive guard so the effect below does not re-trigger on its own writes. */
   const artistPreviewRequested = new Set<string>();
 
@@ -1334,10 +1340,7 @@
         void loadGalleryImageDisplay(filename)
           .then((bytes) => {
             const blob = new Blob([new Uint8Array(bytes)], { type: "image/webp" });
-            artistPreviewSrcs = {
-              ...artistPreviewSrcs,
-              [`${slug}::p${variant}`]: URL.createObjectURL(blob),
-            };
+            artistLocalPreviews.setSrc(slug, variant, URL.createObjectURL(blob));
           })
           .catch(() => {
             // The file is gone (deleted from the gallery). Drop the mapping so
@@ -1348,16 +1351,42 @@
     }
   });
 
+  function resolveCurrentArtistPreviewBackend(): ArtistPreviewBackend {
+    return resolveArtistPreviewBackend({
+      selectedNovelAiModel: generation.novelAiModel,
+      hasNovelAiKey: novelai.apiKeyConfigured,
+      missingAnimaModels: missingRecipeModels(models),
+      novelAiEffort: generation.novelaiSettings.effort,
+      isOpus: novelai.isOpus,
+      opusAllowanceEmpty: novelai.opusAllowanceEmpty,
+    });
+  }
+
   function artistPreviewStatus(
     slug: string,
     variant: ArtistPreviewVariant,
   ): ArtistPreviewStatus {
     if (artistLocalPreviews.isRunning(slug, variant)) return { state: "running" };
-    const src = artistPreviewSrcs[`${slug}::p${variant}`];
+    const src = artistLocalPreviews.srcOf(slug, variant);
     if (src) return { state: "ready", src };
-    const missing = missingRecipeModels(models);
-    if (missing.length > 0) return { state: "unavailable", missing };
-    return { state: "idle" };
+    const backend = resolveCurrentArtistPreviewBackend();
+    if (backend.kind === "unavailable") {
+      return {
+        state: "unavailable",
+        missing: backend.missing,
+        needsNovelAiKey: backend.needsNovelAiKey,
+      };
+    }
+    if (backend.kind === "novelai") {
+      return {
+        state: "idle",
+        backend: "novelai",
+        modelLabel: backend.model.label,
+        estimatedAnlas: backend.estimatedAnlas,
+        freeOnOpus: backend.freeOnOpus,
+      };
+    }
+    return { state: "idle", backend: "anima" };
   }
 
   async function editInPhotopea(image: OutputImage) {
@@ -1471,24 +1500,191 @@
     }
   }
 
-  function buildArtistPreviewParams(tag: string, variant: ArtistPreviewVariant): GenerationParams {
-    const r = ARTIST_PREVIEW_RECIPE;
+  function buildArtistPreviewParams(
+    tag: string,
+    variant: ArtistPreviewVariant,
+    backend: Extract<ArtistPreviewBackend, { kind: "anima" | "novelai" }>,
+  ): GenerationParams {
     // Start from the user's current settings so backend-only fields (output
     // format, bit depth, ...) stay valid, then pin every field that can change
-    // the image.
+    // the image. Fall back cleanly if the local model picker is incomplete.
     //
     // TRADE-OFF: a generation field added in future inherits the user's
     // current value unless it is added below. If a new field can change the
     // image, pin it here.
-    return {
-      ...generation.toParams(),
+    let base: GenerationParams;
+    try {
+      base = generation.toParams({
+        outsidePausedRun: true,
+        skipActiveStyles: true,
+        includeConditioningRegions: false,
+        prompts: { positive: "", negative: "" },
+      });
+    } catch {
+      base = {
+        mode: "txt2img",
+        positive_prompt: "",
+        negative_prompt: "",
+        positive_segments: [],
+        negative_segments: [],
+        detail_segments: [],
+        checkpoint: "",
+        vae: null,
+        loras: [],
+        sampler_name: "euler",
+        scheduler: "normal",
+        steps: 20,
+        cfg: 7,
+        seed: "-1",
+        width: 832,
+        height: 1216,
+        batch_size: 1,
+        denoise: 1,
+        differential_diffusion: false,
+        input_image: null,
+        mask_image: null,
+        grow_mask_by: null,
+        upscale_enabled: false,
+        upscale_method: "model",
+        upscale_model: null,
+        upscale_scale: 1,
+        upscale_model_downscale_ratio: 1,
+        upscale_denoise: 0,
+        upscale_steps: 1,
+        upscale_tile_size: 512,
+        upscale_tiling: false,
+        upscale_soft_guidance: false,
+        upscale_soft_guidance_multiplier: 0,
+        upscale_positive_prompt: null,
+        upscale_negative_prompt: null,
+        smart_guidance: false,
+        use_split_model: false,
+        diffusion_model: null,
+        clip_model: null,
+        clip_type: null,
+        model_source_category: null,
+        facefix_enabled: false,
+        facefix_detector: null,
+        facefix_denoise: 0,
+        facefix_steps: 1,
+        facefix_guide_size: 512,
+        facefix_max_faces: 0,
+        facefix_auto_prompt: false,
+        controlnet: null,
+        model_architecture: "",
+        output_bit_depth: generation.outputBitDepth,
+        output_format: generation.outputFormat,
+      };
+    }
+
+    const commonClean: GenerationParams = {
+      ...base,
       mode: "txt2img",
-      positive_prompt: artistPreviewPrompt(tag, variant),
-      negative_prompt: r.negativePrompt,
       positive_segments: [],
       negative_segments: [],
       detail_segments: [],
       positive_regions: undefined,
+      batch_size: 1,
+      loras: [],
+      controlnet: null,
+      controlnets: [],
+      upscale_enabled: false,
+      upscale_method: "model",
+      save_pre_upscale_image: false,
+      facefix_enabled: false,
+      smart_guidance: false,
+      differential_diffusion: false,
+      refine_only: false,
+      input_image: null,
+      mask_image: null,
+      grow_mask_by: null,
+      style_transfer_enabled: false,
+      style_reference_image: null,
+      style_ref_enabled: false,
+      style_ref_image: null,
+      style_ref_image_2: null,
+      guide_image_enabled: false,
+      guide_image: null,
+      anima_teacache_enabled: false,
+      edit_reference_images: [],
+      architecture_files: {},
+      moody_moss_hd: false,
+      transparent_background: false,
+      self_correction: false,
+      moody_moss: undefined,
+      vpred_rescale_cfg: false,
+      nag_enabled: false,
+      apg_enabled: false,
+      sparse_attention: "",
+      easycache_enabled: false,
+      torch_compile_enabled: false,
+      seamless_tiling: "off",
+      flux_guidance: undefined,
+      pause_at_step: null,
+      resume_stages: [],
+    };
+
+    if (backend.kind === "novelai") {
+      const nr = NOVELAI_ARTIST_PREVIEW_RECIPE;
+      const baseNai = createDefaultNovelAiSettings();
+      return {
+        ...commonClean,
+        positive_prompt: novelAiArtistPreviewPrompt(tag, variant),
+        negative_prompt: nr.negativePrompt,
+        use_split_model: false,
+        diffusion_model: null,
+        clip_model: null,
+        clip_type: null,
+        vae: "",
+        checkpoint: backend.model.id,
+        model_source_category: null,
+        model_architecture: "",
+        is_sdxl_like: false,
+        is_vpred_model: false,
+        sampler_name: nr.sampler,
+        scheduler: nr.noiseSchedule,
+        steps: backend.steps,
+        cfg: nr.cfg,
+        denoise: 1.0,
+        seed: nr.seed,
+        width: nr.width,
+        height: nr.height,
+        target_worker: null,
+        novelai: {
+          ...baseNai,
+          model: backend.model.id,
+          action: "generate",
+          effort: backend.effort,
+          sampler: nr.sampler,
+          noise_schedule: nr.noiseSchedule,
+          cfg_rescale: nr.cfgRescale,
+          uncond_scale: 1.0,
+          dynamic_thresholding: false,
+          variety_plus: false,
+          transparent_background: false,
+          quality_toggle: nr.qualityToggle,
+          quality_preset: nr.qualityPreset,
+          uc_preset: nr.ucPreset,
+          legacy_uc: false,
+          characters: [],
+          use_coords: false,
+          vibes: [],
+          director_references: [],
+          local_post_process: false,
+          outpaint_upscale_2x: false,
+          local_positive_prompt: null,
+          local_negative_prompt: null,
+          face_detail: { ...baseNai.face_detail, enabled: false },
+          multi_char_pr: { ...baseNai.multi_char_pr, enabled: false },
+        },
+      };
+    }
+
+    const r = ARTIST_PREVIEW_RECIPE;
+    return {
+      ...commonClean,
+      positive_prompt: artistPreviewPrompt(tag, variant),
+      negative_prompt: r.negativePrompt,
       use_split_model: true,
       diffusion_model: r.unet,
       clip_model: r.textEncoder,
@@ -1507,22 +1703,7 @@
       seed: r.seed,
       width: r.width,
       height: r.height,
-      batch_size: 1,
-      loras: [],
-      controlnet: null,
-      controlnets: [],
-      upscale_enabled: false,
-      save_pre_upscale_image: false,
-      facefix_enabled: false,
-      smart_guidance: false,
-      differential_diffusion: false,
-      refine_only: false,
-      input_image: null,
-      mask_image: null,
-      grow_mask_by: null,
-      style_transfer_enabled: false,
-      style_reference_image: null,
-      edit_reference_images: [],
+      novelai: null,
     };
   }
 
@@ -1532,18 +1713,31 @@
     variant: ArtistPreviewVariant,
   ) {
     if (artistLocalPreviews.isRunning(slug, variant)) return;
-    const missing = missingRecipeModels(models);
-    if (missing.length > 0) {
+    const backend = resolveCurrentArtistPreviewBackend();
+    if (backend.kind === "unavailable") {
       gallery.showToast(
-        locale.t("artist_gallery.generate_preview_missing", { models: missing.join(", ") }),
+        locale.t(
+          backend.needsNovelAiKey
+            ? "artist_gallery.generate_preview_missing_key"
+            : "artist_gallery.generate_preview_missing",
+          { models: backend.missing.join(", ") },
+        ),
         "error",
       );
       return;
     }
     try {
-      const promptId = await submitGeneration(buildArtistPreviewParams(tag, variant));
+      const promptId = await submitGeneration(buildArtistPreviewParams(tag, variant, backend));
       artistLocalPreviews.attach(promptId, slug, variant);
-      gallery.showToast(locale.t("artist_gallery.preview_queued", { tag }), "info");
+      gallery.showToast(
+        backend.kind === "novelai"
+          ? locale.t("artist_gallery.preview_queued_novelai", {
+              tag,
+              model: backend.model.label,
+            })
+          : locale.t("artist_gallery.preview_queued", { tag }),
+        "info",
+      );
     } catch (err) {
       artistLocalPreviews.fail(slug, variant);
       // Same classification GenerateButton uses: turn a raw submission failure
@@ -2873,6 +3067,9 @@
     // Must run before the style-thumbnail block below, which returns early.
     const previewTarget = artistLocalPreviews.resolve(promptId);
     if (previewTarget) {
+      if (isNovelAiModel(params?.checkpoint)) {
+        void novelai.refreshSubscription();
+      }
       const firstImage = newImages[0];
       if (!firstImage) {
         artistLocalPreviews.fail(previewTarget.slug, previewTarget.variant);

@@ -11,6 +11,8 @@
   import { formatGenerationTime } from "../../utils/localeFormat.js";
   import { compare } from "../../stores/compare.svelte.js";
   import { artistFavourites } from "../../artist-gallery/favourites.svelte.js";
+  import { artistLocalPreviews } from "../../stores/artistLocalPreviews.svelte.js";
+  import type { ArtistPreviewVariant } from "../../artist-gallery/previewRecipe.js";
   import { createArtistGalleryStore } from "../../artist-gallery/store.svelte.js";
   import { cachedSrc } from "../../artist-gallery/imageCache.js";
   import { artistInsert } from "../../stores/artistInsert.svelte.js";
@@ -427,29 +429,38 @@
     ),
   );
 
+  function artistVariantCount(hit: ArtistSearchHit): number {
+    if (hit.hasImage) return cdnVariantCountOf(hit);
+    return Math.max(1, artistLocalPreviews.variantCount(hit.slug));
+  }
+
   /**
    * Variant a favourite card shows (1-based). The choice lives in the shared
    * artist store, so a card flipped here is flipped on the Artists page too.
    */
   function artistVariantOf(hit: ArtistSearchHit): number {
-    return Math.min(artistStore?.resolveVariant(hit.slug) ?? 1, cdnVariantCountOf(hit));
+    return Math.min(artistStore?.resolveVariant(hit.slug) ?? 1, artistVariantCount(hit));
   }
 
   /** Most variants any favourite ships; drives the toolbar toggle (1 = hide it). */
   const favouriteVariantCount = $derived(
-    favouriteArtistHits.reduce((m, hit) => (hit.hasImage ? Math.max(m, cdnVariantCountOf(hit)) : m), 1),
+    favouriteArtistHits.reduce((m, hit) => Math.max(m, artistVariantCount(hit)), 1),
   );
 
   function flipArtistVariant(hit: ArtistSearchHit, e: MouseEvent) {
     e.stopPropagation();
-    const count = cdnVariantCountOf(hit);
+    const count = artistVariantCount(hit);
     if (!artistStore || count < 2) return;
     artistStore.setVariant(hit.slug, (artistVariantOf(hit) % count) + 1);
   }
 
   function artistThumbUrl(hit: ArtistSearchHit): string {
+    if (!hit.hasImage || !hit.imageId) {
+      const variant: ArtistPreviewVariant = artistVariantOf(hit) >= 2 ? 2 : 1;
+      return artistLocalPreviews.srcOf(hit.slug, variant);
+    }
     const m = artistStore?.manifest;
-    if (!m || !hit.hasImage || !hit.imageId) return "";
+    if (!m) return "";
     const imageId = imageIdForVariant(hit, artistVariantOf(hit));
     return `${m.imageBaseUrl}/${m.releasePrefix}/images/${imageId}.${imageExtOf(m)}`;
   }
@@ -1025,7 +1036,7 @@
                     aria-label={locale.t('bottom_panel.unfavorite')}
                     title={locale.t('bottom_panel.unfavorite')}
                   >♥</button>
-                  {#if thumb && cdnVariantCountOf(hit) >= 2}
+                  {#if thumb && artistVariantCount(hit) >= 2}
                     <button
                       type="button"
                       class="absolute bottom-1 left-1 rounded border border-neutral-700 bg-neutral-900/90 px-1.5 py-0.5 text-[10px] text-neutral-200 opacity-0 transition-opacity group-hover:opacity-100 focus:opacity-100 hover:border-indigo-500"

@@ -452,6 +452,11 @@ jobs:
           npx esbuild scripts/tests/novelaiEnhance.test.ts --bundle --platform=node --format=esm --outfile="$RUNNER_TEMP/novelaiEnhance.test.mjs" --log-level=warning
           node --test "$RUNNER_TEMP/novelaiEnhance.test.mjs"
 
+      - name: Artist preview tests
+        run: |
+          npx esbuild scripts/tests/artistPreview.test.ts --bundle --platform=node --format=esm --outfile="$RUNNER_TEMP/artistPreview.test.mjs" --log-level=warning
+          node --test "$RUNNER_TEMP/artistPreview.test.mjs"
+
       - name: Release artifact checks
         run: python3 -m unittest discover -s scripts -p test_release_artifacts.py
 
