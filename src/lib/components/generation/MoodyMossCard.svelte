@@ -51,7 +51,7 @@
     // depends on the model, so its size is not guessed here.
     if (
       generation.upscaleEnabled &&
-      (generation.upscaleMethod === "seedvr2" || generation.upscaleMethod === "algorithmic")
+      (generation.effectiveUpscaleMethod === "seedvr2" || generation.effectiveUpscaleMethod === "algorithmic")
     ) {
       width = Math.round(width * generation.upscaleScale);
       height = Math.round(height * generation.upscaleScale);

@@ -90,7 +90,7 @@
   // a single outpaint infill request.
   const upscaleGenCost = $derived(
     generation.isNovelAi && naiRequestDims
-      ? (estimateCurrentNovelAiCost(1, false, naiRequestDims) ?? 0)
+      ? (estimateCurrentNovelAiCost(1, false, naiRequestDims, false) ?? 0)
       : 0,
   );
   const upscaleStepCost = $derived(

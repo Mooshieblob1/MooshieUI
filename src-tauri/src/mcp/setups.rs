@@ -179,6 +179,9 @@ pub fn snapshot(params: &GenerationParams) -> Option<GenerationParams> {
         nai.outpaint_max_resolution = false;
         nai.outpaint_upscale_2x = false;
         nai.action = "generate".into();
+        if p.upscale_method == crate::novelai::enhance::ENHANCE_UPSCALE_METHOD {
+            p.upscale_enabled = false;
+        }
     }
     p.seed = -1;
     Some(p)
@@ -526,6 +529,9 @@ pub fn apply(base: &GenerationParams, o: &Overrides) -> Result<GenerationParams,
         block.multi_char_pr.enabled = false;
     }
     if nai {
+        if p.upscale_method == crate::novelai::enhance::ENHANCE_UPSCALE_METHOD {
+            p.upscale_enabled = false;
+        }
         check_novelai_free_window(&p)?;
     }
     Ok(p)
@@ -1072,5 +1078,24 @@ mod tests {
         assert!(snap.video_ref_videos.is_empty());
         assert!(snap.video_audio_input.is_none());
         assert!(snap.controlnets.is_empty());
+    }
+
+    #[test]
+    fn snapshot_and_apply_disable_novelai_enhance_refiner() {
+        let mut p = nai_base();
+        p.upscale_enabled = true;
+        p.upscale_method = crate::novelai::enhance::ENHANCE_UPSCALE_METHOD.into();
+        let snap = snapshot(&p).expect("txt2img snapshot");
+        assert!(!snap.upscale_enabled);
+
+        let applied = apply(
+            &p,
+            &Overrides {
+                prompt: "1girl".into(),
+                ..Default::default()
+            },
+        )
+        .expect("apply disables novelai_enhance");
+        assert!(!applied.upscale_enabled);
     }
 }

@@ -208,6 +208,19 @@ class ProgressStore {
     return { index: Number(match[1]), count: Number(match[2]) };
   }
 
+  /**
+   * The queued NovelAI Enhance pass, parsed out of the node label it reports
+   * under ("NovelAI Enhance" or "NovelAI Enhance i/n").
+   */
+  get enhancePass(): { index: number; count: number } | null {
+    const match = /^NovelAI Enhance(?: (\d+)\/(\d+))?$/.exec(this.currentNode ?? "");
+    if (!match) return null;
+    return {
+      index: match[1] ? Number(match[1]) : 1,
+      count: match[2] ? Number(match[2]) : 1,
+    };
+  }
+
   get lastParams(): GenerationParams | null {
     return this.activePrompt?.params ?? null;
   }
@@ -298,6 +311,18 @@ class ProgressStore {
         index: String(facePass.index),
         count: String(facePass.count),
       });
+    }
+    const enhancePass = this.enhancePass;
+    if (enhancePass) {
+      if (enhancePass.count > 1) {
+        return locale.t("progress.enhancing_batch", {
+          index: String(enhancePass.index),
+          count: String(enhancePass.count),
+        });
+      }
+      return this.queueCount > 1
+        ? locale.t("progress.enhancing_queued", { count: String(queuedSuffix) })
+        : locale.t("progress.enhancing");
     }
     if (this.isUpscalePhase) {
       return this.queueCount > 1

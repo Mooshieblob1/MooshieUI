@@ -4,6 +4,7 @@ import { locale } from "../stores/locale.svelte.js";
 import { fragmentForStyles, negativeForStyles, styles } from "../stores/styles.svelte.js";
 import { classifyGenerationError } from "./generationErrors.js";
 import { submitGeneration } from "./generationSubmit.js";
+import { NOVELAI_ENHANCE_UPSCALE_METHOD } from "./novelaiEnhance.js";
 
 /**
  * Generate a thumbnail for a style that has none.
@@ -33,6 +34,9 @@ export async function generateStyleThumbnail(styleId: string): Promise<void> {
   // One image: the thumbnail only ever uses the first, and a batch would
   // charge the user for renders nothing looks at.
   params.batch_size = 1;
+  if (params.upscale_method === NOVELAI_ENHANCE_UPSCALE_METHOD) {
+    params.upscale_enabled = false;
+  }
 
   try {
     const promptId = await submitGeneration(params);
