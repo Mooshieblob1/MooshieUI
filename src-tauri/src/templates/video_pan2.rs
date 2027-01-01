@@ -179,6 +179,10 @@ pub fn build(params: &GenerationParams, seed: i64, include_metadata: bool) -> Va
         true,
         false,
     );
+    let (model_id, _) =
+        super::append_easycache_node(&mut workflow, &mut next_id, (model_id, 0), params);
+    let (model_id, _) =
+        super::append_torch_compile_node(&mut workflow, &mut next_id, (model_id, 0), params);
 
     let clip_name = params.video_clip_model.as_deref().unwrap_or("");
     let clip_id = next_id.to_string();
