@@ -4,6 +4,7 @@
 
 ### Characters & NovelAI
 - **Enhance multi-character Stitch PR**: added an opt-in **Stitch PR** toggle in NovelAI V5 Enhance (composer, 2+ character answer cards, and Review panel) that generates neutral full-body shots on white and stitches characters left to right into one temporary Character Precise Reference, with 1-to-1 saved character box binding, **Restitch**, and live progress with Cancel and Undo.
+- **Queued NovelAI Enhance in Refiner**: added **NovelAI Enhance** as a Refiner method when a NovelAI model is active, chaining an automatic Enhance pass (**Upscale Amount** `1x`, `1.5x`, or `Max`, **Magnitude** 1 to 5 or **Show Advanced** **Strength** and **Noise**, and inline Anlas quotes) right after base generation and before any NovelAI or local Face Detailer pass.
 - **Character + sheet options modal**: **Create character + sheet** and **Character + sheet** now keep scene, pose, and action text out of turnaround sheets, and open a modal to choose **3-view** (`1216 x 832`) or **4-view** (`1408 x 704`) layouts, prompt chunks, Artist Styles, artist tags, and optional Style Precise References.
 
 ### ComfyUI v0.50.0 Nodes & Upscaling
