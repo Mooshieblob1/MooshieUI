@@ -1,5 +1,17 @@
 # Changelog
 
+## What's New in v2.4.34
+
+### Characters & NovelAI
+- **Stitch PR caching, frontal photo reuse, and canon skipping**: multi-character **Stitch PR** now caches per-character neutral shots in a dedicated **Stitch reference** slot under **References** (upload, paste, gallery picker, or clear without attaching them as regular Precise References) and saves position-ordered combined stitches in browser storage for instant reuse at 0 Anlas (use **Restitch** for a fresh pass). Existing frontal photos and portrait card images are also reused automatically, canon characters in mixed casts stitch prompt-only, and all-canon casts skip Stitch PR automatically.
+- **NovelAI previews in Artist Gallery**: missing-preview artist cards (including **No-preview** filters) and the Artist Gallery lightbox now let you **Generate** previews using NovelAI Diffusion whenever a NovelAI model is selected, or when the local Anima files are missing and a NovelAI API key is set in Settings (`832 x 1216`, Standard quality and Heavy UC, with Opus free status or estimated Anlas cost in the tooltip and recipe details in **gen params**). Generated local previews now sync across cards, variant switching, the lightbox, and **Favourites**.
+
+### Image Editor, Canvas & ControlNet
+- **Editable ControlNet depth maps and 1-click extraction**: previewed ControlNet maps now include **Edit map**, **Save**, and **Use original** actions, while preserving the original un-preprocessed image so re-running never double-processes it. Editing a map opens it in the Image Editor with the source photo on a non-exported **Source Guide** layer (used for crisp Magic Select masks) and sends changes back with **Apply to ControlNet**. You can also extract a depth map in one click with **Extract depth map** from Gallery tile menus and lightbox toolbars, or insert a **Depth map** layer inside the Image Editor.
+- **Automatic workspace recovery**: Image Editor and Canvas / Inpainting now autosave your active workspace per user in browser storage (layers, masks, guide layers, adjustments, text layers, and reference underlays) and show **Restore** or **Dismiss** prompts after a reload or unexpected close.
+
+---
+
 ## What's New in v2.4.33
 
 ### Characters & NovelAI
